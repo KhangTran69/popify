@@ -72,6 +72,19 @@ jobs:
           N8N_ENCRYPTION_KEY: synthetic-ci-only-encryption-key-32-characters
         run: python -m scripts.verify_production_identity
 
+  postgres-pitr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Recover disposable PostgreSQL 16 to a named WAL restore point
+        env:
+          POPIFY_CONFIRM_DISPOSABLE: "1"
+        run: bash scripts/verify_pitr.sh
+
   live-compose-demo:
     runs-on: ubuntu-latest
     timeout-minutes: 15
