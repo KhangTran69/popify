@@ -188,9 +188,9 @@ def test_corrupt_retry_state_and_concurrent_relay_fail_closed(tmp_path):
         relay.relay_with_retry(path, lambda e: pytest.fail("must not send"))
     assert update_outbox(path) == events
     retry_path.unlink()
-    with relay.exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
-        with pytest.raises(ValueError, match="busy"):
-            relay.relay_with_retry(path, lambda e: pytest.fail("must not send"))
+    with (relay.exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0),
+          pytest.raises(ValueError, match="busy")):
+        relay.relay_with_retry(path, lambda e: pytest.fail("must not send"))
     assert update_outbox(path) == events
 
 

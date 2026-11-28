@@ -267,7 +267,7 @@ def verify_csrf(request, token):
 def health(db: Session = Depends(get_db)):
     try:
         db.execute(select(1))
-    except Exception:
+    except Exception:  # noqa: BLE001 - health boundary returns sanitized failure
         raise HTTPException(503, "database unavailable")
     return {
         "status": "ok",
@@ -301,7 +301,7 @@ def readiness(db: Session = Depends(get_db)):
                 db.execute(select(model).limit(0))
             if not db.scalar(select(OperatorAccount.id).where(OperatorAccount.active.is_(True), OperatorAccount.role == "admin").limit(1)):
                 return JSONResponse({"status": "not_ready"}, status_code=503)
-    except Exception:
+    except Exception:  # noqa: BLE001 - readiness fails closed without exposing internals
         return JSONResponse({"status": "not_ready"}, status_code=503)
     return {"status": "ready"}
 
@@ -891,7 +891,7 @@ def guided_demo_run_workflow(
     delivery = db.get(Delivery, delivery_id)
     if not delivery or not delivery.webhook_id.startswith("guided-"):
         raise HTTPException(404, "Guided demo run not found")
-    order, _, case, _, _ = guided_demo_records(delivery, db)
+    _, _, case, _, _ = guided_demo_records(delivery, db)
     if phase == "support" and case is None:
         raise HTTPException(409, "Queue a support inquiry before running triage.")
     number, path = triggers[phase]
@@ -1405,7 +1405,7 @@ def approval_decision(
     if decision not in ("approved", "rejected"):
         raise HTTPException(422, "invalid decision")
     try:
-        approval = decide_approval(
+        decide_approval(
             db, approval_id, decision, actor,
             on_approved=execute_preview_approval if settings.preview_mode else None,
         )

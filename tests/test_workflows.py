@@ -2148,7 +2148,7 @@ def test_ambiguous_action_cannot_be_manually_requeued():
 def test_dashboard_distinguishes_worker_failure_from_business_completion():
     from app.models import Audit, Case
 
-    token = sign_in()
+    sign_in()
     with TestingSession() as db:
         db.add(Case(message="retry me", status="failed", attempts=1, next_attempt_at=utcnow() - timedelta(minutes=1)))
         db.add(Delivery(webhook_id="waiting", topic="orders/create", shop_domain="demo.myshopify.com", payload={}, status="received", received_at=utcnow() - timedelta(minutes=7)))
@@ -2698,7 +2698,7 @@ def test_blocked_preview_scenario_requires_approval_and_never_executes(monkeypat
 
 
 def test_blocked_approval_links_blocker_and_requeues_after_confirmed_nonexecution():
-    token = sign_in()
+    sign_in()
     with TestingSession() as db:
         facts = {
             "draft": "Reviewed refund response", "category": "refund", "confidence": 92,

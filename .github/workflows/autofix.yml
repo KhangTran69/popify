@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install "ruff>=0.11,<1"
+      - run: python -m pip install "ruff==0.17.6"
       - run: ruff check . --fix
 
       - uses: autofix-ci/action@c5b2d67aa2274e7b5a18224e8171550871fc7e4a

@@ -18,3 +18,10 @@ testpaths = ["tests"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI dependency declarations are intentionally evaluated at route definition.
+extend-immutable-calls = ["fastapi.Depends"]

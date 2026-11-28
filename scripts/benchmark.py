@@ -206,7 +206,7 @@ def _commit() -> str:
     if configured_commit:
         return configured_commit
     result = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True
+        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=False
     )
     if result.returncode:
         return "unavailable"
@@ -214,7 +214,7 @@ def _commit() -> str:
     changed = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=no"],
         capture_output=True,
-        text=True,
+        text=True, check=False,
     )
     if changed.returncode == 0 and changed.stdout.strip():
         commit += " + working tree changes"
@@ -256,8 +256,8 @@ def main(argv: list[str] | None = None) -> int:
 def _run_and_print(count: int, database_url: str, temporary_database: bool) -> int:
     try:
         print(json.dumps(run_benchmark(count, database_url, temporary_database), indent=2))
-    except Exception as exc:
-        print(f"BENCHMARK FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - command boundary reports nonzero status
+        print(f"BENCHMARK FAILED: {type(exc).__name__}", file=sys.stderr)
         return 1
     return 0
 

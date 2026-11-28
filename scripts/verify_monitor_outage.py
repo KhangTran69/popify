@@ -15,7 +15,7 @@ RECEIPTS = ROOT / "receipts"
 
 def poll(*args):
     result = subprocess.run([sys.executable, "-m", "scripts.check_operations", "--outbox-file", str(STATE), *args],
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, text=True, timeout=30, check=False)
     return result.returncode, json.loads(result.stdout)
 
 

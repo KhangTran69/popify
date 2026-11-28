@@ -3,6 +3,7 @@
 Uses real HTTP, signed synthetic intake and the actual n8n schedule. Never
 invokes targeted worker endpoints, changes schedules, or approves actions.
 """
+from itertools import pairwise
 import argparse
 import base64
 import hashlib
@@ -187,7 +188,7 @@ def run():
                      and isinstance(row.details.get("outcomes"), dict)]
             assert polls and all(row.details["batch_size"] == 5 for row in polls)
             gaps = [(as_utc(right.created_at) - as_utc(left.created_at)).total_seconds()
-                    for left, right in zip(polls, polls[1:])]
+                    for left, right in pairwise(polls)]
             outcomes = {}
             for row in polls:
                 for status, value in row.details["outcomes"].items():

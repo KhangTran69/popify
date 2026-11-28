@@ -178,12 +178,12 @@ def validate_state(previous):
 
 
 def update_state(path, snapshot, repeat_seconds):
-    with locked_state(path) as (path, previous):
+    with locked_state(path) as (state_path, previous):
         previous = {} if previous is None else previous
         validate_state(previous)
         state, events = alert_transitions(previous, snapshot, int(time.time()), repeat_seconds)
         validate_state(state)
-        atomic_write(path, state)
+        atomic_write(state_path, state)
         return events
 
 
@@ -198,7 +198,7 @@ def validate_outbox(data):
     ids = set()
     for event in pending:
         if not isinstance(event, dict):
-            raise ValueError("Invalid alert event")
+            raise ValueError("Invalid alert event")  # noqa: TRY004 - uniform state-corruption error contract
         event_id = event.get("event_id")
         if not isinstance(event_id, str) or not re.fullmatch(r"[0-9a-f]{32}", event_id) or event_id in ids:
             raise ValueError("Invalid alert event ID")
@@ -223,7 +223,7 @@ def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
     Pending events survive a failed relay or process restart; acknowledgement
     is explicit and idempotent. The caller must deduplicate by event_id.
     """
-    with locked_state(path) as (path, previous):
+    with locked_state(path) as (state_path, previous):
         data = {"version": 1, "state": {}, "pending": []} if previous is None else previous
         validate_outbox(data)
         state, pending = data["state"], data["pending"]
@@ -242,7 +242,7 @@ def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
         if acknowledge is not None or snapshot is not None:
             next_state = {"version": 1, "state": state, "pending": pending}
             validate_outbox(next_state)
-            atomic_write(path, next_state)
+            atomic_write(state_path, next_state)
         return pending
 
 
@@ -319,7 +319,7 @@ def collect_and_publish(args):
         with SessionLocal() as db:
             configure_monitor_transaction(db)
             snapshot = operational_snapshot(db)
-    except Exception:
+    except Exception:  # noqa: BLE001 - preserve alerts on any unavailable snapshot
         snapshot = {"status": "unavailable", "alerts": [{
             "code": "database_unavailable", "severity": "critical",
             "message": "Operational snapshot unavailable.",

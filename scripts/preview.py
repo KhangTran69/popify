@@ -95,7 +95,7 @@ def run():
                     "correlation_id": record.correlation_id,
                 })
 
-            pending = scenario_approval("pending")
+            scenario_approval("pending")
             completed = scenario_approval("completed")
             decide_approval(db, completed.id, "approved", "preview")
             execute_approved(db, completed)
