@@ -61,10 +61,12 @@ bash scripts/backup_n8n_encrypted.sh "$recipient" "$work/n8n.gpg"
 if bash scripts/backup_n8n_encrypted.sh "$recipient" "$work/n8n.gpg"; then
   echo "Archive overwrite unexpectedly allowed" >&2; exit 1
 fi
-prepare_recovery_keyring "$work" "$recipient" "$work/n8n.gpg"
+source scripts/verify_offsite_copy.sh
+recovered=$(verify_offsite_copy "$work/n8n.gpg" "$work")
+prepare_recovery_keyring "$work" "$recipient" "$recovered"
 volume="popify-ci-n8n-$(basename "$work" | tr -cd 'a-zA-Z0-9')"
 docker volume create "$volume" >/dev/null
-gpg --batch --decrypt "$work/n8n.gpg" |
+gpg --batch --decrypt "$recovered" |
   docker run --rm -i --network none --user 0 --mount "type=volume,source=$volume,target=/state" \
     --entrypoint sh "$image" -ec 'tar -C /state -xf -; chown -R node:node /state'
 [[ "$(digest "$volume")" == "$original" ]]
