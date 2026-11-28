@@ -237,3 +237,10 @@ def test_operator_origin_configuration():
                   "https://example.test:99999", "https://example.test?query=1"):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, operator_origin=value)
+
+
+def test_legacy_shopify_verifier_export_is_preserved():
+    from app import integrations, services
+
+    assert services.verify_shopify is integrations.verify_shopify
+    assert main.verify_shopify is integrations.verify_shopify
