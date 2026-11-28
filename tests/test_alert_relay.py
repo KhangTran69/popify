@@ -58,3 +58,137 @@ def test_receipt_sink_rejects_shared_directory(tmp_path):
     directory.mkdir(mode=0o755)
     with pytest.raises(ValueError, match="owner-only state directory"):
         LocalReceiptSink(directory)
+
+
+def test_retry_backoff_survives_restart_and_preserves_order(tmp_path):
+    from scripts.relay_alerts import relay_with_retry, TemporaryDeliveryError
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    clock = [1000]
+    attempts = []
+
+    def unavailable(event):
+        attempts.append(event["event_id"])
+        raise TemporaryDeliveryError("private provider detail")
+
+    first = relay_with_retry(path, unavailable, now=lambda: clock[0])
+    assert first["status"] == "temporary_failure"
+    assert first["attempts"] == 1 and first["next_attempt_epoch"] == 1005
+    assert update_outbox(path) == events
+    assert relay_with_retry(path, unavailable, now=lambda: clock[0])["status"] == "deferred"
+    assert attempts == [events[0]["event_id"]]
+    clock[0] = 1005
+    second = relay_with_retry(path, unavailable, now=lambda: clock[0])
+    assert second["attempts"] == 2 and second["next_attempt_epoch"] == 1015
+    clock[0] = 1015
+    delivered = []
+    result = relay_with_retry(path, lambda e: delivered.append(e["event_id"]), now=lambda: clock[0])
+    assert result["status"] == "clear" and result["delivered"] == 2
+    assert delivered == [e["event_id"] for e in events]
+    assert update_outbox(path) == []
+
+
+def test_blocked_receiver_requires_explicit_resume(tmp_path):
+    from scripts.relay_alerts import relay_with_retry, BlockedDeliveryError
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    seen = []
+
+    def conflict(event):
+        raise BlockedDeliveryError("conflicting receipt")
+
+    assert relay_with_retry(path, conflict)["status"] == "blocked"
+    assert relay_with_retry(path, seen.append)["status"] == "blocked"
+    assert seen == [] and update_outbox(path) == events
+    assert relay_with_retry(path, seen.append, retry_blocked=True)["delivered"] == 2
+    assert seen == events
+
+
+def test_crash_after_receipt_replays_same_id_after_backoff(tmp_path):
+    from scripts.relay_alerts import relay_with_retry
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+    sink = LocalReceiptSink(receipts)
+
+    def crash(event):
+        sink(event)
+        raise RuntimeError("synthetic process interruption")
+
+    with pytest.raises(RuntimeError):
+        relay_with_retry(path, crash, now=lambda: 1000)
+    assert update_outbox(path) == events
+    assert relay_with_retry(path, sink, now=lambda: 1001)["status"] == "deferred"
+    assert relay_with_retry(path, sink, now=lambda: 1005)["delivered"] == 2
+    assert len(list(receipts.glob("*.json"))) == 2
+
+
+def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_path, monkeypatch):
+    import hashlib
+    from scripts import relay_alerts as relay
+    event = sample_outbox(tmp_path / "outbox.json")[0]
+    receipt = json.dumps({"event_id": event["event_id"],
+                          "sha256": hashlib.sha256(relay.event_bytes(event)).hexdigest()}).encode()
+    requests = []
+    status = [201]
+    body = [receipt]
+
+    class Response:
+        @property
+        def status(self):
+            return status[0]
+
+        def getheader(self, key, default=None):
+            return str(len(body[0])) if key == "Content-Length" else default
+
+        def read(self, count):
+            return body[0][:count]
+
+    class Connection:
+        def __init__(self, host, port, **kwargs):
+            assert host == "receiver.example.test" and port == 443
+            assert kwargs["context"].check_hostname and kwargs["timeout"] == 5
+
+        def request(self, method, path, body, headers):
+            requests.append((method, path, headers["Idempotency-Key"]))
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(relay.http.client, "HTTPSConnection", Connection)
+    sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts", "synthetic-token-123456")
+    sink(event)
+    status[0] = 503
+    with pytest.raises(relay.TemporaryDeliveryError):
+        sink(event)
+    status[0] = 302
+    with pytest.raises(relay.BlockedDeliveryError):
+        sink(event)
+    status[0] = 200
+    body[0] = b"{}"
+    with pytest.raises(relay.BlockedDeliveryError):
+        sink(event)
+    assert requests == [("POST", "/alerts", event["event_id"])] * 4
+    with pytest.raises(ValueError):
+        relay.HTTPSReceiptSink("http://receiver.example.test/alerts", "synthetic-token-123456")
+
+
+def test_corrupt_retry_state_and_concurrent_relay_fail_closed(tmp_path):
+    from scripts import relay_alerts as relay
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    retry_path = path.with_name(path.name + ".retry.json")
+    retry_path.write_text("{}")
+    retry_path.chmod(0o600)
+    with pytest.raises(ValueError, match="Invalid relay retry state"):
+        relay.relay_with_retry(path, lambda e: pytest.fail("must not send"))
+    assert update_outbox(path) == events
+    retry_path.unlink()
+    with relay.exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        with pytest.raises(ValueError, match="busy"):
+            relay.relay_with_retry(path, lambda e: pytest.fail("must not send"))
+    assert update_outbox(path) == events

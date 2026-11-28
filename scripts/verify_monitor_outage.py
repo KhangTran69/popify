@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from scripts.relay_alerts import relay_pending, LocalReceiptSink
+from scripts.relay_alerts import relay_with_retry, LocalReceiptSink, TemporaryDeliveryError
 
 ROOT = Path("/tmp/popify-ci-monitor-private")
 STATE = ROOT / "outbox.json"
@@ -41,7 +41,12 @@ def run():
         sink = LocalReceiptSink(RECEIPTS)
         sink(event)
         assert poll("--list-pending")[1]["pending_events"] == first["pending_events"]
-        assert relay_pending(STATE, sink, limit=1) == 1
+        def unavailable(item):
+            raise TemporaryDeliveryError("synthetic unavailable receiver")
+        failed = relay_with_retry(STATE, unavailable, limit=1, now=lambda: 1000)
+        assert failed["status"] == "temporary_failure" and failed["attempts"] == 1
+        assert relay_with_retry(STATE, sink, limit=1, now=lambda: 1001)["status"] == "deferred"
+        assert relay_with_retry(STATE, sink, limit=1, now=lambda: 1005)["delivered"] == 1
         assert json.loads((RECEIPTS / (event["event_id"] + ".json")).read_text()) == event
         assert poll("--ack-event", event["event_id"])[0] == 0
         code, listed = poll("--list-pending")
@@ -57,7 +62,7 @@ def run():
         assert len(resolved) == 1 and resolved[0]["transition"] == "resolved"
         assert resolved[0]["event_id"] != MARKER.read_text()
         assert result["handoff"]["pending_count"] >= 1
-        assert relay_pending(STATE, LocalReceiptSink(RECEIPTS), limit=500) >= 1
+        assert relay_with_retry(STATE, LocalReceiptSink(RECEIPTS), limit=500)["delivered"] >= 1
         assert json.loads((RECEIPTS / (resolved[0]["event_id"] + ".json")).read_text()) == resolved[0]
         assert not any(e["code"] == "database_unavailable" for e in poll()[1]["pending_events"])
         for receipt in RECEIPTS.iterdir():
@@ -65,7 +70,8 @@ def run():
         RECEIPTS.rmdir()
         print("PASS: recovered database generates distinct durable resolution event and acknowledgement")
         STATE.unlink()
-        STATE.with_name(STATE.name + ".lock").unlink()
+        for suffix in (".lock", ".poll.lock", ".relay.lock", ".retry.json", ".retry.json.lock"):
+            STATE.with_name(STATE.name + suffix).unlink()
         MARKER.unlink()
         ROOT.rmdir()
 
