@@ -92,6 +92,7 @@ def test_healthy_snapshot_with_pending_delivery_is_not_clear(tmp_path, monkeypat
     path = tmp_path / "outbox.json"
     monitor.update_outbox(path, snapshot("orders_overdue"))
     monkeypatch.setattr(monitor, "SessionLocal", lambda: nullcontext(None))
+    monkeypatch.setattr(monitor, "configure_monitor_transaction", lambda db: None)
     monkeypatch.setattr(monitor, "operational_snapshot", lambda db: snapshot(status="healthy"))
     assert monitor.main(["--outbox-file", str(path)]) == 1
     result = json.loads(capsys.readouterr().out)
@@ -113,6 +114,7 @@ def test_relay_can_drain_full_outbox_without_database(tmp_path, monkeypatch, cap
     first = monitor.update_outbox(path, snapshot("orders_overdue"))
     before = path.read_bytes()
     monkeypatch.setattr(monitor, "SessionLocal", lambda: nullcontext(None))
+    monkeypatch.setattr(monitor, "configure_monitor_transaction", lambda db: None)
     monkeypatch.setattr(monitor, "operational_snapshot", lambda db: snapshot(status="healthy"))
     assert monitor.main(["--outbox-file", str(path)]) == 2
     assert "state_error" in json.loads(capsys.readouterr().out)
@@ -155,6 +157,7 @@ def test_overdue_alert_delivery_escalates_even_when_business_is_healthy(tmp_path
     original = monitor.update_outbox(path, snapshot("orders_overdue"))
     monkeypatch.setattr(monitor.time, "time", lambda: 1061)
     monkeypatch.setattr(monitor, "SessionLocal", lambda: nullcontext(None))
+    monkeypatch.setattr(monitor, "configure_monitor_transaction", lambda db: None)
     monkeypatch.setattr(monitor, "operational_snapshot", lambda db: snapshot(status="healthy"))
     args = ["--outbox-file", str(path), "--max-unacknowledged-seconds", "60"]
     assert monitor.main(args) == 2
@@ -208,7 +211,7 @@ def test_oversized_state_write_preserves_readable_outbox(tmp_path):
     before = path.read_bytes()
     large = snapshot("support_overdue")
     large["alerts"][0]["message"] = "x" * 512_000
-    with pytest.raises(ValueError, match="durable storage bound"):
+    with pytest.raises(ValueError, match="Invalid operational alert"):
         update_outbox(path, large)
     assert path.read_bytes() == before
     assert update_outbox(path) == first
@@ -257,3 +260,34 @@ def test_null_state_is_corruption_not_an_empty_outbox(tmp_path, capsys):
     assert monitor.main(["--outbox-file", str(path), "--list-pending"]) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "unavailable"
     assert path.read_text() == "null"
+
+
+def test_duplicate_json_keys_and_unknown_fields_preserve_outbox(tmp_path):
+    import pytest
+    from scripts import check_operations as monitor
+    path = tmp_path / "outbox.json"
+    event = monitor.update_outbox(path, snapshot("orders_overdue"))[0]
+    valid = path.read_text()
+    path.write_text(valid.replace('"version": 1', '"version": 1, "version": 1'))
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Duplicate JSON key"):
+        monitor.update_outbox(path, acknowledge=event["event_id"])
+    assert path.read_bytes() == before
+    state = json.loads(valid)
+    state["pending"][0]["unexpected"] = "invalid extra field"
+    path.write_text(json.dumps(state))
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Invalid alert event fields"):
+        monitor.update_outbox(path)
+    assert path.read_bytes() == before
+
+
+def test_duplicate_snapshot_codes_do_not_modify_existing_outbox(tmp_path):
+    import pytest
+    from scripts import check_operations as monitor
+    path = tmp_path / "outbox.json"
+    monitor.update_outbox(path, snapshot("orders_overdue"))
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Invalid operational alert"):
+        monitor.update_outbox(path, snapshot("support_overdue", "support_overdue"))
+    assert path.read_bytes() == before

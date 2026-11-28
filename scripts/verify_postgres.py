@@ -32,6 +32,7 @@ from app.services import (
 import app.services as services
 from app.preview_scenarios import latest_reconciliations, unresolved_related_approvals, related_approval_ids
 from app.recovery import recovery_counts, recovery_page
+from scripts.check_operations import configure_monitor_transaction
 
 
 def measure_workflow_index(isolated):
@@ -69,6 +70,45 @@ def run():
     old_secret = settings.shopify_webhook_secret
     try:
         Base.metadata.create_all(isolated)
+        # Actual PostgreSQL snapshot sees a consistent committed version even
+        # when another session commits during a poll.
+        from sqlalchemy.exc import DBAPIError
+        with sessions() as monitor:
+            configure_monitor_transaction(monitor)
+            assert monitor.scalar(text("SHOW transaction_isolation")) == "repeatable read"
+            assert monitor.scalar(text("SHOW transaction_read_only")) == "on"
+            assert monitor.scalar(text("SHOW statement_timeout")) == "5s"
+            assert monitor.scalar(text("SHOW lock_timeout")) == "2s"
+            assert monitor.scalar(select(func.count(Delivery.id))) == 0
+            with sessions() as writer:
+                writer.add(Delivery(webhook_id="monitor-snapshot-probe", topic="orders/create",
+                                    shop_domain="demo.myshopify.com", payload={}))
+                writer.commit()
+            assert monitor.scalar(select(func.count(Delivery.id))) == 0
+            try:
+                monitor.execute(text("DELETE FROM deliveries"))
+                raise AssertionError("Read-only monitor transaction allowed a mutation")
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "25006"
+                monitor.rollback()
+        with sessions() as monitor:
+            configure_monitor_transaction(monitor)
+            assert monitor.scalar(select(func.count(Delivery.id))) == 1
+        # Test real relation lock contention against the monitor's bounded wait.
+        with sessions() as holder, sessions() as monitor:
+            holder.execute(text("LOCK TABLE deliveries IN ACCESS EXCLUSIVE MODE"))
+            configure_monitor_transaction(monitor)
+            try:
+                monitor.scalar(select(func.count(Delivery.id)))
+                raise AssertionError("Monitor unexpectedly acquired held table lock")
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "55P03"
+                monitor.rollback()
+            holder.rollback()
+        with sessions() as cleanup:
+            cleanup.execute(text("DELETE FROM deliveries WHERE webhook_id='monitor-snapshot-probe'"))
+            cleanup.commit()
+        print("PASS: read-only repeatable monitor snapshot and bounded PostgreSQL relation lock timeout")
         with sessions() as db:
             manage_account(db, "concurrency-user", "create", role="reviewer", password="synthetic-test-password")
         def fail_login(index):

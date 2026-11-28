@@ -129,7 +129,7 @@ def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_pat
     from scripts import relay_alerts as relay
     event = sample_outbox(tmp_path / "outbox.json")[0]
     receipt = json.dumps({"event_id": event["event_id"],
-                          "sha256": hashlib.sha256(relay.event_bytes(event)).hexdigest()}).encode()
+                          "sha256": hashlib.sha256(relay.remote_event_bytes(event)).hexdigest()}).encode()
     requests = []
     status = [201]
     body = [receipt]
@@ -192,3 +192,76 @@ def test_corrupt_retry_state_and_concurrent_relay_fail_closed(tmp_path):
         with pytest.raises(ValueError, match="busy"):
             relay.relay_with_retry(path, lambda e: pytest.fail("must not send"))
     assert update_outbox(path) == events
+
+
+def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
+    import hashlib
+    import shutil
+    import ssl
+    import subprocess
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+    from scripts import relay_alerts as relay
+
+    if not shutil.which("openssl"):
+        pytest.fail("The TLS integration fixture requires openssl")
+    cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "-keyout", str(key), "-out", str(cert)], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    path = tmp_path / "outbox.json"
+    event = sample_outbox(path)[0]
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+    sink = LocalReceiptSink(receipts)
+    requests = []
+
+    class Receiver(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            item = json.loads(data)
+            requests.append((self.headers["Idempotency-Key"], item, data))
+            sink(item)
+            if len(requests) == 1:
+                # Durable receipt exists, but the sender sees a broken connection.
+                self.close_connection = True
+                return
+            response = json.dumps({"event_id": item["event_id"], "sha256": hashlib.sha256(data).hexdigest()}).encode()
+            self.send_response(201)
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    server = HTTPServer(("127.0.0.1", 0), Receiver)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"https://127.0.0.1:{server.server_port}/alerts"
+        receiver = relay.HTTPSReceiptSink(url, "synthetic-token-123456", ca_file=cert)
+        result = relay.relay_with_retry(path, receiver, limit=1, now=lambda: 1000)
+        assert result["status"] == "temporary_failure" and len(requests) == 1
+        assert update_outbox(path)[0] == event
+        result = relay.relay_with_retry(path, receiver, limit=1, now=lambda: 1005)
+        assert result["delivered"] == 1 and len(requests) == 2
+        assert requests[0] == requests[1]
+        assert set(requests[0][1]) == {"event_id", "code", "severity", "transition", "observed_at_epoch"}
+        assert len(list(receipts.glob("*.json"))) == 1
+        assert b"Synthetic" not in requests[0][2] and b"Inspect" not in requests[0][2]
+        untrusted = relay.HTTPSReceiptSink(url, "synthetic-token-123456")
+        with pytest.raises(relay.BlockedDeliveryError, match="TLS verification"):
+            untrusted(event)
+        assert len(requests) == 2
+        with pytest.raises(relay.BlockedDeliveryError):
+            receiver({**event, "code": "unknown_external_code"})
+        assert len(requests) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

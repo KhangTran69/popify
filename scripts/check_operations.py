@@ -6,6 +6,7 @@ Use a trusted private directory and one state file per monitored environment.
 import argparse
 import json
 import os
+import re
 import tempfile
 import stat
 import time
@@ -13,8 +14,46 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 import fcntl
+from sqlalchemy import text
 from app.db import SessionLocal
 from app.operations import operational_snapshot
+
+
+def strict_json_loads(raw):
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError("Non-finite JSON constant")
+
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+
+
+def valid_code(code):
+    return isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,99}", code) is not None
+
+
+def valid_alert_fields(alert):
+    return (valid_code(alert.get("code")) and alert.get("severity") in ("warning", "critical")
+            and all(isinstance(alert.get(key), str) and 1 <= len(alert[key]) <= 2048
+                    for key in ("message", "action")))
+
+
+def validate_snapshot(snapshot):
+    if (not isinstance(snapshot, dict) or snapshot.get("status") not in ("attention", "healthy", "unavailable")
+            or not isinstance(snapshot.get("alerts"), list) or len(snapshot["alerts"]) > 100):
+        raise ValueError("Invalid operational snapshot")
+    codes = set()
+    for alert in snapshot["alerts"]:
+        if (not isinstance(alert, dict) or set(alert) != {"code", "severity", "message", "action"}
+                or not valid_alert_fields(alert) or alert["code"] in codes):
+            raise ValueError("Invalid operational alert")
+        codes.add(alert["code"])
 
 
 def alert_transitions(previous, snapshot, now, repeat_seconds):
@@ -22,6 +61,7 @@ def alert_transitions(previous, snapshot, now, repeat_seconds):
 
     An unavailable snapshot cannot prove prior business alerts are resolved.
     """
+    validate_snapshot(snapshot)
     current = {alert["code"]: alert for alert in snapshot["alerts"]}
     state = {}
     events = []
@@ -98,7 +138,7 @@ def locked_state(path):
                 if info.st_size > 512_000:
                     raise ValueError("Invalid monitor state file")
                 with os.fdopen(fd, "r", closefd=False) as source:
-                    previous = json.loads(source.read(512_001))
+                    previous = strict_json_loads(source.read(512_001))
                     if previous is None:
                         raise ValueError("Invalid monitor state file")
             finally:
@@ -108,7 +148,7 @@ def locked_state(path):
 
 def atomic_write(path, value):
     # Never publish a file that the next bounded reader would reject.
-    encoded = json.dumps(value, sort_keys=True)
+    encoded = json.dumps(value, sort_keys=True, allow_nan=False)
     if len(encoded.encode("utf-8")) > 512_000:
         raise ValueError("Alert state exceeds durable storage bound")
     temp = None
@@ -131,7 +171,7 @@ def atomic_write(path, value):
 
 def validate_state(previous):
     if not isinstance(previous, dict) or len(previous) > 100 or any(
-        not isinstance(key, str) or len(key) > 100 or not isinstance(value, int) or value < 0
+        not valid_code(key) or type(value) is not int or not 0 <= value <= 2**53 - 1
         for key, value in previous.items()
     ):
         raise ValueError("Invalid monitor state")
@@ -142,8 +182,39 @@ def update_state(path, snapshot, repeat_seconds):
         previous = {} if previous is None else previous
         validate_state(previous)
         state, events = alert_transitions(previous, snapshot, int(time.time()), repeat_seconds)
+        validate_state(state)
         atomic_write(path, state)
         return events
+
+
+def validate_outbox(data):
+    if (not isinstance(data, dict) or set(data) != {"version", "state", "pending"}
+            or type(data["version"]) is not int or data["version"] != 1):
+        raise ValueError("Invalid alert outbox version")
+    validate_state(data["state"])
+    pending = data["pending"]
+    if not isinstance(pending, list) or len(pending) > MAX_PENDING_EVENTS:
+        raise ValueError("Invalid alert outbox")
+    ids = set()
+    for event in pending:
+        if not isinstance(event, dict):
+            raise ValueError("Invalid alert event")
+        event_id = event.get("event_id")
+        if not isinstance(event_id, str) or not re.fullmatch(r"[0-9a-f]{32}", event_id) or event_id in ids:
+            raise ValueError("Invalid alert event ID")
+        required = {"event_id", "code", "transition", "observed_at_epoch"}
+        if event.get("transition") in ("opened", "reminder"):
+            required |= {"severity", "message", "action"}
+            if not valid_alert_fields(event):
+                raise ValueError("Invalid operational alert")
+        elif event.get("transition") != "resolved":
+            raise ValueError("Invalid alert transition")
+        if set(event) != required or not valid_code(event.get("code")):
+            raise ValueError("Invalid alert event fields")
+        observed = event.get("observed_at_epoch")
+        if type(observed) is not int or not 0 <= observed <= 2**53 - 1:
+            raise ValueError("Invalid alert event timestamp")
+        ids.add(event_id)
 
 
 def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
@@ -154,24 +225,8 @@ def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
     """
     with locked_state(path) as (path, previous):
         data = {"version": 1, "state": {}, "pending": []} if previous is None else previous
-        if not isinstance(data, dict) or data.get("version") != 1:
-            raise ValueError("Invalid alert outbox version")
-        state, pending = data.get("state"), data.get("pending")
-        validate_state(state)
-        if not isinstance(pending, list) or len(pending) > MAX_PENDING_EVENTS:
-            raise ValueError("Invalid alert outbox")
-        ids = set()
-        for event in pending:
-            if not isinstance(event, dict):
-                raise ValueError("Invalid alert event")
-            event_id = event.get("event_id")
-            if not isinstance(event_id, str) or len(event_id) != 32 or any(c not in "0123456789abcdef" for c in event_id) or event_id in ids:
-                raise ValueError("Invalid alert event ID")
-            if event.get("transition") not in ("opened", "reminder", "resolved") or not isinstance(event.get("code"), str):
-                raise ValueError("Invalid alert transition")
-            if not isinstance(event.get("observed_at_epoch"), int) or event["observed_at_epoch"] < 0:
-                raise ValueError("Invalid alert event timestamp")
-            ids.add(event_id)
+        validate_outbox(data)
+        state, pending = data["state"], data["pending"]
         if acknowledge is not None:
             pending = [event for event in pending if event["event_id"] != acknowledge]
         elif snapshot is not None:
@@ -185,7 +240,9 @@ def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
         # A relay can drain a saturated outbox without collecting a snapshot
         # or rewriting the durable state. Existing IDs and ordering are preserved.
         if acknowledge is not None or snapshot is not None:
-            atomic_write(path, {"version": 1, "state": state, "pending": pending})
+            next_state = {"version": 1, "state": state, "pending": pending}
+            validate_outbox(next_state)
+            atomic_write(path, next_state)
         return pending
 
 
@@ -249,9 +306,18 @@ def main(argv=None):
         return 2
 
 
+def configure_monitor_transaction(db):
+    """Take one read-only snapshot and bound individual database operations."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        db.execute(text("SET LOCAL statement_timeout = '5s'"))
+        db.execute(text("SET LOCAL lock_timeout = '2s'"))
+
+
 def collect_and_publish(args):
     try:
         with SessionLocal() as db:
+            configure_monitor_transaction(db)
             snapshot = operational_snapshot(db)
     except Exception:
         snapshot = {"status": "unavailable", "alerts": [{

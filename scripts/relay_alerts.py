@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 from scripts.check_operations import (
     atomic_write, exclusive_file_lock, handoff_summary, locked_state,
-    update_outbox, private_directory, private_regular,
+    update_outbox, private_directory, private_regular, strict_json_loads,
 )
 
 
@@ -33,6 +33,28 @@ def event_bytes(event):
     return (json.dumps(event, sort_keys=True, ensure_ascii=True) + "\n").encode()
 
 
+# External delivery is a deliberately smaller, static schema. Never send
+# message/action text or arbitrary fields from a durable local state file.
+REMOTE_SEVERITIES = {
+    **{f"worker_{number}_{state}": "warning" for number in (1, 2, 3) for state in ("stale", "failed")},
+    **{f"{queue}_{state}": "warning" for queue in ("orders", "support", "actions") for state in ("overdue", "exhausted")},
+    "human_review_overdue": "warning", "started_execution_unresolved": "critical",
+    "uncertain_actions": "critical", "database_unavailable": "critical",
+}
+
+
+def remote_event_bytes(event):
+    event_id, code = event.get("event_id"), event.get("code")
+    transition, observed = event.get("transition"), event.get("observed_at_epoch")
+    if (not isinstance(event_id, str) or not re.fullmatch(r"[0-9a-f]{32}", event_id)
+            or not isinstance(code, str) or code not in REMOTE_SEVERITIES
+            or transition not in ("opened", "reminder", "resolved")
+            or type(observed) is not int or not 0 <= observed <= 2**53 - 1):
+        raise BlockedDeliveryError("Invalid external alert metadata")
+    return event_bytes({"event_id": event_id, "code": code, "severity": REMOTE_SEVERITIES[code],
+                        "transition": transition, "observed_at_epoch": observed})
+
+
 class HTTPSReceiptSink:
     """Direct verified TLS; no redirects, ambient proxy or response-body logging."""
 
@@ -41,7 +63,8 @@ class HTTPSReceiptSink:
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
                 or parsed.password is not None or parsed.query or parsed.fragment
                 or not parsed.path.startswith("/") or parsed.path.startswith("//")
-                or any(ch.isspace() for ch in url) or not url.isascii()):
+                or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)
+                or not url.isascii() or parsed.port == 0):
             raise ValueError("Require an approved HTTPS receiver URL without credentials or query")
         self.host, self.port, self.path = parsed.hostname, parsed.port or 443, parsed.path
         if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]{16,512}={0,2}", token):
@@ -50,7 +73,7 @@ class HTTPSReceiptSink:
         self.context = ssl.create_default_context(cafile=ca_file)
 
     def __call__(self, event):
-        data = event_bytes(event)
+        data = remote_event_bytes(event)
         event_id = event["event_id"]
         digest = hashlib.sha256(data).hexdigest()
         if len(data) > 16384 or not re.fullmatch(r"[0-9a-f]{32}", event_id):
@@ -72,7 +95,7 @@ class HTTPSReceiptSink:
             if not length.isascii() or not length.isdecimal() or len(length) > 4 or not 1 <= int(length) <= 4096:
                 raise BlockedDeliveryError("Invalid receipt size")
             try:
-                receipt = json.loads(response.read(int(length)))
+                receipt = strict_json_loads(response.read(int(length)))
             except (UnicodeError, ValueError):
                 raise BlockedDeliveryError("Invalid receipt") from None
             if receipt != {"event_id": event_id, "sha256": digest}:
