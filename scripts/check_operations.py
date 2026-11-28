@@ -58,17 +58,36 @@ def private_regular(fd):
     return info
 
 
+STATE_LOCK_WAIT_SECONDS = 2
+
+
 @contextmanager
-def locked_state(path):
-    path = Path(path)
-    private_directory(path.parent)
-    lock_path = path.with_name(path.name + ".lock")
+def exclusive_file_lock(lock_path, *, wait_seconds):
+    private_directory(lock_path.parent)
     # Nonblocking open prevents a planted FIFO from hanging the scheduler.
     lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         # Inspect the descriptor before creating a seekable text stream.
         private_regular(lock_fd)
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError("Monitor lock is busy") from None
+                time.sleep(min(0.05, remaining))
+        yield
+    finally:
+        os.close(lock_fd)
+
+
+@contextmanager
+def locked_state(path):
+    path = Path(path)
+    with exclusive_file_lock(path.with_name(path.name + ".lock"), wait_seconds=STATE_LOCK_WAIT_SECONDS):
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -80,11 +99,11 @@ def locked_state(path):
                     raise ValueError("Invalid monitor state file")
                 with os.fdopen(fd, "r", closefd=False) as source:
                     previous = json.loads(source.read(512_001))
+                    if previous is None:
+                        raise ValueError("Invalid monitor state file")
             finally:
                 os.close(fd)
         yield path, previous
-    finally:
-        os.close(lock_fd)
 
 
 def atomic_write(path, value):
@@ -216,6 +235,21 @@ def main(argv=None):
             return 2
         print(json.dumps({"status": "acknowledged", "pending_count": len(pending)}))
         return 0
+    state_file = args.state_file or args.outbox_file
+    if not state_file:
+        return collect_and_publish(args)
+    # Serialize producers before collecting a snapshot, so a slow older poll
+    # cannot publish after a newer one. Relays use only the short state lock.
+    path = Path(state_file)
+    try:
+        with exclusive_file_lock(path.with_name(path.name + ".poll.lock"), wait_seconds=0):
+            return collect_and_publish(args)
+    except (OSError, ValueError):
+        print(json.dumps({"status": "unavailable", "state_error": "Monitor poll lock unavailable; retry on the next scheduled check."}))
+        return 2
+
+
+def collect_and_publish(args):
     try:
         with SessionLocal() as db:
             snapshot = operational_snapshot(db)

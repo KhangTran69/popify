@@ -212,3 +212,48 @@ def test_oversized_state_write_preserves_readable_outbox(tmp_path):
         update_outbox(path, large)
     assert path.read_bytes() == before
     assert update_outbox(path) == first
+
+
+def test_overlapping_poll_does_not_collect_or_publish_and_relay_can_drain(tmp_path, monkeypatch, capsys):
+    from scripts import check_operations as monitor
+    path = tmp_path / "outbox.json"
+    original = monitor.update_outbox(path, snapshot("orders_overdue"))
+    before = path.read_bytes()
+
+    def unexpected_database():
+        raise AssertionError("overlapping poll must not collect a snapshot")
+
+    monkeypatch.setattr(monitor, "SessionLocal", unexpected_database)
+    args = ["--outbox-file", str(path)]
+    with monitor.exclusive_file_lock(path.with_name(path.name + ".poll.lock"), wait_seconds=0):
+        assert monitor.main(args) == 2
+        assert json.loads(capsys.readouterr().out)["status"] == "unavailable"
+        assert path.read_bytes() == before
+        assert monitor.main(args + ["--list-pending"]) == 1
+        assert json.loads(capsys.readouterr().out)["pending_events"] == original
+        assert monitor.main(args + ["--ack-event", original[0]["event_id"]]) == 0
+        capsys.readouterr()
+    assert monitor.update_outbox(path) == []
+
+
+def test_busy_state_lock_fails_without_mutating_outbox(tmp_path, monkeypatch, capsys):
+    from scripts import check_operations as monitor
+    path = tmp_path / "outbox.json"
+    monitor.update_outbox(path, snapshot("orders_overdue"))
+    before = path.read_bytes()
+    monkeypatch.setattr(monitor, "STATE_LOCK_WAIT_SECONDS", 0)
+    with monitor.exclusive_file_lock(path.with_name(path.name + ".lock"), wait_seconds=0):
+        assert monitor.main(["--outbox-file", str(path), "--list-pending"]) == 2
+        assert json.loads(capsys.readouterr().out)["status"] == "unavailable"
+        assert path.read_bytes() == before
+    assert len(monitor.update_outbox(path)) == 1
+
+
+def test_null_state_is_corruption_not_an_empty_outbox(tmp_path, capsys):
+    from scripts import check_operations as monitor
+    path = tmp_path / "outbox.json"
+    path.write_text("null")
+    path.chmod(0o600)
+    assert monitor.main(["--outbox-file", str(path), "--list-pending"]) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "unavailable"
+    assert path.read_text() == "null"
