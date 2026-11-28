@@ -1,33 +1,47 @@
-import pytest
-import base64, hashlib, hmac, json
+import base64
+import hashlib
+import hmac
+import json
 from datetime import timedelta
+
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, func
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+
 from app import main
-from app.db import Base, get_db
+from app.action_provider import ActionResult
 from app.config import settings
+from app.db import Base, get_db
 from app.models import (
-    Order, Delivery, Approval, ActionExecution, ExecutionReconciliation, Case, Audit, utcnow,
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
 )
 from app.services import (
-    process_delivery,
-    create_approval as service_create_approval,
-    decide_approval,
-    verify_shopify,
-    create_support_case,
-    execute_approved,
-    as_utc,
-    SupportRequestKeyConflict,
-    refresh_approval,
     ApprovalEvidenceStale,
-    approval_freshness_differences,
+    SupportRequestKeyConflict,
     approval_freshness_comparison,
+    approval_freshness_differences,
+    as_utc,
+    create_support_case,
+    decide_approval,
+    execute_approved,
+    process_delivery,
     queue_approval_retry,
     reconcile_approval_execution,
+    refresh_approval,
+    verify_shopify,
 )
-from app.action_provider import ActionRequest, ActionResult
+from app.services import (
+    create_approval as service_create_approval,
+)
 
 engine = create_engine(
     "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
@@ -239,6 +253,7 @@ def test_delayed_order_scan_is_bounded_and_continues_without_starvation():
 
 def test_preview_settings_ignore_dotenv_and_integration_environment(monkeypatch):
     import os
+
     from app.config import load_settings
 
     monkeypatch.setenv("POPIFY_PREVIEW_MODE", "1")
@@ -786,7 +801,7 @@ def test_preview_scenario_page_shows_correlated_journey_and_reconciliation_form(
     assert 'href="#approval-actions"' in approval_detail
     assert 'id="approval-actions"' in approval_detail
     assert f"{correlation_id}" in page.text
-    assert f"/orders/" in page.text and f"/cases/" in page.text
+    assert "/orders/" in page.text and "/cases/" in page.text
     assert "Journey history" in page.text
     assert "Append operator reconciliation" in page.text
     assert f"from_scenario={approval_id}" in page.text
@@ -1652,6 +1667,7 @@ def test_support_request_key_conflict_in_service():
 
 def test_configuration_rejects_invalid_mock_and_retry_limits():
     from pydantic import ValidationError
+
     from app.config import Settings
 
     with pytest.raises(ValidationError):
@@ -2146,7 +2162,7 @@ def test_ambiguous_action_cannot_be_manually_requeued():
 
 
 def test_dashboard_distinguishes_worker_failure_from_business_completion():
-    from app.models import Audit, Case
+    from app.models import Case
 
     sign_in()
     with TestingSession() as db:
@@ -2577,7 +2593,7 @@ def test_conflicting_definite_reconciliation_is_visible_and_can_be_resolved():
 
 
 def test_preview_scenario_creation_starts_pending_then_applies_named_mock_outcome(monkeypatch):
-    from app.preview_scenarios import start_preview_scenario, execute_preview_approval
+    from app.preview_scenarios import execute_preview_approval, start_preview_scenario
     monkeypatch.setattr(settings, "preview_mode", True)
     with TestingSession() as db:
         approval = start_preview_scenario(db, "retryable", "operator")
@@ -2594,8 +2610,11 @@ def test_preview_scenario_creation_starts_pending_then_applies_named_mock_outcom
 
 
 def test_preview_scenario_paginates_histories_without_hiding_current_state(monkeypatch):
-    from app.preview_scenarios import start_preview_scenario, load_preview_scenario, preview_scenario_contains
-    from app.models import Audit
+    from app.preview_scenarios import (
+        load_preview_scenario,
+        preview_scenario_contains,
+        start_preview_scenario,
+    )
     from app.services import audit
 
     monkeypatch.setattr(settings, "preview_mode", True)

@@ -1,5 +1,6 @@
 """Apply ordered PostgreSQL migrations atomically, serialized across API startups."""
 from sqlalchemy import text
+
 from app.db import engine
 from app.schema import pending_migrations
 

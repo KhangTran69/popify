@@ -1,9 +1,10 @@
-import pytest
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from scripts.benchmark import main, percentile_ms
 

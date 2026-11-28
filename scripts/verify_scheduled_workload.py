@@ -3,7 +3,6 @@
 Uses real HTTP, signed synthetic intake and the actual n8n schedule. Never
 invokes targeted worker endpoints, changes schedules, or approves actions.
 """
-from itertools import pairwise
 import argparse
 import base64
 import hashlib
@@ -13,9 +12,11 @@ import os
 import time
 import uuid
 from datetime import timedelta
+from itertools import pairwise
 
 import httpx
 from sqlalchemy import select
+
 from app.config import settings
 from app.db import SessionLocal
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow

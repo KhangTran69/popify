@@ -1,10 +1,12 @@
 """Regression for a second worker winning the row after a rollback."""
 from datetime import timedelta
-from sqlalchemy import create_engine, select
+
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+
+from app import services
 from app.db import Base
 from app.models import Delivery, utcnow
-from app import services
 
 
 def test_rollback_does_not_consume_competing_attempt(monkeypatch):

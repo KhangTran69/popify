@@ -3,11 +3,12 @@ import hashlib
 import hmac
 import re
 import secrets
-from datetime import timedelta, timezone
+from datetime import UTC, timedelta
 
 from sqlalchemy import delete, func, select, text
-from app.models import OperatorAccount, OperatorSession, LoginBucket, Audit, utcnow
+
 from app.config import settings
+from app.models import Audit, LoginBucket, OperatorAccount, OperatorSession, utcnow
 
 ROLES = ("admin", "support", "reviewer", "auditor")
 ITERATIONS = 600_000
@@ -54,7 +55,7 @@ def _digest(value):
 
 
 def _aware(value):
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
 def _event(db, account, event, actor):

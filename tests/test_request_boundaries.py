@@ -12,8 +12,11 @@ from app.config import settings
 from app.db import get_db
 from app.integrations import verify_shopify
 from app.security import (
-    FORM_API_BODY_LIMIT, WEBHOOK_BODY_LIMIT, RequestBodyLimitMiddleware,
-    secure_equal, valid_integration_secret,
+    FORM_API_BODY_LIMIT,
+    WEBHOOK_BODY_LIMIT,
+    RequestBodyLimitMiddleware,
+    secure_equal,
+    valid_integration_secret,
 )
 
 
@@ -137,7 +140,7 @@ def test_stale_operator_session_is_rejected(boundary_client, monkeypatch):
 
 
 def test_body_timeout_and_capacity_rejection(monkeypatch):
-    import app.security as security
+    from app import security
     responses = []
     async def receive():
         await asyncio.sleep(1)
@@ -225,8 +228,9 @@ def test_managed_cross_origin_forms_fail_even_with_valid_token(boundary_client, 
 
 
 def test_operator_origin_configuration():
-    from app.config import Settings
     from pydantic import ValidationError
+
+    from app.config import Settings
     assert Settings(_env_file=None, operator_origin="https://localhost:8444").operator_origin == "https://localhost:8444"
     assert Settings(_env_file=None, operator_origin="https://EXAMPLE.test:443").operator_origin == "https://example.test"
     for value in ("http://example.test", "https://example.test/path", "https://user@example.test",

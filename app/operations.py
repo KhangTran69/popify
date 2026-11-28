@@ -1,6 +1,8 @@
 """Bounded operational summaries and actionable alerts without customer content."""
 from math import ceil
+
 from sqlalchemy import case, func, or_, select
+
 from app.config import settings
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, utcnow
 from app.services import as_utc

@@ -1,15 +1,15 @@
 """Verify migration 0008 on fresh and populated PostgreSQL schemas."""
 
-from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from sqlalchemy import create_engine, text
 
 from app.config import settings
 from app.db import engine
-from scripts.migrate import migrate
 from app.schema import ledger_is_current
+from scripts.migrate import migrate
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
 

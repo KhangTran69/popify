@@ -5,7 +5,6 @@ from typing import Literal, Protocol
 
 from app.config import settings
 
-
 ActionState = Literal["succeeded", "retryable", "exhausted", "ambiguous"]
 
 

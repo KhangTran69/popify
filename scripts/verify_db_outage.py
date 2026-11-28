@@ -6,11 +6,13 @@ import hmac
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+
 import httpx
 from sqlalchemy import select
+
 from app.config import settings
 from app.db import SessionLocal
-from app.models import Delivery, Order, Case, Approval
+from app.models import Approval, Case, Delivery, Order
 
 KEY = "ci-db-interruption-retry"
 SUPPORT_KEY = "ci-db-interruption-support-retry"

@@ -1,18 +1,33 @@
-import hashlib, logging, uuid
+import hashlib
 import json
-from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, func, text, exists, literal, cast, String
-from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as DatabaseTimeout
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import String, cast, exists, func, literal, select, text
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from sqlalchemy.orm import Session, aliased
+
+from app.action_provider import (
+    ActionRequest,
+    MockActionAdapter,
+    normalize_adapter_result,
+)
 from app.config import settings
 from app.db import bound_worker_lock_wait
-from app.integrations import verify_shopify, generate_support_content
-from app.privacy import minimized_order_payload
-from app.action_provider import ActionRequest, MockActionAdapter, normalize_adapter_result
+from app.integrations import generate_support_content
 from app.models import (
-    Order, Delivery, Case, Approval, Audit, ActionExecution,
-    ExecutionReconciliation, utcnow,
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
 )
+from app.privacy import minimized_order_payload
 
 log = logging.getLogger("commerceops")
 
@@ -68,9 +83,9 @@ def parse_dt(value):
 
 def as_utc(value):
     return (
-        value.replace(tzinfo=timezone.utc)
+        value.replace(tzinfo=UTC)
         if value.tzinfo is None
-        else value.astimezone(timezone.utc)
+        else value.astimezone(UTC)
     )
 
 

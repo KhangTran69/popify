@@ -1,5 +1,7 @@
 import json
+
 import pytest
+
 from scripts.check_operations import update_outbox
 from scripts.relay_alerts import LocalReceiptSink, relay_pending
 
@@ -53,6 +55,7 @@ def test_conflicting_receipt_preserves_event(tmp_path):
 
 def test_receipt_sink_rejects_shared_directory(tmp_path):
     import pytest
+
     from scripts.relay_alerts import LocalReceiptSink
     directory = tmp_path / "receipts"
     directory.mkdir(mode=0o755)
@@ -61,7 +64,7 @@ def test_receipt_sink_rejects_shared_directory(tmp_path):
 
 
 def test_retry_backoff_survives_restart_and_preserves_order(tmp_path):
-    from scripts.relay_alerts import relay_with_retry, TemporaryDeliveryError
+    from scripts.relay_alerts import TemporaryDeliveryError, relay_with_retry
     path = tmp_path / "outbox.json"
     events = sample_outbox(path)
     clock = [1000]
@@ -89,7 +92,7 @@ def test_retry_backoff_survives_restart_and_preserves_order(tmp_path):
 
 
 def test_blocked_receiver_requires_explicit_resume(tmp_path):
-    from scripts.relay_alerts import relay_with_retry, BlockedDeliveryError
+    from scripts.relay_alerts import BlockedDeliveryError, relay_with_retry
     path = tmp_path / "outbox.json"
     events = sample_outbox(path)
     seen = []
@@ -126,6 +129,7 @@ def test_crash_after_receipt_replays_same_id_after_backoff(tmp_path):
 
 def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_path, monkeypatch):
     import hashlib
+
     from scripts import relay_alerts as relay
     event = sample_outbox(tmp_path / "outbox.json")[0]
     receipt = json.dumps({"event_id": event["event_id"],
@@ -201,6 +205,7 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
     import subprocess
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread
+
     from scripts import relay_alerts as relay
 
     if not shutil.which("openssl"):

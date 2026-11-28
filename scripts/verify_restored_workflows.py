@@ -1,13 +1,15 @@
 """Verify the restored n8n support and exception schedules without targeted triggers."""
 import argparse
+import json
 import os
 import time
-import json
+
 import httpx
 from sqlalchemy import select
+
 from app.config import settings
 from app.db import SessionLocal
-from app.models import Order, Case, Approval, ActionExecution
+from app.models import ActionExecution, Approval, Case, Order
 
 KEY = "ci-n8n-restored-support"
 

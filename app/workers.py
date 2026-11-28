@@ -1,12 +1,19 @@
 """Queue selection and bounded independent-transaction worker invocations."""
 import time
 from datetime import timedelta
+
 from sqlalchemy import exists, or_, select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
+
 from app.config import settings
 from app.db import bound_worker_lock_wait
-from app.models import Delivery, Case, Order, Approval, utcnow
-from app.services import process_delivery, process_support, audit, create_approval_with_status
+from app.models import Approval, Case, Delivery, Order, utcnow
+from app.services import (
+    audit,
+    create_approval_with_status,
+    process_delivery,
+    process_support,
+)
 
 
 def process_next_delivery(db):

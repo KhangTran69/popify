@@ -4,17 +4,19 @@ Optional local state tracks alert transitions without sending external messages.
 Use a trusted private directory and one state file per monitored environment.
 """
 import argparse
+import fcntl
 import json
 import os
 import re
-import tempfile
 import stat
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-import fcntl
+
 from sqlalchemy import text
+
 from app.db import SessionLocal
 from app.operations import operational_snapshot
 

@@ -1,5 +1,6 @@
 import json
-from scripts.check_operations import alert_transitions, update_state, main
+
+from scripts.check_operations import alert_transitions, main, update_state
 
 
 def snapshot(*codes, status="attention"):
@@ -62,6 +63,7 @@ def test_durable_outbox_replays_until_acknowledged(tmp_path):
 
 def test_outbox_full_does_not_discard_unacknowledged_events(tmp_path, monkeypatch):
     import pytest
+
     from scripts import check_operations as monitor
     monkeypatch.setattr(monitor, "MAX_PENDING_EVENTS", 1)
     path = tmp_path / "outbox.json"
@@ -88,6 +90,7 @@ def test_ack_command_is_independent_of_database(tmp_path, monkeypatch, capsys):
 
 def test_healthy_snapshot_with_pending_delivery_is_not_clear(tmp_path, monkeypatch, capsys):
     from contextlib import nullcontext
+
     from scripts import check_operations as monitor
     path = tmp_path / "outbox.json"
     monitor.update_outbox(path, snapshot("orders_overdue"))
@@ -107,8 +110,9 @@ def test_healthy_snapshot_with_pending_delivery_is_not_clear(tmp_path, monkeypat
 
 
 def test_relay_can_drain_full_outbox_without_database(tmp_path, monkeypatch, capsys):
-    from scripts import check_operations as monitor
     from contextlib import nullcontext
+
+    from scripts import check_operations as monitor
     monkeypatch.setattr(monitor, "MAX_PENDING_EVENTS", 1)
     path = tmp_path / "outbox.json"
     first = monitor.update_outbox(path, snapshot("orders_overdue"))
@@ -151,6 +155,7 @@ def test_missing_or_invalid_relay_state(tmp_path, capsys):
 
 def test_overdue_alert_delivery_escalates_even_when_business_is_healthy(tmp_path, monkeypatch, capsys):
     from contextlib import nullcontext
+
     from scripts import check_operations as monitor
     path = tmp_path / "outbox.json"
     monkeypatch.setattr(monitor.time, "time", lambda: 1000)
@@ -175,7 +180,9 @@ def test_overdue_alert_delivery_escalates_even_when_business_is_healthy(tmp_path
 
 def test_monitor_rejects_insecure_state_directory_and_files(tmp_path):
     import os
+
     import pytest
+
     from scripts.check_operations import update_outbox
     directory = tmp_path / "state"
     directory.mkdir(mode=0o755)
@@ -205,6 +212,7 @@ def test_monitor_rejects_insecure_state_directory_and_files(tmp_path):
 
 def test_oversized_state_write_preserves_readable_outbox(tmp_path):
     import pytest
+
     from scripts.check_operations import update_outbox
     path = tmp_path / "outbox.json"
     first = update_outbox(path, snapshot("orders_overdue"))
@@ -264,6 +272,7 @@ def test_null_state_is_corruption_not_an_empty_outbox(tmp_path, capsys):
 
 def test_duplicate_json_keys_and_unknown_fields_preserve_outbox(tmp_path):
     import pytest
+
     from scripts import check_operations as monitor
     path = tmp_path / "outbox.json"
     event = monitor.update_outbox(path, snapshot("orders_overdue"))[0]
@@ -284,6 +293,7 @@ def test_duplicate_json_keys_and_unknown_fields_preserve_outbox(tmp_path):
 
 def test_duplicate_snapshot_codes_do_not_modify_existing_outbox(tmp_path):
     import pytest
+
     from scripts import check_operations as monitor
     path = tmp_path / "outbox.json"
     monitor.update_outbox(path, snapshot("orders_overdue"))

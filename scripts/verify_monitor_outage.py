@@ -5,7 +5,12 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from scripts.relay_alerts import relay_with_retry, LocalReceiptSink, TemporaryDeliveryError
+
+from scripts.relay_alerts import (
+    LocalReceiptSink,
+    TemporaryDeliveryError,
+    relay_with_retry,
+)
 
 ROOT = Path("/tmp/popify-ci-monitor-private")
 STATE = ROOT / "outbox.json"

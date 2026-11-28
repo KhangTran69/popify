@@ -1,10 +1,10 @@
 """Run one explicit set of PoPify checks without hiding missing prerequisites."""
 
 import argparse
+import platform
 import shutil
 import subprocess
 import sys
-import platform
 
 
 def run():

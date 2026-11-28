@@ -2,18 +2,28 @@
 
 import uuid
 from datetime import timedelta
+
 from sqlalchemy import String, and_, cast, func, literal, select
 from sqlalchemy.orm import aliased
 
 from app.config import settings
 from app.models import (
-    ActionExecution, Approval, Audit, Case, ExecutionReconciliation, Order, utcnow,
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
 )
 from app.services import (
-    audit, create_approval, decide_approval, execute_approved,
-    lock_approval_lifecycle, subject_execution_keys,
+    audit,
+    create_approval,
+    decide_approval,
+    execute_approved,
+    lock_approval_lifecycle,
+    subject_execution_keys,
 )
-
 
 SCENARIOS = ("pending", "success", "rejected", "retryable", "exhausted", "stale", "ambiguous", "blocked")
 SCENARIO_GUIDANCE = {

@@ -16,8 +16,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from scripts.check_operations import (
-    atomic_write, exclusive_file_lock, handoff_summary, locked_state,
-    update_outbox, private_directory, private_regular, strict_json_loads,
+    atomic_write,
+    exclusive_file_lock,
+    handoff_summary,
+    locked_state,
+    private_directory,
+    private_regular,
+    strict_json_loads,
+    update_outbox,
 )
 
 

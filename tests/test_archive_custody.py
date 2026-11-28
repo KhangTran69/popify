@@ -1,7 +1,9 @@
 import json
 import os
+
 import pytest
-from scripts.archive_custody import copy_archive, verify, inventory, manifest_path
+
+from scripts.archive_custody import copy_archive, inventory, manifest_path, verify
 
 
 def setup_archive(tmp_path):

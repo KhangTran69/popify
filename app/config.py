@@ -1,8 +1,9 @@
 import os
-import secrets
 import re
+import secrets
 from typing import Literal
 from urllib.parse import urlsplit
+
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 

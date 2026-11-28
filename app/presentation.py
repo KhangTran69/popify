@@ -1,11 +1,10 @@
 """Small, validated presentation helpers for operator record pages."""
 
-from urllib.parse import urlencode
 from datetime import datetime
+from urllib.parse import urlencode
 
-from app.services import as_utc
 from app.models import utcnow
-
+from app.services import as_utc
 
 QUEUE_STATES = {
     "orders": {"unfulfilled", "fulfilled", "partial"},

@@ -1,9 +1,10 @@
 """Seed only a synthetic session for the disposable logical restore exercise."""
 import argparse
 import os
+
+from app.config import settings
 from app.db import SessionLocal
 from app.identity import manage_account, managed_login
-from app.config import settings
 
 
 def main():
