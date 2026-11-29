@@ -5,7 +5,6 @@ global completeness. No deletion, shared WAL pruning or key retirement occurs.
 """
 import argparse
 import json
-import os
 import re
 from collections import defaultdict
 from contextlib import ExitStack
