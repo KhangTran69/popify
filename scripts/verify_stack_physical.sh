@@ -100,6 +100,14 @@ EOF
     for file in segment.gpg receipt.json; do
       docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db cat "/custody/wal/$name/$file" > "$work/stack-local/wal/$name/$file"
     done
+    # Do not rely on a successful pipe transfer alone: every copied entry must
+    # be independently readable before the base can be sealed.
+    python3 - "$work/stack-local/wal" "$name" <<'PY'
+import sys
+from pathlib import Path
+from scripts.wal_archive import inspect_entry
+inspect_entry(Path(sys.argv[1]), sys.argv[2])
+PY
   done <<< "$names"
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db tar -C /custody -cf - base |
     gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$work/stack-original/base.gpg"

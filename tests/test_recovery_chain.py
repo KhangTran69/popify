@@ -408,6 +408,19 @@ def test_seal_requires_complete_base_and_wal_receipts_before_publication(tmp_pat
                                       "bytes": 123, "sha256": "a" * 64})
     monkeypatch.setattr(recovery_chain, "inspect_entry",
                         lambda *args: (_ for _ in ()).throw(FileNotFoundError("private WAL")))
+    with pytest.raises(ValueError, match="Required WAL entry directory missing"):
+        recovery_chain.seal(root, manifest, **kwargs)
+    assert not (root / "catalog.json").exists()
+    folder = root / "wal" / "000000010000000000000000"
+    folder.mkdir(parents=True, mode=0o700)
+    with pytest.raises(ValueError, match="Required WAL custody receipt missing"):
+        recovery_chain.seal(root, manifest, **kwargs)
+    (folder / "receipt.json").write_bytes(b"synthetic")
+    (folder / "receipt.json").chmod(0o600)
+    with pytest.raises(ValueError, match="Required WAL ciphertext missing"):
+        recovery_chain.seal(root, manifest, **kwargs)
+    (folder / "segment.gpg").write_bytes(b"synthetic")
+    (folder / "segment.gpg").chmod(0o600)
     with pytest.raises(ValueError, match="Required encrypted WAL or custody receipt missing"):
         recovery_chain.seal(root, manifest, **kwargs)
     assert not (root / "catalog.json").exists()

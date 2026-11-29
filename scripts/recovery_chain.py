@@ -55,6 +55,9 @@ SYNTHETIC_SEAL_ERRORS = {
     "Invalid archive manifest": "base-manifest",
     "Required encrypted base or custody receipt missing": "missing-base",
     "Required encrypted WAL or custody receipt missing": "missing-wal",
+    "Required WAL entry directory missing": "missing-wal-directory",
+    "Required WAL custody receipt missing": "missing-wal-receipt",
+    "Required WAL ciphertext missing": "missing-wal-ciphertext",
     "Backup manifest missing": "missing-manifest",
     "Archive integrity mismatch": "base-ciphertext",
     "Invalid WAL receipt": "wal-receipt",
@@ -273,6 +276,15 @@ def seal(root, manifest, *, cluster, target, target_lsn, segment_size, base_reci
         raise ValueError("Backup manifest missing") from None
     wal_receipts = []
     for name in names:
+        # File existence is only a diagnostic precondition; inspect_entry
+        # still verifies immutable metadata, owner-only access and ciphertext.
+        entry = root / "wal" / name
+        if not entry.is_dir() and not entry.is_symlink():
+            raise ValueError("Required WAL entry directory missing")
+        if not (entry / "receipt.json").exists() and not (entry / "receipt.json").is_symlink():
+            raise ValueError("Required WAL custody receipt missing")
+        if not (entry / "segment.gpg").exists() and not (entry / "segment.gpg").is_symlink():
+            raise ValueError("Required WAL ciphertext missing")
         try:
             wal_receipts.append(inspect_entry(root / "wal", name))
         except FileNotFoundError:
