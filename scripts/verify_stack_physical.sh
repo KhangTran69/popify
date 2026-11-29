@@ -1,5 +1,19 @@
 #!/usr/bin/env bash
 # Sourced only by the disposable CI Compose recovery exercise. No production access.
+# Never emit ciphertext, paths or keys in a failed phase diagnostic.
+stack_checked() {
+  local phase="$1" result
+  shift
+  if ! result=$("$@"); then
+    printf 'FAIL: synthetic full-stack phase %s failed closed\n' "$phase" >&2
+    return 2
+  fi
+  if [[ -z "$result" ]]; then
+    printf 'FAIL: synthetic full-stack phase %s returned no evidence\n' "$phase" >&2
+    return 2
+  fi
+  printf '%s\n' "$result"
+}
 stack_sql() {
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db \
     psql -X -U commerceops -d commerceops -v ON_ERROR_STOP=1 "$@"
@@ -68,13 +82,15 @@ EOF
     python3 -m scripts.physical_capture /custody/base --expected-cluster "$stack_cluster" --user commerceops --database commerceops
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db pg_verifybackup /custody/base >/dev/null
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db cat /custody/base/backup_manifest > "$work/stack-manifest"
-  # Insert an independently identifiable post-base record, then seal the target.
+  # Move beyond the completed backup's WAL boundary before selecting the
+  # exact post-base target. Both sides must be archived before a set is sealed.
+  stack_sql -c 'SELECT pg_switch_wal()' >/dev/null
   stack_sql -c 'CREATE TABLE ci_stack_recovery_marker (id integer PRIMARY KEY); INSERT INTO ci_stack_recovery_marker VALUES (1)' >/dev/null
   stack_target_epoch=$(date +%s)
   stack_lsn=$(stack_sql -Atc "SELECT pg_create_restore_point('popify_stack_target')")
   stack_sql -c 'INSERT INTO ci_stack_recovery_marker VALUES (2); SELECT pg_switch_wal()' >/dev/null
   mkdir -m 700 "$work/stack-original" "$work/stack-local" "$work/stack-local/wal"
-  names=$(python3 -m scripts.recovery_chain names "$work/stack-manifest" --target-lsn "$stack_lsn" --segment-size "$stack_segment_size")
+  names=$(stack_checked "post-base-wal-range" python3 -m scripts.recovery_chain names "$work/stack-manifest" --target-lsn "$stack_lsn" --segment-size "$stack_segment_size")
   while IFS= read -r name; do
     for ((i=0; i<90; i++)); do
       if docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db test -s "/custody/wal/$name/receipt.json"; then break; fi
@@ -88,13 +104,13 @@ EOF
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db tar -C /custody -cf - base |
     gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$work/stack-original/base.gpg"
   python3 -m scripts.archive_custody copy "$work/stack-original/base.gpg" "$work/stack-local" --confirm-approved-target --confirm-disposable >/dev/null
-  stack_digest=$(python3 -m scripts.recovery_chain seal "$work/stack-local" "$work/stack-manifest" --cluster "$stack_cluster" \
+  stack_digest=$(stack_checked "postgres-catalog-seal" python3 -m scripts.recovery_chain seal "$work/stack-local" "$work/stack-manifest" --cluster "$stack_cluster" \
     --target popify_stack_target --target-lsn "$stack_lsn" --segment-size "$stack_segment_size" --base-recipient "$recipient")
   # Capture the independently required application configuration as ciphertext.
   stack_config_digest=$(sha256sum .env | cut -d' ' -f1)
   gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$work/stack-original/config.gpg" .env
   mkdir -m 700 "$work/config-local"
-  config_receipt=$(python3 -m scripts.archive_custody copy "$work/stack-original/config.gpg" "$work/config-local" --confirm-approved-target --confirm-disposable)
+  config_receipt=$(stack_checked "configuration-custody" python3 -m scripts.archive_custody copy "$work/stack-original/config.gpg" "$work/config-local" --confirm-approved-target --confirm-disposable)
   config_cipher_digest=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["sha256"])' <<< "$config_receipt")
 }
 stack_rotate_and_lose() {
@@ -109,7 +125,7 @@ stack_rotate_and_lose() {
   python3 -m scripts.archive_custody copy "$work/config-rotation/configuration/rotated.gpg" "$work/stack-offsite/configuration" --confirm-approved-target --confirm-disposable >/dev/null
   python3 -m scripts.archive_custody verify "$work/stack-offsite/configuration/rotated.gpg" --expected-sha256 "$config_replacement_digest" >/dev/null
   python3 -m scripts.archive_custody copy "$replacement" "$work/stack-offsite/n8n" --confirm-approved-target --confirm-disposable >/dev/null
-  stack_set_digest=$(python3 -m scripts.stack_recovery seal "$work/stack-offsite" --postgres-sha256 "$stack_replacement_digest" \
+  stack_set_digest=$(stack_checked "full-stack-catalog-seal" python3 -m scripts.stack_recovery seal "$work/stack-offsite" --postgres-sha256 "$stack_replacement_digest" \
     --n8n-sha256 "$new_digest" --configuration-sha256 "$config_replacement_digest" --recipient "$new_recipient")
   python3 -m scripts.stack_recovery verify "$work/stack-offsite" --expected-sha256 "$stack_set_digest" >/dev/null
   # Simulate one unavailable component before source loss; the entire
