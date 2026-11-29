@@ -115,3 +115,33 @@ def test_stale_receipt_does_not_resolve_previous_recovery_failure(tmp_path, monk
     assert {event["code"] for event in resolved if event["transition"] == "resolved"} == {
         "recovery_health_stale", "recovery_chain_failed", "recovery_redundancy_failed",
     }
+
+
+def test_retention_hazard_receipt_and_relay_remain_secret_safe(tmp_path, monkeypatch):
+    from scripts import recovery_retention
+
+    path, outbox = tmp_path / "retention.json", tmp_path / "outbox.json"
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    receipt(path, {"version": 1, "checked_at_epoch": 1000, "inventory": "verified",
+                   "redundancy": "failed", "key_review": "referenced"})
+    first = snapshot()
+    check_operations.add_retention_health(first, path, 60, 1000)
+    pending = check_operations.update_outbox(outbox, first)
+    assert {e["code"] for e in pending} == {"retention_redundancy_failed", "retention_key_referenced"}
+    assert check_operations.update_outbox(outbox, first) == pending
+    assert all(set(json.loads(relay_alerts.remote_event_bytes(e))) == {
+        "event_id", "code", "severity", "transition", "observed_at_epoch"} for e in pending)
+    assert relay_alerts.relay_with_retry(outbox, lambda event: None, now=lambda: 1000)["delivered"] == 2
+    stale = snapshot()
+    check_operations.add_retention_health(stale, path, 60, 1100)
+    events = check_operations.update_outbox(outbox, stale)
+    assert [e["code"] for e in events] == ["retention_health_stale"]
+    assert set(stale["unconfirmed_alert_codes"]) == {"retention_redundancy_failed", "retention_key_referenced"}
+    assert recovery_retention.read_health(path, 1100, 60) is None
+    receipt(path, {"version": 1, "checked_at_epoch": 1100, "inventory": "verified",
+                   "redundancy": "verified", "key_review": "not_referenced"})
+    recovered = snapshot()
+    check_operations.add_retention_health(recovered, path, 60, 1100)
+    events = check_operations.update_outbox(outbox, recovered)
+    assert {e["code"] for e in events if e["transition"] == "resolved"} == {
+        "retention_health_stale", "retention_redundancy_failed", "retention_key_referenced"}

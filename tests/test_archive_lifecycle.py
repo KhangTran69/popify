@@ -86,6 +86,13 @@ def test_rotation_real_keys_replay_and_independent_decryption(tmp_path):
     source = custody / raw.name
     with pytest.raises(ValueError, match="only public keys"):
         rotate(source, receipt["sha256"], destination, "version-2", old, new, new_recipient)
+    # The new recovery key cannot decrypt the old ciphertext. A failed
+    # streamed rotation must leave neither a published replacement nor a
+    # damaged original.
+    with pytest.raises((ValueError, subprocess.CalledProcessError)):
+        rotate(source, receipt["sha256"], destination, "failed-version", new, public, new_recipient)
+    assert not (destination / "failed-version").exists()
+    assert verify(source, receipt["sha256"]) == receipt
     result = rotate(source, receipt["sha256"], destination, "version-2", old, public, new_recipient)
     archive = destination / "version-2" / "rotated.gpg"
     assert gpg(new, "--decrypt", str(archive)) == plaintext

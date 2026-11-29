@@ -49,6 +49,8 @@ REMOTE_SEVERITIES = {
     "wal_archive_unavailable": "critical", "wal_archive_failed": "critical", "wal_archive_stale": "warning",
     "recovery_health_stale": "critical", "recovery_chain_failed": "critical",
     "recovery_redundancy_failed": "critical", "recovery_rehearsal_failed": "critical",
+    "retention_health_stale": "critical", "retention_inventory_failed": "critical",
+    "retention_redundancy_failed": "critical", "retention_key_referenced": "critical",
 }
 
 

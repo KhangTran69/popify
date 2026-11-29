@@ -199,3 +199,47 @@ def test_inventory_rejects_duplicate_copy(tmp_path):
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="Duplicate"):
         retention.read_inventory(path)
+
+
+def test_retention_conflicting_wal_and_shared_dependency_counts(tmp_path):
+    root, remote, digest = fixture_sets(tmp_path)
+    entries = [{"id": "first", "catalog_sha256": digest, "copies": [str(root)]},
+               {"id": "second", "catalog_sha256": digest, "copies": [str(remote)]}]
+    result = retention.plan(entries, require_distinct_device=False)
+    assert result["shared_wal_objects"] == 2 and result["shared_base_objects"] == 1
+    catalog_path = remote / "catalog.json"
+    catalog = json.loads(catalog_path.read_bytes())
+    name = catalog["wal"][0]["name"]
+    catalog["wal"][0]["source"]["sha256"] = "f" * 64
+    receipt_path = remote / "wal" / name / "receipt.json"
+    private_write(receipt_path, json.dumps(catalog["wal"][0]).encode())
+    private_write(catalog_path, json.dumps(catalog).encode())
+    entries[1]["catalog_sha256"] = hashlib.sha256(catalog_path.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="Conflicting WAL identity"):
+        retention.plan(entries, require_distinct_device=False)
+
+
+def test_opposing_quarantine_cannot_hide_both_copies(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    root, remote, digest = fixture_sets(tmp_path)
+    barrier = Barrier(2)
+
+    def move(source, survivor):
+        barrier.wait(timeout=5)
+        try:
+            return retention.quarantine(source, survivor, digest, apply=True,
+                                        require_distinct_device=False)["status"]
+        except (OSError, ValueError):
+            return "refused"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(move, root, remote)
+        second = pool.submit(move, remote, root)
+        results = [first.result(timeout=10), second.result(timeout=10)]
+    assert results.count("quarantined") <= 1
+    assert root.exists() or remote.exists()
+    for path in (root, remote):
+        actual = path if path.exists() else path.with_name(".quarantine-" + path.name)
+        verify_set(actual, digest)

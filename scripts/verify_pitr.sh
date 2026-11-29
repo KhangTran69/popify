@@ -342,3 +342,29 @@ done
 [[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM operator_sessions')" == 0 ]]
 [[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM login_buckets')" == 0 ]]
 echo "PASS: explicit descendant timeline PITR from original base and encrypted ancestry after promoted-source loss; conflicting history rejected; branch and parent post-target writes excluded; elapsed_seconds=$(($(date +%s)-fork_started)); selected_target_age_at_source_stop_seconds=$((fork_loss-fork_epoch))"
+
+# Verify shared dependencies against the actual parent and descendant sets;
+# simulate reversible retirement of one independently verified redundant copy.
+mkdir -m 700 "$work/fork-second" "$work/retention-health"
+python3 -m scripts.recovery_chain replicate "$fork_set" "$work/fork-second/recovery" --expected-sha256 "$fork_digest" --confirm-approved-target --confirm-disposable >/dev/null
+python3 - "$recovered" "$catalog_digest" "$fork_set" "$fork_digest" "$work/fork-second/recovery" "$work/retention-health" "$recipient" <<'PY'
+import sys
+from pathlib import Path
+from scripts.recovery_chain import write_private
+from scripts.recovery_retention import plan, publish_health, quarantine
+parent, parent_digest, fork, fork_digest, spare, health_dir, key = sys.argv[1:]
+entries = [{"id": "parent", "catalog_sha256": parent_digest, "copies": [parent]},
+           {"id": "fork", "catalog_sha256": fork_digest, "copies": [fork, spare]}]
+review = plan(entries, candidate_key=key, require_distinct_device=False)
+assert review["shared_wal_objects"] > 0 and review["shared_base_objects"] == 1
+assert review["candidate_key_referenced_sets"] == 2 and not review["key_retirement_authorized"]
+assert quarantine(spare, fork, fork_digest, require_distinct_device=False)["status"] == "eligible_quarantine"
+assert quarantine(spare, fork, fork_digest, apply=True, require_distinct_device=False)["status"] == "quarantined"
+assert quarantine(spare, fork, fork_digest, apply=True, rollback=True, require_distinct_device=False)["status"] == "active"
+inventory = Path(health_dir) / "inventory.json"
+write_private(inventory, {"version": 1, "sets": entries})
+status = publish_health(Path(health_dir) / "retention.json", inventory, candidate_key=key, require_distinct_device=False)
+assert status["inventory"] == "verified" and status["key_review"] == "referenced"
+assert status["redundancy"] == "failed"  # parent has only one active registered copy
+print("PASS: actual parent/fork shared dependencies, reversible complete-set quarantine and required-key retention hazard")
+PY

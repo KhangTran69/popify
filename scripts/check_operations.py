@@ -21,6 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db import SessionLocal
 from app.operations import operational_snapshot
 from scripts.recovery_health import read_status
+from scripts.recovery_retention import read_health as read_retention_health
 
 
 def strict_json_loads(raw):
@@ -51,6 +52,7 @@ def valid_alert_fields(alert):
 RECOVERY_CODES = ("recovery_health_stale", "recovery_chain_failed",
                   "recovery_redundancy_failed", "recovery_rehearsal_failed")
 WAL_CODES = ("wal_archive_unavailable", "wal_archive_failed", "wal_archive_stale")
+RETENTION_CODES = ("retention_health_stale", "retention_inventory_failed", "retention_redundancy_failed", "retention_key_referenced")
 
 
 def preserve_alerts(snapshot, codes):
@@ -298,6 +300,7 @@ def main(argv=None):
     relay.add_argument("--list-pending", action="store_true",
                        help="read pending events without polling the database; requires --outbox-file")
     parser.add_argument("--recovery-health-file", help="private aggregate recovery-check receipt")
+    parser.add_argument("--retention-health-file", help="private aggregate retention-check receipt")
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
     parser.add_argument("--require-wal-archive", action="store_true", help="require active PostgreSQL archive mode")
     parser.add_argument("--max-wal-archive-age-seconds", type=int, default=900)
@@ -413,6 +416,32 @@ def add_recovery_health(snapshot, path, maximum_age, now):
                               "Run an approved isolated recovery drill and record its actual result.")
 
 
+def add_retention_health(snapshot, path, maximum_age, now):
+    result = read_retention_health(path, now, maximum_age)
+    if result is None:
+        preserve_alerts(snapshot, RETENTION_CODES[1:])
+        add_operational_alert(snapshot, "retention_health_stale", "critical",
+                              "Retention review receipt missing, stale or invalid.",
+                              "Suspend retention and key retirement until a fresh review is verified.")
+        return
+    if result["inventory"] != "verified":
+        preserve_alerts(snapshot, RETENTION_CODES[2:])
+        add_operational_alert(snapshot, "retention_inventory_failed", "critical",
+                              "Registered recovery dependencies could not be verified.",
+                              "Preserve all sets and keys; inspect the private inventory and custody locks.")
+        return
+    if result["redundancy"] != "verified":
+        add_operational_alert(snapshot, "retention_redundancy_failed", "critical",
+                              "Registered recovery sets lack verified independent redundancy.",
+                              "Suspend retention; establish a verified independent surviving copy.")
+    if result["key_review"] == "referenced":
+        add_operational_alert(snapshot, "retention_key_referenced", "critical",
+                              "A proposed retirement key is still required by a registered recovery set.",
+                              "Do not retire the key; retain dependent sets and obtain independent recovery evidence.")
+    elif result["key_review"] in ("not_requested", "unknown"):
+        preserve_alerts(snapshot, ("retention_key_referenced",))
+
+
 def collect_and_publish(args):
     try:
         with SessionLocal() as db:
@@ -440,6 +469,11 @@ def collect_and_publish(args):
                             args.max_recovery_health_age_seconds, int(time.time()))
     else:
         preserve_alerts(snapshot, RECOVERY_CODES)
+    if args.retention_health_file:
+        add_retention_health(snapshot, args.retention_health_file,
+                             args.max_recovery_health_age_seconds, int(time.time()))
+    else:
+        preserve_alerts(snapshot, RETENTION_CODES)
     if not args.require_wal_archive:
         preserve_alerts(snapshot, WAL_CODES)
     if args.state_file or args.outbox_file:

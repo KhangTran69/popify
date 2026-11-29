@@ -5,14 +5,17 @@ global completeness. No deletion, shared WAL pruning or key retirement occurs.
 """
 import argparse
 import json
+import os
 import re
+import tempfile
+import time
 from collections import defaultdict
 from contextlib import ExitStack
 from pathlib import Path
 
 from scripts.archive_custody import private_dir, require_same_directory, sync_dir
 from scripts.archive_lifecycle import custody_lock
-from scripts.recovery_chain import load_private, valid_digest, verify_set
+from scripts.recovery_chain import load_private, valid_digest, verify_set, write_private
 
 MAX_INVENTORY = 256 * 1024
 MAX_SETS = 32
@@ -93,7 +96,13 @@ def dependencies(entries, *, require_distinct_device=True):
 
 
 def plan(entries, *, candidate_key=None, require_distinct_device=True):
-    rows, keys, wal, bases = dependencies(entries, require_distinct_device=require_distinct_device)
+    # Cooperating lifecycle operations lock the same copy parents. A plan
+    # cannot observe a mixture of before/after quarantine snapshots.
+    parents = {Path(value).parent for item in entries for value in item["copies"]}
+    with ExitStack() as locks:
+        for directory in sorted(parents):
+            locks.enter_context(custody_lock(directory))
+        rows, keys, wal, bases = dependencies(entries, require_distinct_device=require_distinct_device)
     if candidate_key is not None and not KEY.fullmatch(candidate_key):
         raise ValueError("Invalid candidate key fingerprint")
     # Only aggregate counts leave the custodian; no paths, digests or keys.
@@ -151,12 +160,65 @@ def quarantine(source, retained, expected_digest, *, apply=False, rollback=False
         return {"status": "active" if rollback else "quarantined", "applied": True}
 
 
+def validate_health(data):
+    if (not isinstance(data, dict) or set(data) != {"version", "checked_at_epoch", "inventory", "redundancy", "key_review"}
+            or type(data["version"]) is not int or data["version"] != 1
+            or type(data["checked_at_epoch"]) is not int or not 0 <= data["checked_at_epoch"] <= 2**53 - 1
+            or data["inventory"] not in ("verified", "failed")
+            or data["redundancy"] not in ("verified", "failed", "unknown")
+            or data["key_review"] not in ("referenced", "not_referenced", "not_requested", "unknown")
+            or (data["inventory"] == "failed" and (data["redundancy"] != "unknown" or data["key_review"] != "unknown"))):
+        raise ValueError("Invalid retention health receipt")
+    return data
+
+
+def publish_health(path, inventory, *, candidate_key=None, now=None, require_distinct_device=True):
+    path = Path(path)
+    private_dir(path.parent)
+    # A dedicated status directory avoids nesting the inventory's copy locks.
+    with custody_lock(path.parent):
+        if path.exists() or path.is_symlink():
+            validate_health(load_private(path, 4096))
+        result = {"version": 1, "checked_at_epoch": int(time.time()) if now is None else now,
+                  "inventory": "failed", "redundancy": "unknown", "key_review": "unknown"}
+        try:
+            entries = read_inventory(inventory)
+            if path.parent in {Path(value).parent for item in entries for value in item["copies"]}:
+                raise ValueError("Use a separate private health directory")
+            review = plan(entries, candidate_key=candidate_key, require_distinct_device=require_distinct_device)
+        except (OSError, ValueError):
+            pass
+        else:
+            referenced = review["candidate_key_referenced_sets"]
+            result.update({"inventory": "verified", "redundancy": "verified" if review["status"] == "verified" else "failed",
+                           "key_review": "not_requested" if referenced is None else "referenced" if referenced else "not_referenced"})
+        with tempfile.TemporaryDirectory(prefix=".retention-health-", dir=path.parent) as folder:
+            candidate = Path(folder) / "receipt.json"
+            write_private(candidate, validate_health(result))
+            os.replace(candidate, path)
+            sync_dir(path.parent)
+        return result
+
+
+def read_health(path, now, maximum_age):
+    try:
+        path = Path(path)
+        private_dir(path.parent)
+        result = validate_health(load_private(path, 4096))
+        if not 0 <= now - result["checked_at_epoch"] <= maximum_age:
+            raise ValueError("Retention health receipt is stale")
+    except (OSError, ValueError):
+        return None
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     listing = sub.add_parser("plan")
     listing.add_argument("inventory")
     listing.add_argument("--candidate-key")
+    listing.add_argument("--status-file", help="publish aggregate health to a separate private directory")
     move = sub.add_parser("quarantine")
     move.add_argument("source")
     move.add_argument("retained")
@@ -168,6 +230,10 @@ def main(argv=None):
     if args.mode == "quarantine" and args.apply and not args.confirm_approved_retention:
         parser.error("Applying quarantine or rollback requires approved retention confirmation")
     try:
+        if args.mode == "plan" and args.status_file:
+            result = publish_health(args.status_file, args.inventory, candidate_key=args.candidate_key)
+            print(json.dumps(result, sort_keys=True))
+            return 2 if result["inventory"] != "verified" or result["redundancy"] != "verified" or result["key_review"] == "referenced" else 0
         if args.mode == "plan":
             result = plan(read_inventory(args.inventory), candidate_key=args.candidate_key)
         else:
