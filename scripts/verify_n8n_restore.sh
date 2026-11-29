@@ -138,6 +138,30 @@ actual=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/n
 [[ "$actual" == "$volume" ]]
 docker compose exec -T api python -m scripts.verify_outage recovered --key ci-n8n-restored-volume --confirm-disposable
 docker compose exec -T api python -m scripts.verify_restored_workflows --confirm-disposable
+# Record this actual isolated recovery's matching stack digest. A copy on
+# this CI runner is only a same-device simulation, not verified offsite custody.
+mkdir -m 700 "$work/stack-survivor" "$work/stack-health"
+cp -a "$work/stack-offsite" "$work/stack-survivor/independent-copy"
+python3 - "$work/stack-health/rehearsal.json" "$stack_set_digest" "$recovery_started" <<'PY'
+import sys
+import time
+from scripts.recovery_chain import write_private
+write_private(sys.argv[1], {"version": 1, "catalog_sha256": sys.argv[2],
+                            "completed_at_epoch": int(time.time()),
+                            "status": "passed", "duration_seconds": max(0, int(time.time())-int(sys.argv[3]))})
+PY
+python3 -m scripts.stack_health "$work/stack-offsite" "$work/stack-survivor/independent-copy" \
+  --expected-sha256 "$stack_set_digest" --rehearsal-file "$work/stack-health/rehearsal.json" \
+  --status-file "$work/stack-health/status.json" --max-rehearsal-age-seconds 3600 \
+  --recovery-keyring "$work/replacement-only" --confirm-disposable > "$work/stack-health/aggregate.json"
+python3 - "$work/stack-health/aggregate.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as source:
+    result = json.load(source)
+assert (result["integrity"], result["redundancy"], result["rehearsal"],
+        result["key_usability"]) == ("verified", "verified", "passed", "verified")
+PY
 if docker volume inspect "$source" >/dev/null 2>&1; then
   echo "Original disposable n8n source volume unexpectedly exists" >&2; exit 1
 fi

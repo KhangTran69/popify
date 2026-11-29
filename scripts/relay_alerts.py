@@ -53,6 +53,9 @@ REMOTE_SEVERITIES = {
     "recovery_health_stale": "critical", "recovery_chain_failed": "critical",
     "recovery_redundancy_failed": "critical", "recovery_rehearsal_failed": "critical",
     "recovery_key_unusable": "critical",
+    "stack_health_stale": "critical", "stack_chain_failed": "critical",
+    "stack_redundancy_failed": "critical", "stack_rehearsal_failed": "critical",
+    "stack_key_unusable": "critical",
     "retention_health_stale": "critical", "retention_inventory_failed": "critical",
     "retention_redundancy_failed": "critical", "retention_key_referenced": "critical",
 }

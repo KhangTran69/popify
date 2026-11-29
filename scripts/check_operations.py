@@ -23,6 +23,7 @@ from app.operations import operational_snapshot
 from scripts.archive_custody import validate_json_depth
 from scripts.recovery_health import read_status
 from scripts.recovery_retention import read_health as read_retention_health
+from scripts.stack_health import read_status as read_stack_health
 
 
 def strict_json_loads(raw):
@@ -57,6 +58,8 @@ RECOVERY_CODES = ("recovery_health_stale", "recovery_chain_failed",
                   "recovery_redundancy_failed", "recovery_rehearsal_failed", "recovery_key_unusable")
 WAL_CODES = ("wal_archive_unavailable", "wal_archive_failed", "wal_archive_stale")
 RETENTION_CODES = ("retention_health_stale", "retention_inventory_failed", "retention_redundancy_failed", "retention_key_referenced")
+STACK_CODES = ("stack_health_stale", "stack_chain_failed", "stack_redundancy_failed",
+               "stack_rehearsal_failed", "stack_key_unusable")
 
 
 def preserve_alerts(snapshot, codes):
@@ -305,6 +308,7 @@ def main(argv=None):
                        help="read pending events without polling the database; requires --outbox-file")
     parser.add_argument("--recovery-health-file", help="private aggregate recovery-check receipt")
     parser.add_argument("--retention-health-file", help="private aggregate retention-check receipt")
+    parser.add_argument("--stack-health-file", help="private aggregate full-stack recovery health receipt")
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
     parser.add_argument("--require-wal-archive", action="store_true", help="require active PostgreSQL archive mode")
     parser.add_argument("--max-wal-archive-age-seconds", type=int, default=900)
@@ -430,6 +434,34 @@ def add_key_usability(snapshot, result):
         preserve_alerts(snapshot, ("recovery_key_unusable",))
 
 
+def add_stack_health(snapshot, path, maximum_age, now):
+    result = read_stack_health(path, now, maximum_age)
+    if result is None:
+        preserve_alerts(snapshot, STACK_CODES[1:])
+        add_operational_alert(snapshot, "stack_health_stale", "critical",
+                              "Full-stack recovery health receipt unavailable or stale.",
+                              "Verify the complete offsite PostgreSQL, n8n and configuration set.")
+        return
+    if result["integrity"] != "verified":
+        add_operational_alert(snapshot, "stack_chain_failed", "critical",
+                              "Full-stack recovery ciphertext or catalog cannot be verified.",
+                              "Preserve all copies; inspect the isolated recovery catalog.")
+    if result["redundancy"] != "verified":
+        add_operational_alert(snapshot, "stack_redundancy_failed", "critical",
+                              "Independent full-stack survivor is not verified.",
+                              "Suspend retention and key retirement; verify an intact separate copy.")
+    if result["rehearsal"] != "passed":
+        add_operational_alert(snapshot, "stack_rehearsal_failed", "critical",
+                              "Matching full-stack restore evidence is failed or unavailable.",
+                              "Rehearse the exact recovery generation on a disposable host.")
+    if result["key_usability"] == "failed":
+        add_operational_alert(snapshot, "stack_key_unusable", "critical",
+                              "Full-stack replacement key cannot decrypt required components.",
+                              "Preserve original and replacement keys; check isolated custodian.")
+    elif result["key_usability"] != "verified":
+        preserve_alerts(snapshot, ("stack_key_unusable",))
+
+
 def add_retention_health(snapshot, path, maximum_age, now):
     result = read_retention_health(path, now, maximum_age)
     if result is None:
@@ -488,6 +520,11 @@ def collect_and_publish(args):
                              args.max_recovery_health_age_seconds, int(time.time()))
     else:
         preserve_alerts(snapshot, RETENTION_CODES)
+    if args.stack_health_file:
+        add_stack_health(snapshot, args.stack_health_file,
+                         args.max_recovery_health_age_seconds, int(time.time()))
+    else:
+        preserve_alerts(snapshot, STACK_CODES)
     if not args.require_wal_archive:
         preserve_alerts(snapshot, WAL_CODES)
     if args.state_file or args.outbox_file:
