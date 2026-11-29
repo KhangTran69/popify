@@ -257,3 +257,28 @@ def test_target_configuration_uses_exact_lsn_and_pauses(tmp_path):
                       "recovery_target_inclusive = false\n"
                       "recovery_target_action = 'pause'\n")
     assert "latest" not in result and "restore_here" not in result
+
+
+def test_post_promotion_base_requires_full_ancestry_without_old_wal():
+    from scripts.recovery_chain import parse_history, post_promotion_names
+
+    history = parse_history(b"1 0/180000 first\n2 0/380000 second\n", 4)
+    assert post_promotion_names(2, "0/200000", "0/280000", "0/480000", 2**20, 4, history) == [
+        "00000002.history", "00000004.history", "000000020000000000000002",
+        "000000020000000000000003", "000000040000000000000003", "000000040000000000000004",
+    ]
+    assert post_promotion_names(4, "0/400000", "0/480000", "0/500000", 2**20, 4, history) == [
+        "00000002.history", "00000004.history", "000000040000000000000004",
+    ]
+    with pytest.raises(ValueError, match="before its timeline"):
+        post_promotion_names(2, "0/100000", "0/280000", "0/480000", 2**20, 4, history)
+    with pytest.raises(ValueError, match="selected ancestry"):
+        post_promotion_names(3, "0/200000", "0/280000", "0/480000", 2**20, 4, history)
+
+
+def test_seal_post_promotion_base_without_history_refused(tmp_path):
+    root, manifest, _, _ = sample(tmp_path)
+    private_write(manifest, json.dumps({"WAL-Ranges": [
+        {"Timeline": 2, "Start-LSN": "0/100000", "End-LSN": "0/180000"}]}).encode())
+    with pytest.raises(ValueError, match="Post-promotion base requires"):
+        seal_sample(root, manifest)

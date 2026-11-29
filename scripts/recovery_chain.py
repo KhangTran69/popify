@@ -153,6 +153,23 @@ def fork_names(base_timeline, start, end, target_lsn, segment_size, target_timel
     return histories + names
 
 
+def post_promotion_names(base_timeline, start, end, target_lsn, segment_size, target_timeline, history):
+    """Version 3 includes complete ancestry, even when replay starts after a fork."""
+    validate_history(history, target_timeline)
+    branches = [item["timeline"] for item in history] + [target_timeline]
+    if type(base_timeline) is not int or base_timeline not in branches or base_timeline == 1:
+        raise ValueError("Post-promotion base must belong to the selected ancestry")
+    index = branches.index(base_timeline)
+    if lsn_value(start) < lsn_value(history[index - 1]["switch_lsn"]):
+        raise ValueError("Base begins before its timeline promotion")
+    if index == len(history):
+        names = segment_names(base_timeline, start, target_lsn, segment_size)
+    else:
+        names = [name for name in fork_names(base_timeline, start, end, target_lsn, segment_size,
+                                            target_timeline, history) if not name.endswith(".history")]
+    return [f"{timeline:08X}.history" for timeline in branches[1:]] + names
+
+
 def backup_range(manifest, target_lsn, segment_size):
     data = load_private(Path(manifest), MAX_BACKUP_MANIFEST)
     ranges = data.get("WAL-Ranges") if isinstance(data, dict) else None
@@ -181,8 +198,13 @@ def seal(root, manifest, *, cluster, target, target_lsn, segment_size, base_reci
     private_dir(root)
     timeline, start, end, names = backup_range(manifest, target_lsn, segment_size)
     ancestry = None
+    version = 1
     history_digests = {}
+    if timeline > 1 and target_timeline is None:
+        raise ValueError("Post-promotion base requires explicit target timeline and complete history")
     if target_timeline is not None:
+        if type(target_timeline) is not int or not 1 < target_timeline <= 0xFFFFFFFF:
+            raise ValueError("Invalid target timeline")
         if history_dir is None:
             raise ValueError("Explicit target timeline requires verified history files")
         history_dir = Path(history_dir)
@@ -190,7 +212,9 @@ def seal(root, manifest, *, cluster, target, target_lsn, segment_size, base_reci
         target_name = f"{target_timeline:08X}.history"
         target_raw = read_history(history_dir / target_name)
         ancestry = parse_history(target_raw, target_timeline)
-        names = fork_names(timeline, start, end, target_lsn, segment_size, target_timeline, ancestry)
+        version = 3 if timeline > 1 else 2
+        names = (post_promotion_names if version == 3 else fork_names)(
+            timeline, start, end, target_lsn, segment_size, target_timeline, ancestry)
         for name in names:
             if name.endswith(".history"):
                 child = int(name[:8], 16)
@@ -208,7 +232,7 @@ def seal(root, manifest, *, cluster, target, target_lsn, segment_size, base_reci
                "base_manifest_sha256": read_digest(manifest)["sha256"], "base_recipient": base_recipient,
                "wal": [inspect_entry(root / "wal", name) for name in names]}
     if ancestry is not None:
-        catalog.update({"version": 2, "target_timeline": target_timeline, "ancestry": ancestry})
+        catalog.update({"version": version, "target_timeline": target_timeline, "ancestry": ancestry})
         for entry in catalog["wal"]:
             if entry["name"] in history_digests and entry["source"] != history_digests[entry["name"]]:
                 raise ValueError("History plaintext differs from archived receipt")
@@ -233,10 +257,10 @@ def valid_digest(value):
 def validate_catalog(catalog):
     fields = {"version", "cluster", "target", "target_lsn", "timeline", "start_lsn", "backup_end_lsn",
               "segment_size", "base", "base_manifest_sha256", "base_recipient", "wal"}
-    if isinstance(catalog, dict) and catalog.get("version") == 2:
+    if isinstance(catalog, dict) and catalog.get("version") in (2, 3):
         fields |= {"target_timeline", "ancestry"}
     if (not isinstance(catalog, dict) or set(catalog) != fields
-            or type(catalog["version"]) is not int or catalog["version"] not in (1, 2)
+            or type(catalog["version"]) is not int or catalog["version"] not in (1, 2, 3)
             or not isinstance(catalog["cluster"], str) or not re.fullmatch(r"[0-9]{1,20}", catalog["cluster"])
             or not isinstance(catalog["target"], str) or not TARGET.fullmatch(catalog["target"])
             or not isinstance(catalog["base_recipient"], str) or not KEY.fullmatch(catalog["base_recipient"])
@@ -244,10 +268,12 @@ def validate_catalog(catalog):
         raise ValueError("Invalid recovery catalog")
     if not lsn_value(catalog["start_lsn"]) < lsn_value(catalog["backup_end_lsn"]) <= lsn_value(catalog["target_lsn"]):
         raise ValueError("Invalid backup recovery range")
-    names = (fork_names(catalog["timeline"], catalog["start_lsn"], catalog["backup_end_lsn"],
-                        catalog["target_lsn"], catalog["segment_size"], catalog["target_timeline"], catalog["ancestry"])
-             if catalog["version"] == 2 else
-             segment_names(catalog["timeline"], catalog["start_lsn"], catalog["target_lsn"], catalog["segment_size"]))
+    if catalog["version"] in (2, 3):
+        selector = post_promotion_names if catalog["version"] == 3 else fork_names
+        names = selector(catalog["timeline"], catalog["start_lsn"], catalog["backup_end_lsn"],
+                         catalog["target_lsn"], catalog["segment_size"], catalog["target_timeline"], catalog["ancestry"])
+    else:
+        names = segment_names(catalog["timeline"], catalog["start_lsn"], catalog["target_lsn"], catalog["segment_size"])
     base, wal = catalog["base"], catalog["wal"]
     if (not isinstance(base, dict) or set(base) != {"version", "archive", "bytes", "sha256"}
             or type(base["version"]) is not int or base["version"] != 1 or base["archive"] != "base.gpg"
@@ -351,7 +377,7 @@ def restore_wal(root, destination, expected_digest):
     try:
         for entry in catalog["wal"]:
             restore(root / "wal", entry["name"], stage / entry["name"], entry["ciphertext"]["sha256"])
-        if catalog["version"] == 2:
+        if catalog["version"] in (2, 3):
             for entry in catalog["wal"]:
                 name = entry["name"]
                 if name.endswith(".history"):
