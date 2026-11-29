@@ -337,3 +337,13 @@ def test_unobserved_optional_alert_is_not_resolved_or_reported_clear(tmp_path):
     assert unknown["unconfirmed_alert_codes"] == ["wal_archive_failed"]
     observed = monitor.update_outbox(path, snapshot(status="healthy"))
     assert len(observed) == 1 and observed[0]["transition"] == "resolved"
+
+
+def test_monitor_and_archive_metadata_explicit_depth_bound():
+    from scripts.archive_custody import strict_json
+    from scripts.check_operations import strict_json_loads
+
+    payload = b"[" * 40 + b"0" + b"]" * 40
+    for reader in (strict_json, strict_json_loads):
+        with pytest.raises(ValueError, match="nesting"):
+            reader(payload)

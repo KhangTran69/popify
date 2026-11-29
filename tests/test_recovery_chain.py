@@ -301,6 +301,6 @@ def test_nested_recovery_metadata_rejected_as_validation_error(tmp_path):
     from scripts.recovery_chain import load_private
 
     path = tmp_path / "deep.json"
-    private_write(path, b"[" * 2000 + b"0" + b"]" * 2000)
+    private_write(path, b"[" * 40 + b"0" + b"]" * 40)
     with pytest.raises(ValueError, match="nesting"):
         load_private(path, 10000)

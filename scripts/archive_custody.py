@@ -35,6 +35,20 @@ def require_same_directory(path, before):
         raise ValueError("Custody directory identity changed")
 
 
+def validate_json_depth(value, maximum=32):
+    """Independent structural limit; Python's recursion limit is configurable."""
+    stack = [(value, 0)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > maximum:
+            raise ValueError("Metadata nesting exceeds allowed depth")
+        if isinstance(item, dict):
+            stack.extend((child, depth + 1) for child in item.values())
+        elif isinstance(item, list):
+            stack.extend((child, depth + 1) for child in item)
+    return value
+
+
 def strict_json(raw):
     def unique_pairs(items):
         result = {}
@@ -48,7 +62,7 @@ def strict_json(raw):
         raise ValueError("Invalid archive metadata constant")
 
     try:
-        return json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_constant)
+        return validate_json_depth(json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_constant))
     except RecursionError:
         raise ValueError("Archive metadata nesting exceeds parser limit") from None
 

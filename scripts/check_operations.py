@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import SessionLocal
 from app.operations import operational_snapshot
+from scripts.archive_custody import validate_json_depth
 from scripts.recovery_health import read_status
 from scripts.recovery_retention import read_health as read_retention_health
 
@@ -37,7 +38,7 @@ def strict_json_loads(raw):
         raise ValueError("Non-finite JSON constant")
 
     try:
-        return json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+        return validate_json_depth(json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant))
     except RecursionError:
         raise ValueError("Operational metadata nesting exceeds parser limit") from None
 

@@ -23,6 +23,7 @@ from scripts.archive_custody import (
     read_digest,
     require_same_directory,
     sync_dir,
+    validate_json_depth,
     verify,
 )
 from scripts.archive_lifecycle import custody_lock
@@ -62,7 +63,7 @@ def load_private(path, limit):
         if len(raw) != before.st_size or fingerprint(os.fstat(source.fileno())) != fingerprint(before):
             raise ValueError("Recovery metadata changed")
     try:
-        return unique_json(raw)
+        return validate_json_depth(unique_json(raw))
     except RecursionError:
         raise ValueError("Recovery metadata nesting exceeds parser limit") from None
 
