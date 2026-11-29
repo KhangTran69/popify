@@ -1,0 +1,98 @@
+import os
+import shutil
+import subprocess
+
+import pytest
+
+from scripts.archive_custody import copy_archive, manifest_path, verify
+from scripts.archive_lifecycle import prune_redundant, rotate
+
+
+def copies(tmp_path):
+    original, local, remote = [tmp_path / name for name in ("original", "local", "remote")]
+    for folder in (original, local, remote):
+        folder.mkdir(mode=0o700)
+    source = original / "backup.gpg"
+    source.write_bytes(b"synthetic ciphertext")
+    source.chmod(0o600)
+    receipt = copy_archive(source, local, require_distinct_device=False)
+    copy_archive(source, remote, require_distinct_device=False)
+    os.utime(manifest_path(local / source.name), (1000, 1000))
+    return local / source.name, remote / source.name, receipt["sha256"]
+
+
+def test_prune_requires_verified_survivor_and_dry_run(tmp_path):
+    local, remote, digest = copies(tmp_path)
+    with pytest.raises(ValueError, match="independently mounted"):
+        prune_redundant(local, remote, digest, minimum_receipt_age_days=1, now=100000)
+    options = dict(minimum_receipt_age_days=1, now=100000, require_distinct_device=False)
+    assert prune_redundant(local, remote, digest, **options)["status"] == "eligible"
+    assert local.exists() and remote.exists()
+    remote.write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="integrity"):
+        prune_redundant(local, remote, digest, apply=True, **options)
+    assert local.exists() and manifest_path(local).exists()
+
+
+def test_prune_recovers_after_ciphertext_unlink(tmp_path):
+    local, remote, digest = copies(tmp_path)
+    options = dict(minimum_receipt_age_days=1, now=100000, require_distinct_device=False)
+    local.unlink()
+    assert prune_redundant(local, remote, digest, **options)["status"] == "interrupted_cleanup"
+    assert prune_redundant(local, remote, digest, apply=True, **options)["status"] == "pruned"
+    assert not manifest_path(local).exists()
+    assert verify(remote, digest)["sha256"] == digest
+    assert prune_redundant(local, remote, digest, apply=True, **options)["status"] == "already_absent"
+
+
+def test_prune_does_not_remove_young_or_hardlinked_copy(tmp_path):
+    local, remote, digest = copies(tmp_path)
+    options = dict(minimum_receipt_age_days=1, require_distinct_device=False)
+    with pytest.raises(ValueError, match="minimum age"):
+        prune_redundant(local, remote, digest, apply=True, now=1001, **options)
+    remote.unlink()
+    os.link(local, remote)
+    with pytest.raises(ValueError, match="independent copy"):
+        prune_redundant(local, remote, digest, apply=True, now=100000, **options)
+    assert local.exists() and remote.exists()
+
+
+def gpg(home, *args, input_bytes=None):
+    return subprocess.run(["gpg", "--homedir", str(home), "--batch", *args],
+                          input=input_bytes, check=True, capture_output=True, timeout=30).stdout
+
+
+def key(home, label):
+    gpg(home, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",
+        f"Synthetic {label} <{label}@example.test>", "rsa2048", "encr", "1d")
+    return next(line.split(":")[9] for line in gpg(home, "--with-colons", "--list-keys").decode().splitlines()
+                if line.startswith("fpr:"))
+
+
+def test_rotation_real_keys_replay_and_independent_decryption(tmp_path):
+    if not shutil.which("gpg"):
+        pytest.skip("GPG executable required")
+    names = ("old", "new", "public", "source", "custody", "rotated")
+    old, new, public, original, custody, destination = [tmp_path / name for name in names]
+    for folder in (old, new, public, original, custody, destination):
+        folder.mkdir(mode=0o700)
+    old_recipient, new_recipient = key(old, "old"), key(new, "new")
+    gpg(public, "--import", input_bytes=gpg(new, "--export", new_recipient))
+    plaintext = b"synthetic backup contents" * 100
+    raw = original / "backup.gpg"
+    raw.write_bytes(gpg(old, "--trust-model", "always", "--recipient", old_recipient, "--encrypt", input_bytes=plaintext))
+    raw.chmod(0o600)
+    receipt = copy_archive(raw, custody, require_distinct_device=False)
+    source = custody / raw.name
+    with pytest.raises(ValueError, match="only public keys"):
+        rotate(source, receipt["sha256"], destination, "version-2", old, new, new_recipient)
+    result = rotate(source, receipt["sha256"], destination, "version-2", old, public, new_recipient)
+    archive = destination / "version-2" / "rotated.gpg"
+    assert gpg(new, "--decrypt", str(archive)) == plaintext
+    with pytest.raises(subprocess.CalledProcessError):
+        gpg(old, "--decrypt", str(archive))
+    assert verify(source, receipt["sha256"]) == receipt
+    assert rotate(source, receipt["sha256"], destination, "version-2", old, public, new_recipient) == result
+    assert set(p.name for p in (destination / "version-2").iterdir()) == {"rotated.gpg", "rotated.gpg.manifest.json", "rotation.json"}
+    with pytest.raises(ValueError, match="independently recorded"):
+        rotate(source, "0" * 64, destination, "other", old, public, new_recipient)
