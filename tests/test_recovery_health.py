@@ -1,0 +1,188 @@
+import json
+
+import pytest
+
+from scripts import check_operations, recovery_health, relay_alerts
+
+
+def receipt(path, data):
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+
+
+def health_data(**changes):
+    return {"version": 1, "checked_at_epoch": 1000, "integrity": "verified",
+            "redundancy": "verified", "rehearsal": "passed", **changes}
+
+
+def snapshot():
+    return {"status": "healthy", "alerts": []}
+
+
+def test_health_receipt_failure_and_recovery_through_durable_relay(tmp_path, monkeypatch):
+    health = tmp_path / "health.json"
+    outbox = tmp_path / "outbox.json"
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    receipt(health, health_data(integrity="failed", redundancy="failed", rehearsal="failed"))
+    first = snapshot()
+    check_operations.add_recovery_health(first, health, 60, 1000)
+    assert first["status"] == "attention"
+    expected = {"recovery_chain_failed", "recovery_redundancy_failed", "recovery_rehearsal_failed"}
+    events = check_operations.update_outbox(outbox, first)
+    assert {e["code"] for e in events} == expected
+    assert check_operations.update_outbox(outbox, first) == events
+    assert all("message" not in json.loads(relay_alerts.remote_event_bytes(e)) for e in events)
+    delivered = []
+    assert relay_alerts.relay_with_retry(outbox, delivered.append, now=lambda: 1000)["delivered"] == 3
+    receipt(health, health_data())
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, health, 60, 1000)
+    resolved = check_operations.update_outbox(outbox, recovered)
+    assert {e["code"] for e in resolved} == expected
+    assert all(e["transition"] == "resolved" for e in resolved)
+
+
+def test_missing_stale_corrupt_or_future_health_fails_closed(tmp_path):
+    path = tmp_path / "health.json"
+    for data in (None, health_data(checked_at_epoch=900), health_data(checked_at_epoch=1001),
+                 health_data(version=True), health_data(integrity="failed")):
+        if data is not None:
+            receipt(path, data)
+        result = snapshot()
+        check_operations.add_recovery_health(result, path, 60, 1000)
+        assert [e["code"] for e in result["alerts"]] == ["recovery_health_stale"]
+
+
+def test_health_publish_distinguishes_copy_and_rehearsal_failure(tmp_path, monkeypatch):
+    primary, secondary, statusdir = [tmp_path / name for name in ("primary", "secondary", "status")]
+    for directory in (primary, secondary, statusdir):
+        directory.mkdir(mode=0o700)
+    path, rehearsal = statusdir / "health.json", tmp_path / "rehearsal.json"
+    digest = "a" * 64
+    receipt(rehearsal, {"version": 1, "catalog_sha256": digest, "completed_at_epoch": 1000,
+                        "status": "passed", "duration_seconds": 4})
+
+    def verify(root, expected):
+        assert expected == digest
+        if root == secondary:
+            raise ValueError("private path or digest")
+        return {"synthetic": True}
+
+    monkeypatch.setattr(recovery_health, "verify_set", verify)
+    result = recovery_health.publish(path, primary, secondary, digest, rehearsal,
+                                     maximum_rehearsal_age=60, now=1000, require_distinct_device=False)
+    assert result == health_data(redundancy="failed")
+    assert "private" not in path.read_text() and digest not in path.read_text()
+    assert recovery_health.read_status(path, 1000, 60)["redundancy"] == "failed"
+    assert recovery_health.verify_rehearsal(rehearsal, "b" * 64, 1000, 60) == "unavailable"
+
+
+@pytest.mark.parametrize("row,code", [
+    ((False, False, 10), "wal_archive_unavailable"),
+    ((True, True, 10), "wal_archive_failed"),
+    ((True, False, 901), "wal_archive_stale"),
+    ((True, False, 10), None),
+])
+def test_wal_archive_alert_projection(row, code):
+    from types import SimpleNamespace
+
+    db = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+                         execute=lambda statement: SimpleNamespace(one=lambda: row))
+    result = snapshot()
+    check_operations.check_wal_archiver(db, result, 900)
+    assert [e["code"] for e in result["alerts"]] == ([code] if code else [])
+
+
+def test_stale_receipt_does_not_resolve_previous_recovery_failure(tmp_path, monkeypatch):
+    health, outbox = tmp_path / "health.json", tmp_path / "outbox.json"
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    receipt(health, health_data(integrity="failed", redundancy="failed"))
+    first = snapshot()
+    check_operations.add_recovery_health(first, health, 60, 1000)
+    opened = check_operations.update_outbox(outbox, first)
+    assert len(opened) == 2
+    for event in opened:
+        check_operations.update_outbox(outbox, acknowledge=event["event_id"])
+    stale = snapshot()
+    check_operations.add_recovery_health(stale, health, 60, 1100)
+    events = check_operations.update_outbox(outbox, stale)
+    assert [event["code"] for event in events] == ["recovery_health_stale"]
+    assert set(stale["unconfirmed_alert_codes"]) == {"recovery_chain_failed", "recovery_redundancy_failed"}
+    receipt(health, health_data(checked_at_epoch=1100))
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, health, 60, 1100)
+    resolved = check_operations.update_outbox(outbox, recovered)
+    assert {event["code"] for event in resolved if event["transition"] == "resolved"} == {
+        "recovery_health_stale", "recovery_chain_failed", "recovery_redundancy_failed",
+    }
+
+
+def test_retention_hazard_receipt_and_relay_remain_secret_safe(tmp_path, monkeypatch):
+    from scripts import recovery_retention
+
+    path, outbox = tmp_path / "retention.json", tmp_path / "outbox.json"
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    receipt(path, {"version": 1, "checked_at_epoch": 1000, "inventory": "verified",
+                   "redundancy": "failed", "key_review": "referenced"})
+    first = snapshot()
+    check_operations.add_retention_health(first, path, 60, 1000)
+    pending = check_operations.update_outbox(outbox, first)
+    assert {e["code"] for e in pending} == {"retention_redundancy_failed", "retention_key_referenced"}
+    assert check_operations.update_outbox(outbox, first) == pending
+    assert all(set(json.loads(relay_alerts.remote_event_bytes(e))) == {
+        "event_id", "code", "severity", "transition", "observed_at_epoch"} for e in pending)
+    assert relay_alerts.relay_with_retry(outbox, lambda event: None, now=lambda: 1000)["delivered"] == 2
+    stale = snapshot()
+    check_operations.add_retention_health(stale, path, 60, 1100)
+    events = check_operations.update_outbox(outbox, stale)
+    assert [e["code"] for e in events] == ["retention_health_stale"]
+    assert set(stale["unconfirmed_alert_codes"]) == {"retention_redundancy_failed", "retention_key_referenced"}
+    assert recovery_retention.read_health(path, 1100, 60) is None
+    receipt(path, {"version": 1, "checked_at_epoch": 1100, "inventory": "verified",
+                   "redundancy": "verified", "key_review": "not_referenced"})
+    recovered = snapshot()
+    check_operations.add_retention_health(recovered, path, 60, 1100)
+    events = check_operations.update_outbox(outbox, recovered)
+    assert {e["code"] for e in events if e["transition"] == "resolved"} == {
+        "retention_health_stale", "retention_redundancy_failed", "retention_key_referenced"}
+
+
+def test_key_usability_failure_is_not_resolved_by_legacy_or_unavailable_receipt(tmp_path, monkeypatch):
+    path, outbox = tmp_path / "health.json", tmp_path / "outbox.json"
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    receipt(path, health_data(version=2, key_usability="failed"))
+    first = snapshot()
+    check_operations.add_recovery_health(first, path, 60, 1000)
+    pending = check_operations.update_outbox(outbox, first)
+    assert [event["code"] for event in pending] == ["recovery_key_unusable"]
+    assert relay_alerts.relay_with_retry(outbox, lambda event: None, now=lambda: 1000)["delivered"] == 1
+    for data in (health_data(), health_data(version=2, key_usability="unavailable")):
+        receipt(path, data)
+        unknown = snapshot()
+        check_operations.add_recovery_health(unknown, path, 60, 1000)
+        assert check_operations.update_outbox(outbox, unknown) == []
+        assert unknown["unconfirmed_alert_codes"] == ["recovery_key_unusable"]
+    receipt(path, health_data(version=2, key_usability="verified"))
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, path, 60, 1000)
+    assert [event["transition"] for event in check_operations.update_outbox(outbox, recovered)] == ["resolved"]
+
+
+def test_key_check_failure_status_has_no_key_or_path(tmp_path, monkeypatch):
+    import subprocess
+
+    root = tmp_path / "primary"
+    second = tmp_path / "secondary"
+    root.mkdir(mode=0o700)
+    second.mkdir(mode=0o700)
+    monkeypatch.setattr(recovery_health, "verify_set", lambda *args: {"synthetic": True})
+
+    def fail(*args, **kwargs):
+        raise subprocess.TimeoutExpired("private path", 1)
+
+    monkeypatch.setattr(recovery_health, "check_key_usability", fail)
+    result = recovery_health.assess(root, second, "a" * 64, tmp_path / "absent",
+                                    maximum_rehearsal_age=60, now=1000, require_distinct_device=False,
+                                    keyring=tmp_path / "private-secret")
+    assert result["version"] == 2 and result["key_usability"] == "failed"
+    assert "private" not in json.dumps(result)

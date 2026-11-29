@@ -2,10 +2,22 @@
 import argparse
 import json
 from datetime import timedelta
+
 from sqlalchemy import func, select
+
 from app.db import SessionLocal
-from app.models import Delivery, Order, Case, Approval, Audit, ActionExecution, ExecutionReconciliation, OperatorAccount, utcnow
 from app.identity import purge_expired_identity
+from app.models import (
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    OperatorAccount,
+    Order,
+    utcnow,
+)
 
 
 def inventory(db, days):

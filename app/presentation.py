@@ -1,11 +1,10 @@
 """Small, validated presentation helpers for operator record pages."""
 
-from urllib.parse import urlencode
 from datetime import datetime
+from urllib.parse import urlencode
 
-from app.services import as_utc
 from app.models import utcnow
-
+from app.services import as_utc
 
 QUEUE_STATES = {
     "orders": {"unfulfilled", "fulfilled", "partial"},
@@ -78,7 +77,7 @@ def snapshot_utc(value):
     if not value:
         return "Not recorded"
     try:
-        return as_utc(datetime.fromisoformat(str(value).replace("Z", "+00:00"))).strftime(
+        return as_utc(datetime.fromisoformat(str(value))).strftime(
             "%d %b %Y · %H:%M UTC"
         )
     except ValueError:

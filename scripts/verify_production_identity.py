@@ -5,24 +5,33 @@ Run only on an explicitly disposable database; each run owns a unique schema.
 """
 import os
 import re
-import uuid
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Event
+
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, text, event
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from app import main
+from app import identity, main
 from app.config import settings
 from app.db import engine, get_db
+from app.identity import manage_account, managed_login, revoke_session, session_account
+from app.models import (
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
+)
 from app.schema import migration_paths
 from scripts.migrate import migrate
-from app.identity import manage_account, managed_login, session_account, revoke_session
-from app import identity
-from app.models import Approval, Audit, Case, ActionExecution, ExecutionReconciliation, Delivery, Order, utcnow
-from datetime import timedelta
-from concurrent.futures import ThreadPoolExecutor
-from threading import Event
 
 PASSWORD = "synthetic-production-test-password"
 

@@ -7,10 +7,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+
 from app import main
 from app.config import settings
 from app.db import Base, get_db
-from app.identity import manage_account, session_account, managed_login
+from app.identity import manage_account, managed_login, session_account
 from app.models import Audit, OperatorAccount, OperatorSession, utcnow
 
 PASSWORD = "synthetic-test-password"

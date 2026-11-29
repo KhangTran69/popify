@@ -5,8 +5,14 @@ from math import ceil
 from sqlalchemy import String, case, cast, exists, func, literal, or_, select, union_all
 from sqlalchemy.orm import aliased
 
-from app.models import ActionExecution, Approval, Case, Delivery, ExecutionReconciliation, utcnow
-
+from app.models import (
+    ActionExecution,
+    Approval,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    utcnow,
+)
 
 RECOVERY_CATEGORIES = ("pending", "waiting", "eligible", "exhausted", "stale", "uncertain", "blocked")
 RECOVERY_PRIORITY = {
@@ -56,7 +62,7 @@ def recovery_union(now=None):
     latest_reconciliation = aliased(ExecutionReconciliation)
     successor_reconciliation = aliased(ExecutionReconciliation)
     prior_execution_keys = select(
-        (literal("approval:") + cast(prior_revision.id, String))
+        literal("approval:") + cast(prior_revision.id, String)
     ).where(
         prior_revision.subject_type == Approval.subject_type,
         prior_revision.subject_id == Approval.subject_id,

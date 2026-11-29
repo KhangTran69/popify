@@ -1,15 +1,21 @@
 """Send a locally signed synthetic Shopify-shaped webhook to the API."""
 
-import base64, hashlib, hmac, json, uuid
-from datetime import datetime, timezone
+import base64
+import hashlib
+import hmac
+import json
+import uuid
+from datetime import UTC, datetime
+
 import httpx
+
 from app.config import settings
 
 if not settings.shopify_webhook_secret:
     raise SystemExit(
         "Set SHOPIFY_WEBHOOK_SECRET in .env first; use a local-only test secret, not a Shopify credential."
     )
-now = datetime.now(timezone.utc).isoformat()
+now = datetime.now(UTC).isoformat()
 payload = {
     "id": f"LOCAL-{uuid.uuid4().hex[:8]}",
     "name": f"#LOCAL-{uuid.uuid4().hex[:5].upper()}",

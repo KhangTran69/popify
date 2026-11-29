@@ -1,10 +1,10 @@
 """Run one explicit set of PoPify checks without hiding missing prerequisites."""
 
 import argparse
+import platform
 import shutil
 import subprocess
 import sys
-import platform
 
 
 def run():
@@ -17,13 +17,13 @@ def run():
         if not shutil.which("docker"):
             print("UNAVAILABLE: Docker is not installed; start the local Compose stack to run this check.", file=sys.stderr)
             return 2
-        daemon = subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        daemon = subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if daemon.returncode:
             print("UNAVAILABLE: Docker daemon is not reachable; start it and the local Compose stack, then retry.", file=sys.stderr)
             return 2
         stack = subprocess.run(
             ["docker", "compose", "ps", "--services", "--status", "running"],
-            capture_output=True, text=True,
+            capture_output=True, text=True, check=False,
         )
         if stack.returncode:
             print("UNAVAILABLE: Docker Compose could not inspect the local stack; check the Compose installation and project directory.", file=sys.stderr)
@@ -47,7 +47,7 @@ def run():
     for command in commands[args.target]:
         print("Running: " + " ".join(command), flush=True)
         try:
-            result = subprocess.run(command)
+            result = subprocess.run(command, check=False)
         except KeyboardInterrupt:
             print("Stopped by operator.", file=sys.stderr)
             return 130
@@ -56,14 +56,14 @@ def run():
             return result.returncode
     if args.target == "reviewer":
         revision = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=False
         )
         commit = revision.stdout.strip() if revision.returncode == 0 else "unavailable"
-        changed = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True)
+        changed = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, check=False)
         if changed.returncode == 0 and changed.stdout.strip():
             commit += " + uncommitted changes"
         docker_ready = bool(shutil.which("docker")) and subprocess.run(
-            ["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            ["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False
         ).returncode == 0
         print(
             f"PASS reviewer walkthrough | commit {commit} | Python {platform.python_version()} "

@@ -1,62 +1,99 @@
-import json, logging, os, secrets, uuid, time, threading
-from math import ceil
-from urllib.parse import urlencode
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from fastapi import FastAPI, Request, Depends, HTTPException, Form, Header, Query
+from math import ceil
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from starlette.middleware.sessions import SessionMiddleware
-from sqlalchemy import select, func, or_, cast, String, exists, literal
-from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as DatabaseTimeout
 from pydantic import BaseModel, Field
-import httpx
+from sqlalchemy import String, cast, func, literal, or_, select
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from sqlalchemy.orm import Session, selectinload
-from app.db import Base, engine, get_db
-from app.config import settings, canonical_shop_domain
-from app.security import RequestBodyLimitMiddleware, secure_equal, valid_integration_secret
-from app.identity import managed_login, session_account, revoke_session, manage_account, ROLES
-from app.models import OperatorAccount, OperatorSession, LoginBucket
-from app.privacy import minimized_order_payload, valid_text_fields
-from app.operations import operational_snapshot, workflow_activity
-from app.schema import ledger_is_current
-from app.workers import heartbeat, run_batch, process_next_delivery, process_next_support, scan_delayed_orders
-from app.models import (
-    Order, Delivery, Case, Approval, Audit, ActionExecution,
-    ExecutionReconciliation, utcnow,
+from starlette.middleware.sessions import SessionMiddleware
+
+from app.config import canonical_shop_domain, settings
+from app.db import engine, get_db
+from app.identity import (
+    ROLES,
+    manage_account,
+    managed_login,
+    revoke_session,
+    session_account,
 )
+from app.models import (
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    LoginBucket,
+    OperatorAccount,
+    OperatorSession,
+    Order,
+    utcnow,
+)
+from app.operations import operational_snapshot, workflow_activity
 from app.presentation import record_navigation, retry_guidance, snapshot_utc
+from app.preview_scenarios import (
+    SCENARIO_GUIDANCE,
+    SCENARIOS,
+    execute_preview_approval,
+    latest_reconciliations,
+    load_preview_scenario,
+    preview_scenario_contains,
+    related_approval_ids,
+    start_preview_scenario,
+    unresolved_related_approvals,
+)
+from app.privacy import minimized_order_payload, valid_text_fields
 from app.record_journey import load_record_journey, record_guidance
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page
 from app.scenario_view import build_scenario_view
-from app.preview_scenarios import (
-    SCENARIOS, SCENARIO_GUIDANCE, create_preview_scenario, start_preview_scenario,
-    execute_preview_approval, load_preview_scenario, latest_reconciliations,
-    unresolved_related_approvals, related_approval_ids,
-    preview_scenario_contains,
+from app.schema import ledger_is_current
+from app.security import (
+    RequestBodyLimitMiddleware,
+    secure_equal,
+    valid_integration_secret,
 )
 from app.services import (
-    verify_shopify,
-    process_delivery,
-    decide_approval,
-    refresh_approval,
-    approval_freshness_differences,
-    approval_freshness_comparison,
-    prior_terminal_execution,
-    queue_approval_retry,
-    reconcile_approval_execution,
-    execution_reconciliation_history,
     ACTION_CONTRACTS,
     ApprovalEvidenceStale,
-    queue_support,
-    process_support,
-    execute_approved,
-    audit,
-    as_utc,
-    parse_dt,
     SupportRequestKeyConflict,
+    approval_freshness_comparison,
+    approval_freshness_differences,
+    as_utc,
+    audit,
+    decide_approval,
+    execute_approved,
+    execution_reconciliation_history,
+    parse_dt,
+    prior_terminal_execution,
+    process_delivery,
+    queue_approval_retry,
+    queue_support,
+    reconcile_approval_execution,
+    refresh_approval,
+    verify_shopify,
+)
+from app.workers import (
+    heartbeat,
+    process_next_delivery,
+    process_next_support,
+    run_batch,
+    scan_delayed_orders,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -267,7 +304,7 @@ def verify_csrf(request, token):
 def health(db: Session = Depends(get_db)):
     try:
         db.execute(select(1))
-    except Exception:
+    except Exception:  # noqa: BLE001 - health boundary returns sanitized failure
         raise HTTPException(503, "database unavailable")
     return {
         "status": "ok",
@@ -301,7 +338,7 @@ def readiness(db: Session = Depends(get_db)):
                 db.execute(select(model).limit(0))
             if not db.scalar(select(OperatorAccount.id).where(OperatorAccount.active.is_(True), OperatorAccount.role == "admin").limit(1)):
                 return JSONResponse({"status": "not_ready"}, status_code=503)
-    except Exception:
+    except Exception:  # noqa: BLE001 - readiness fails closed without exposing internals
         return JSONResponse({"status": "not_ready"}, status_code=503)
     return {"status": "ready"}
 
@@ -891,7 +928,7 @@ def guided_demo_run_workflow(
     delivery = db.get(Delivery, delivery_id)
     if not delivery or not delivery.webhook_id.startswith("guided-"):
         raise HTTPException(404, "Guided demo run not found")
-    order, _, case, _, _ = guided_demo_records(delivery, db)
+    _, _, case, _, _ = guided_demo_records(delivery, db)
     if phase == "support" and case is None:
         raise HTTPException(409, "Queue a support inquiry before running triage.")
     number, path = triggers[phase]
@@ -988,7 +1025,7 @@ def queue_page(
     conditions = []
     if section == "failures":
         conditions.extend([
-            state.in_("failed retryable exhausted ambiguous evidence_changed invalid_action".split()),
+            state.in_(["failed", "retryable", "exhausted", "ambiguous", "evidence_changed", "invalid_action"]),
             Approval.replacement_approval_id.is_(None),
         ])
     if q:
@@ -1405,7 +1442,7 @@ def approval_decision(
     if decision not in ("approved", "rejected"):
         raise HTTPException(422, "invalid decision")
     try:
-        approval = decide_approval(
+        decide_approval(
             db, approval_id, decision, actor,
             on_approved=execute_preview_approval if settings.preview_mode else None,
         )
@@ -1771,7 +1808,6 @@ def demo_order(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    from app.services import process_delivery
 
     payload = {
         "id": f"DEMO-{uuid.uuid4().hex[:6]}",

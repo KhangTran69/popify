@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+
 from app import main
 from app.config import settings
 from app.db import Base, get_db
@@ -63,6 +64,7 @@ def test_database_safe_text_fields():
 
 def test_canonical_shop_hostname():
     import pytest
+
     from app.config import Settings, canonical_shop_domain
     assert canonical_shop_domain(" DEMO.MyShopify.com ") == "demo.myshopify.com"
     assert Settings(_env_file=None, shopify_store_domain="DEMO.MyShopify.com").shopify_store_domain == "demo.myshopify.com"
@@ -73,7 +75,7 @@ def test_canonical_shop_hostname():
 
 
 def test_ambiguous_support_reference_does_not_disclose_order(monkeypatch):
-    from app.models import Case, utcnow
+    from app.models import utcnow
     from app.services import create_support_case
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)

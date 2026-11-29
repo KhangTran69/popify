@@ -9,7 +9,6 @@ from app.models import Approval, Audit, Case
 from app.outcome import approval_outcome_issue
 from app.services import as_utc
 
-
 EVENT_COPY = {
     "preview_order_context_attached": ("Synthetic order linked", "The saved order supplies context for this inquiry."),
     "preview_scenario_created": ("Customer request saved", "A synthetic inquiry started this isolated scenario."),
@@ -143,7 +142,7 @@ def record_guidance(
             target = (
                 f"/approvals/{blocking_approval.id}{detail_query}"
                 if blocking_approval
-                else f"#operational-journey"
+                else "#operational-journey"
             )
             return {
                 "tone": "bad",

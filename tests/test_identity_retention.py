@@ -1,9 +1,11 @@
 from datetime import timedelta
-from sqlalchemy import create_engine, select, func
+
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
+
 from app.db import Base
 from app.identity import purge_expired_identity
-from app.models import OperatorAccount, OperatorSession, LoginBucket, Audit, utcnow
+from app.models import Audit, LoginBucket, OperatorAccount, OperatorSession, utcnow
 from scripts.privacy_inventory import inventory
 
 

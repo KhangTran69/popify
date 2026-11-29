@@ -1,9 +1,11 @@
 """Batch API preserves the existing one-item response and bounded retry semantics."""
 from datetime import timedelta
+
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
+
 from app import main
 from app.config import settings
 from app.db import Base, get_db

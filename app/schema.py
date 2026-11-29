@@ -1,5 +1,6 @@
 """Ordered migration ledger contract shared by startup and readiness."""
 from pathlib import Path
+
 from sqlalchemy import text
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"

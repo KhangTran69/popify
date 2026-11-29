@@ -4,6 +4,7 @@ No password is accepted on the command line or printed.
 """
 import argparse
 import getpass
+
 from app.db import SessionLocal
 from app.identity import ROLES, manage_account
 

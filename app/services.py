@@ -1,18 +1,36 @@
-import hashlib, logging, uuid
+import hashlib
 import json
-from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, func, text, exists, literal, cast, String
-from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as DatabaseTimeout
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import String, cast, exists, func, literal, select, text
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from sqlalchemy.orm import Session, aliased
+
+from app.action_provider import (
+    ActionRequest,
+    MockActionAdapter,
+    normalize_adapter_result,
+)
 from app.config import settings
 from app.db import bound_worker_lock_wait
-from app.integrations import verify_shopify, generate_support_content
-from app.privacy import minimized_order_payload
-from app.action_provider import ActionRequest, MockActionAdapter, normalize_adapter_result
-from app.models import (
-    Order, Delivery, Case, Approval, Audit, ActionExecution,
-    ExecutionReconciliation, utcnow,
+from app.integrations import (
+    generate_support_content,
+    verify_shopify,  # noqa: F401 - historical public compatibility export
 )
+from app.models import (
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
+)
+from app.privacy import minimized_order_payload
 
 log = logging.getLogger("commerceops")
 
@@ -63,14 +81,14 @@ def current_approval_evidence_hash(approval):
 def parse_dt(value):
     if not value:
         return utcnow()
-    return as_utc(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    return as_utc(datetime.fromisoformat(value))
 
 
 def as_utc(value):
     return (
-        value.replace(tzinfo=timezone.utc)
+        value.replace(tzinfo=UTC)
         if value.tzinfo is None
-        else value.astimezone(timezone.utc)
+        else value.astimezone(UTC)
     )
 
 
@@ -82,21 +100,21 @@ def normalize_order(payload, shop="demo.myshopify.com"):
     if not source_time:
         raise ValueError("order payload is missing source timestamp")
     fulfillment = payload.get("fulfillment_status") or "unfulfilled"
-    return dict(
-        shop_domain=shop,
-        external_id=str(oid),
-        order_number=str(payload.get("name") or payload.get("order_number") or oid),
-        email=payload.get("email"),
-        currency=payload.get("currency") or "USD",
-        total=str(payload.get("total_price") or payload.get("total") or "0.00"),
-        fulfillment_status=str(fulfillment).lower(),
-        financial_status=str(payload.get("financial_status") or "unknown").lower(),
-        created_at=parse_dt(payload.get("created_at")),
-        source_updated_at=parse_dt(
+    return {
+        "shop_domain": shop,
+        "external_id": str(oid),
+        "order_number": str(payload.get("name") or payload.get("order_number") or oid),
+        "email": payload.get("email"),
+        "currency": payload.get("currency") or "USD",
+        "total": str(payload.get("total_price") or payload.get("total") or "0.00"),
+        "fulfillment_status": str(fulfillment).lower(),
+        "financial_status": str(payload.get("financial_status") or "unknown").lower(),
+        "created_at": parse_dt(payload.get("created_at")),
+        "source_updated_at": parse_dt(
             payload.get("updated_at") or payload.get("created_at")
         ),
-        payload=minimized_order_payload(payload),
-    )
+        "payload": minimized_order_payload(payload),
+    }
 
 
 def audit(
@@ -201,7 +219,7 @@ def process_delivery(db: Session, delivery_id: int):
         # scheduler; they are not evidence of a malformed business record.
         db.rollback()
         raise
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - persist bounded delivery failure after rollback
         db.rollback()
         bound_worker_lock_wait(db)
         delivery = db.scalar(
@@ -281,7 +299,7 @@ def create_support_case(
             category, confidence, draft, missing = generate_support_content(
                 message, facts, policies
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail back to local support policy
             log.warning(
                 json.dumps(
                     {
@@ -833,7 +851,6 @@ def decide_approval(db, approval_id, decision, actor, on_approved=None):
     if approval.status != "pending":
         return approval
     lock_approval_sources(db, approval)
-    contract = (approval.kind, approval.subject_type, approval.proposed_action)
     differences = approval_freshness_differences(db, approval)
     if differences and decision == "approved":
         audit(
@@ -1294,7 +1311,7 @@ def process_support(db, case):
     except (OperationalError, DatabaseTimeout):
         db.rollback()
         raise
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - persist bounded support failure after rollback
         db.rollback()
         bound_worker_lock_wait(db)
         case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())

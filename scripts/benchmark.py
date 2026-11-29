@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -79,8 +79,8 @@ def run_benchmark(count: int, database_url: str, temporary_database: bool) -> di
     from fastapi.testclient import TestClient
     from sqlalchemy import func, select, text
 
-    from app.db import Base, SessionLocal, engine
     from app.config import settings
+    from app.db import Base, SessionLocal, engine
 
     settings.preview_mode = False
     settings.shopify_webhook_secret = shopify_secret
@@ -96,7 +96,7 @@ def run_benchmark(count: int, database_url: str, temporary_database: bool) -> di
     Base.metadata.create_all(engine)
     run_id = uuid.uuid4().hex[:10]
     shop_domain = f"bench-{run_id}.myshopify.com"
-    current = datetime.now(timezone.utc).isoformat()
+    current = datetime.now(UTC).isoformat()
     ack_samples_ms: list[float] = []
     webhook_ids = [f"bench-{run_id}-{index}" for index in range(count)]
     delivery_ids: list[int] = []
@@ -206,7 +206,7 @@ def _commit() -> str:
     if configured_commit:
         return configured_commit
     result = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True
+        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=False
     )
     if result.returncode:
         return "unavailable"
@@ -214,7 +214,7 @@ def _commit() -> str:
     changed = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=no"],
         capture_output=True,
-        text=True,
+        text=True, check=False,
     )
     if changed.returncode == 0 and changed.stdout.strip():
         commit += " + working tree changes"
@@ -256,8 +256,8 @@ def main(argv: list[str] | None = None) -> int:
 def _run_and_print(count: int, database_url: str, temporary_database: bool) -> int:
     try:
         print(json.dumps(run_benchmark(count, database_url, temporary_database), indent=2))
-    except Exception as exc:
-        print(f"BENCHMARK FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - command boundary reports nonzero status
+        print(f"BENCHMARK FAILED: {type(exc).__name__}", file=sys.stderr)
         return 1
     return 0
 

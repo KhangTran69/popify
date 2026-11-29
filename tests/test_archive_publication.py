@@ -1,5 +1,7 @@
 import os
+
 import pytest
+
 from scripts.publish_encrypted_archive import publish
 
 

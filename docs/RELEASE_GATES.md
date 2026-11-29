@@ -39,3 +39,33 @@ The scheduled CI workload also includes a mixed synthetic profile: 12 orders eve
 The local reference alert relay verifies a durable receipt before acknowledgement, including replay after interruption between receipt and acknowledgement. This validates local handoff semantics; an actual external alert destination and staffed escalation path remain release gates.
 
 The measured 48-item mixed workload at 0316dd7 drained all work but peaked at 21 support cases with support p95 226.038s (run 46048976747). The extra mock-only poll at second 30 of each minute keeps the regular minute poll and five-item transaction bound, while raising nominal mock support capacity from five to ten per minute. The API disables the extra poll before touching work in non-mock mode. The mixed regression now requires support p95 <=180s, and an 84-item sustained synthetic profile (24 orders every 20s, 24 paired inquiries, 36 independent inquiries every 15s) requires both order/support p95 <=120s and full drainage within 900s. These are proposed test thresholds, not observed new results or merchant SLAs. A smaller backlog is success, not a reason to fail the mixed test.
+
+The encrypted custody-copy implementation requires a distinct mounted filesystem outside disposable CI, immutable no-clobber publication, independently recorded ciphertext digest and a matching GPG recovery key. The synthetic drill removes its original ciphertext and restores from the verified copy. Actual independent-site access controls, remote immutability, key-custodian exercise, PITR and operational host-loss RPO/RTO still require approved infrastructure and measured recovery evidence. Receipt-age inventory is read-only; deletion remains gated by retention policy.
+
+A dedicated isolated PostgreSQL 16 physical backup/WAL recovery job is added as a repository PITR acceptance check. Require its actual successful result at the reviewed revision before claiming repository-level PITR capability. A passing named-restore-point exercise after simulated volume loss still does not satisfy operational continuous WAL archiving, real offsite retention, actual host-loss RPO/RTO, or deployment authorization.
+
+Continuous encrypted WAL custody candidate: require the new disposable real-archiver failure/recovery step to pass. Production activation requires a verified independent mounted destination per cluster, archive freshness and disk alerts, recovery-key inventory, complete timeline/base/WAL-chain catalog and measured host-loss recovery. Existing archive entries must remain immutable during rotation and retention review.
+
+Custodian lifecycle tooling adds explicit redundant-copy pruning with dry-run default, independent verified retained ciphertext, approved receipt-age threshold and interrupted-cleanup handling; it does not decide or automate business retention or WAL-chain removal. Streamed GPG rotation keeps the original recovery set and requires separate recovery verification and custody authorization before key retirement.
+
+The integrated physical recovery set candidate requires successful exact-head CI showing encrypted continuous WAL plus a separately encrypted verified base, complete same-timeline catalog, missing/corrupt segment rejection, independent-key restore after disposable source loss and application/authentication checks. The selected target age is not an operational RPO. No automated chain or key retirement is authorized; multi-timeline recovery and independent offsite custody remain release gates.
+
+The optional independent recovery-health check and WAL archiver monitor must pass through the durable alert outbox and approved receiver before pilot. Validate stale/missing receipt detection, chain verification failures, independent copy failures, rehearsal evidence and archive failures; no recovery health receipt is independent proof of key usability. Component-level pruning of physical recovery sets is prohibited.
+
+Version 2 recovery catalogs require explicit descendant timeline and complete validated PostgreSQL history ancestry; version 1 remains supported. A real promoted-branch drill is required before accepting descendant recovery. Multi-range base backups remain unsupported.
+
+Recovery dependency planning is read-only and explicitly inventory-scoped; it never authorizes key retirement or shared WAL deletion. Reversible whole-set quarantine requires independent verified survival and approval; permanent deletion is not implemented. Verify registered and unregistered dependencies, actual recovery and key custody before any irreversible external action.
+
+Complete recovery-set rotation is an additive custodian operation. Require independent verification of the new catalog digest, new-key decryption and a successful recovery rehearsal before adoption; preserve the original chain and keys. No automatic or permanent key retirement is implemented.
+
+Post-promotion version 3 base recovery and replacement-only full-set restoration require passing exact-head CI. A backup captured across a promotion is refused and must be replaced by a stable post-promotion capture; original production keys and sets remain preserved until separately approved lifecycle decisions.
+
+The rotated n8n archive exercise requires successful actual scheduled processing after replacement-key-only restore, verified stopped-volume integrity and synthetic source loss. Production configuration and the n8n application encryption key require independent custody; backup key rotation does not change application encryption keys.
+
+Independent replacement-key usability evidence now includes actual decrypt-all verification, not fingerprint presence; test public-only failure and durable alert handling. Recovery keys must remain on the independent custodian, and new-key decryption alone cannot authorize retirement or deployment.
+
+The coordinated full-stack rehearsal requires actual exact-head live Compose success with physical PostgreSQL PITR, matching encrypted n8n/configuration, replacement-only key, source loss, authentication revocation before network reconnection, and actual scheduled recovery. No external provider or production environment is exercised.
+
+A PostgreSQL standby promoted during pg_basebackup cannot be treated as a valid spanning capture. Use the bounded stable-primary restart coordinator and verify actual promotion-boundary retry in disposable CI before adoption. Do not claim arbitrary spanning backup support.
+
+A full-stack generation requires a separately held digest of its immutable three-component catalog and successful all-component verification before restoration; no missing component may be silently replaced from another generation.

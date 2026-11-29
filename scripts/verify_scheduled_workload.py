@@ -12,9 +12,11 @@ import os
 import time
 import uuid
 from datetime import timedelta
+from itertools import pairwise
 
 import httpx
 from sqlalchemy import select
+
 from app.config import settings
 from app.db import SessionLocal
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
@@ -187,7 +189,7 @@ def run():
                      and isinstance(row.details.get("outcomes"), dict)]
             assert polls and all(row.details["batch_size"] == 5 for row in polls)
             gaps = [(as_utc(right.created_at) - as_utc(left.created_at)).total_seconds()
-                    for left, right in zip(polls, polls[1:])]
+                    for left, right in pairwise(polls)]
             outcomes = {}
             for row in polls:
                 for status, value in row.details["outcomes"].items():

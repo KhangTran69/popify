@@ -1,37 +1,51 @@
 """Exercise concurrent behavior in an isolated, temporary PostgreSQL schema."""
 
 import base64
-from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
-from threading import Event
 import hashlib
 import hmac
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Event
+
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, func, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
-from app import main
+
+from app import main, services
 from app.config import settings
-from app.identity import manage_account, managed_login, session_account
 from app.db import Base, engine, get_db
-from app.models import Order, Delivery, Case, Approval, ActionExecution, ExecutionReconciliation, utcnow
+from app.identity import manage_account, managed_login, session_account
+from app.models import (
+    ActionExecution,
+    Approval,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
+)
+from app.preview_scenarios import (
+    latest_reconciliations,
+    related_approval_ids,
+    unresolved_related_approvals,
+)
+from app.recovery import recovery_counts, recovery_page
 from app.services import (
-    process_delivery,
+    SupportRequestKeyConflict,
+    approval_freshness_differences,
     create_approval,
     decide_approval,
     execute_approved,
-    approval_freshness_differences,
-    queue_support,
-    SupportRequestKeyConflict,
-    refresh_approval,
+    process_delivery,
     queue_approval_retry,
+    queue_support,
     reconcile_approval_execution,
+    refresh_approval,
 )
-import app.services as services
-from app.preview_scenarios import latest_reconciliations, unresolved_related_approvals, related_approval_ids
-from app.recovery import recovery_counts, recovery_page
+from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
 
 
 def measure_workflow_index(isolated):
@@ -69,6 +83,51 @@ def run():
     old_secret = settings.shopify_webhook_secret
     try:
         Base.metadata.create_all(isolated)
+        # Actual PostgreSQL snapshot sees a consistent committed version even
+        # when another session commits during a poll.
+        from sqlalchemy.exc import DBAPIError
+        with sessions() as monitor:
+            configure_monitor_transaction(monitor)
+            assert monitor.scalar(text("SHOW transaction_isolation")) == "repeatable read"
+            assert monitor.scalar(text("SHOW transaction_read_only")) == "on"
+            assert monitor.scalar(text("SHOW statement_timeout")) == "5s"
+            assert monitor.scalar(text("SHOW lock_timeout")) == "2s"
+            archive_status = {"status": "healthy", "alerts": []}
+            check_wal_archiver(monitor, archive_status, 900)
+            # This verifier uses a dedicated PostgreSQL service with archiving off.
+            if monitor.scalar(text("SHOW archive_mode")) == "off":
+                assert archive_status["alerts"][0]["code"] == "wal_archive_unavailable"
+            print("PASS: actual read-only PostgreSQL WAL archive status query")
+            assert monitor.scalar(select(func.count(Delivery.id))) == 0
+            with sessions() as writer:
+                writer.add(Delivery(webhook_id="monitor-snapshot-probe", topic="orders/create",
+                                    shop_domain="demo.myshopify.com", payload={}))
+                writer.commit()
+            assert monitor.scalar(select(func.count(Delivery.id))) == 0
+            try:
+                monitor.execute(text("DELETE FROM deliveries"))
+                raise AssertionError("Read-only monitor transaction allowed a mutation")
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "25006"
+                monitor.rollback()
+        with sessions() as monitor:
+            configure_monitor_transaction(monitor)
+            assert monitor.scalar(select(func.count(Delivery.id))) == 1
+        # Test real relation lock contention against the monitor's bounded wait.
+        with sessions() as holder, sessions() as monitor:
+            holder.execute(text("LOCK TABLE deliveries IN ACCESS EXCLUSIVE MODE"))
+            configure_monitor_transaction(monitor)
+            try:
+                monitor.scalar(select(func.count(Delivery.id)))
+                raise AssertionError("Monitor unexpectedly acquired held table lock")
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "55P03"
+                monitor.rollback()
+            holder.rollback()
+        with sessions() as cleanup:
+            cleanup.execute(text("DELETE FROM deliveries WHERE webhook_id='monitor-snapshot-probe'"))
+            cleanup.commit()
+        print("PASS: read-only repeatable monitor snapshot and bounded PostgreSQL relation lock timeout")
         with sessions() as db:
             manage_account(db, "concurrency-user", "create", role="reviewer", password="synthetic-test-password")
         def fail_login(index):
