@@ -340,6 +340,8 @@ def test_unobserved_optional_alert_is_not_resolved_or_reported_clear(tmp_path):
 
 
 def test_monitor_and_archive_metadata_explicit_depth_bound():
+    import pytest
+
     from scripts.archive_custody import strict_json
     from scripts.check_operations import strict_json_loads
 
