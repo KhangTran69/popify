@@ -371,14 +371,15 @@ def restore_wal(root, destination, expected_digest):
 def recovery_target_settings(catalog):
     """Choose an exact recorded LSN and explicit timeline, never latest.
 
-    Pause is the safe default; promotion requires separate reconciliation
-    and authorization. No archive path, credentials or external command here.
+    The catalog target LSN is the end position returned by pg_create_restore_point.
+    Stop before the next record at or beyond that boundary. Pause is the safe
+    default; promotion requires separate reconciliation and authorization.
     """
     catalog = validate_catalog(catalog)
     timeline = catalog.get("target_timeline", catalog["timeline"])
     return (f"recovery_target_lsn = '{catalog['target_lsn']}'\n"
             f"recovery_target_timeline = '{timeline}'\n"
-            "recovery_target_inclusive = true\n"
+            "recovery_target_inclusive = false\n"
             "recovery_target_action = 'pause'\n")
 
 

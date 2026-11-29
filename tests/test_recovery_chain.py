@@ -254,6 +254,6 @@ def test_target_configuration_uses_exact_lsn_and_pauses(tmp_path):
     result = recovery_target_settings(catalog)
     assert result == ("recovery_target_lsn = '0/300000'\n"
                       "recovery_target_timeline = '1'\n"
-                      "recovery_target_inclusive = true\n"
+                      "recovery_target_inclusive = false\n"
                       "recovery_target_action = 'pause'\n")
     assert "latest" not in result and "restore_here" not in result

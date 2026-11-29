@@ -336,7 +336,11 @@ for ((i=0; i<90; i++)); do
   sleep 1
 done
 [[ "$(sql "$forktarget" -Atc 'SELECT pg_get_wal_replay_pause_state()')" == paused ]]
-[[ "$(sql "$forktarget" -Atc "SELECT pg_last_wal_replay_lsn() = '$fork_lsn'::pg_lsn")" == t ]]
+if [[ "$(sql "$forktarget" -Atc "SELECT pg_last_wal_replay_lsn() = '$fork_lsn'::pg_lsn")" != t ]]; then
+  echo "Paused replay did not match the sealed recovery boundary; refusing promotion" >&2
+  exit 1
+fi
+echo "PASS: paused replay LSN exactly matches the sealed end-of-record boundary"
 [[ "$(sql "$forktarget" -Atc 'SELECT pg_is_in_recovery()')" == t ]]
 [[ "$(sql "$forktarget" -Atc 'SELECT system_identifier FROM pg_control_system()')" == "$cluster" ]]
 [[ "$(sql "$forktarget" -Atc "SELECT string_agg(webhook_id,',' ORDER BY webhook_id) FROM deliveries")" == pitr-at-target,pitr-before,pitr-fork-before ]]
