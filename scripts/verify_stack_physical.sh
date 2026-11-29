@@ -91,17 +91,28 @@ EOF
   stack_sql -c 'INSERT INTO ci_stack_recovery_marker VALUES (2); SELECT pg_switch_wal()' >/dev/null
   mkdir -m 700 "$work/stack-original" "$work/stack-local" "$work/stack-local/wal"
   names=$(stack_checked "post-base-wal-range" python3 -m scripts.recovery_chain names "$work/stack-manifest" --target-lsn "$stack_lsn" --segment-size "$stack_segment_size")
-  while IFS= read -r name; do
+  # Docker exec attaches stdin even with -T. Feeding it the live read-loop
+  # stream consumed subsequent WAL names and silently produced incomplete sets.
+  # Materialize the validated list first, and explicitly close each child's stdin.
+  mapfile -t stack_wal_names <<< "$names"
+  [[ "${#stack_wal_names[@]}" -gt 0 ]]
+  for name in "${stack_wal_names[@]}"; do
+    [[ "$name" =~ ^[0-9A-F]{24}$ ]]
+    found=0
     for ((i=0; i<90; i++)); do
-      if docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db test -s "/custody/wal/$name/receipt.json"; then break; fi
+      if docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db test -s "/custody/wal/$name/receipt.json" </dev/null; then
+        found=1
+        break
+      fi
       sleep 1
     done
+    [[ "$found" == 1 ]]
     mkdir -m 700 "$work/stack-local/wal/$name"
     for file in segment.gpg receipt.json; do
-      docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db cat "/custody/wal/$name/$file" > "$work/stack-local/wal/$name/$file"
+      docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db cat "/custody/wal/$name/$file" </dev/null > "$work/stack-local/wal/$name/$file"
     done
-    # Do not rely on a successful pipe transfer alone: every copied entry must
-    # be independently readable before the base can be sealed.
+    # Do not rely on a successful transfer alone: verify every copied entry
+    # before sealing, using the same strict custody verifier as production.
     python3 - "$work/stack-local/wal" "$name" <<'PY'
 import sys
 from pathlib import Path
@@ -111,7 +122,7 @@ try:
 except (OSError, ValueError):
     raise SystemExit("FAIL: encrypted WAL custody entry unavailable; preserve all copies")
 PY
-  done <<< "$names"
+  done
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db tar -C /custody -cf - base |
     gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$work/stack-original/base.gpg"
   python3 -m scripts.archive_custody copy "$work/stack-original/base.gpg" "$work/stack-local" --confirm-approved-target --confirm-disposable >/dev/null
