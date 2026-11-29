@@ -15,7 +15,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from scripts.archive_custody import private_dir, require_same_directory, strict_json, sync_dir
+from scripts.archive_custody import (
+    private_dir,
+    require_same_directory,
+    strict_json,
+    sync_dir,
+)
 from scripts.archive_lifecycle import custody_lock
 
 IDENTITY = re.compile(r"[0-9]{1,20}")
