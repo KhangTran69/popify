@@ -91,3 +91,27 @@ def test_wal_archive_alert_projection(row, code):
     result = snapshot()
     check_operations.check_wal_archiver(db, result, 900)
     assert [e["code"] for e in result["alerts"]] == ([code] if code else [])
+
+
+def test_stale_receipt_does_not_resolve_previous_recovery_failure(tmp_path, monkeypatch):
+    health, outbox = tmp_path / "health.json", tmp_path / "outbox.json"
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    receipt(health, health_data(integrity="failed", redundancy="failed"))
+    first = snapshot()
+    check_operations.add_recovery_health(first, health, 60, 1000)
+    opened = check_operations.update_outbox(outbox, first)
+    assert len(opened) == 2
+    for event in opened:
+        check_operations.update_outbox(outbox, acknowledge=event["event_id"])
+    stale = snapshot()
+    check_operations.add_recovery_health(stale, health, 60, 1100)
+    events = check_operations.update_outbox(outbox, stale)
+    assert [event["code"] for event in events] == ["recovery_health_stale"]
+    assert set(stale["unconfirmed_alert_codes"]) == {"recovery_chain_failed", "recovery_redundancy_failed"}
+    receipt(health, health_data(checked_at_epoch=1100))
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, health, 60, 1100)
+    resolved = check_operations.update_outbox(outbox, recovered)
+    assert {event["code"] for event in resolved if event["transition"] == "resolved"} == {
+        "recovery_health_stale", "recovery_chain_failed", "recovery_redundancy_failed",
+    }

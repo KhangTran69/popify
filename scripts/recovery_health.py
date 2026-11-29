@@ -23,7 +23,9 @@ def valid_epoch(value):
 
 def verify_rehearsal(path, digest, now, maximum_age):
     try:
-        data = load_private(Path(path), RECEIPT_LIMIT)
+        path = Path(path)
+        private_dir(path.parent)
+        data = load_private(path, RECEIPT_LIMIT)
     except (OSError, ValueError):
         return "unavailable"
     if (not isinstance(data, dict) or set(data) != {"version", "catalog_sha256", "completed_at_epoch", "status", "duration_seconds"}
@@ -103,7 +105,9 @@ def publish(path, primary, secondary, digest, rehearsal, *, maximum_rehearsal_ag
 
 def read_status(path, now, maximum_age):
     try:
-        status = validate_receipt(load_private(Path(path), RECEIPT_LIMIT))
+        path = Path(path)
+        private_dir(path.parent)
+        status = validate_receipt(load_private(path, RECEIPT_LIMIT))
         age = now - status["checked_at_epoch"]
         if age < 0 or age > maximum_age:
             raise ValueError("Recovery health receipt is stale")

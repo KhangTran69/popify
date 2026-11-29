@@ -301,3 +301,39 @@ def test_duplicate_snapshot_codes_do_not_modify_existing_outbox(tmp_path):
     with pytest.raises(ValueError, match="Invalid operational alert"):
         monitor.update_outbox(path, snapshot("support_overdue", "support_overdue"))
     assert path.read_bytes() == before
+
+
+def test_prolonged_relay_outage_coalesces_only_unacknowledged_reminders(tmp_path, monkeypatch):
+    from scripts import check_operations as monitor
+
+    clock = [1000]
+    monkeypatch.setattr(monitor.time, "time", lambda: clock[0])
+    path = tmp_path / "outbox.json"
+    first = monitor.update_outbox(path, snapshot("orders_overdue"), repeat_seconds=60)
+    for _ in range(600):
+        clock[0] += 60
+        assert monitor.update_outbox(path, snapshot("orders_overdue"), repeat_seconds=60) == first
+    resolved = monitor.update_outbox(path, snapshot(status="healthy"), repeat_seconds=60)
+    assert [event["transition"] for event in resolved] == ["opened", "resolved"]
+    reopened = monitor.update_outbox(path, snapshot("orders_overdue"), repeat_seconds=60)
+    assert [event["transition"] for event in reopened] == ["opened", "resolved", "opened"]
+    for event in reopened:
+        monitor.update_outbox(path, acknowledge=event["event_id"])
+    clock[0] += 60
+    reminder = monitor.update_outbox(path, snapshot("orders_overdue"), repeat_seconds=60)
+    assert len(reminder) == 1 and reminder[0]["transition"] == "reminder"
+
+
+def test_unobserved_optional_alert_is_not_resolved_or_reported_clear(tmp_path):
+    from scripts import check_operations as monitor
+
+    path = tmp_path / "outbox.json"
+    first = monitor.update_outbox(path, snapshot("wal_archive_failed"))[0]
+    monitor.update_outbox(path, acknowledge=first["event_id"])
+    unknown = snapshot(status="healthy")
+    monitor.preserve_alerts(unknown, monitor.WAL_CODES)
+    assert monitor.update_outbox(path, unknown) == []
+    assert unknown["status"] == "attention"
+    assert unknown["unconfirmed_alert_codes"] == ["wal_archive_failed"]
+    observed = monitor.update_outbox(path, snapshot(status="healthy"))
+    assert len(observed) == 1 and observed[0]["transition"] == "resolved"

@@ -45,7 +45,7 @@ from app.services import (
     reconcile_approval_execution,
     refresh_approval,
 )
-from scripts.check_operations import configure_monitor_transaction
+from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
 
 
 def measure_workflow_index(isolated):
@@ -92,6 +92,12 @@ def run():
             assert monitor.scalar(text("SHOW transaction_read_only")) == "on"
             assert monitor.scalar(text("SHOW statement_timeout")) == "5s"
             assert monitor.scalar(text("SHOW lock_timeout")) == "2s"
+            archive_status = {"status": "healthy", "alerts": []}
+            check_wal_archiver(monitor, archive_status, 900)
+            # This verifier uses a dedicated PostgreSQL service with archiving off.
+            if monitor.scalar(text("SHOW archive_mode")) == "off":
+                assert archive_status["alerts"][0]["code"] == "wal_archive_unavailable"
+            print("PASS: actual read-only PostgreSQL WAL archive status query")
             assert monitor.scalar(select(func.count(Delivery.id))) == 0
             with sessions() as writer:
                 writer.add(Delivery(webhook_id="monitor-snapshot-probe", topic="orders/create",

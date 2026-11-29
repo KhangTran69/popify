@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import SessionLocal
 from app.operations import operational_snapshot
@@ -47,10 +48,23 @@ def valid_alert_fields(alert):
                     for key in ("message", "action")))
 
 
+RECOVERY_CODES = ("recovery_health_stale", "recovery_chain_failed",
+                  "recovery_redundancy_failed", "recovery_rehearsal_failed")
+WAL_CODES = ("wal_archive_unavailable", "wal_archive_failed", "wal_archive_stale")
+
+
+def preserve_alerts(snapshot, codes):
+    snapshot["preserve_codes"] = sorted(set(snapshot.get("preserve_codes", [])) | set(codes))
+
+
 def validate_snapshot(snapshot):
     if (not isinstance(snapshot, dict) or snapshot.get("status") not in ("attention", "healthy", "unavailable")
             or not isinstance(snapshot.get("alerts"), list) or len(snapshot["alerts"]) > 100):
         raise ValueError("Invalid operational snapshot")
+    preserve = snapshot.get("preserve_codes", [])
+    if (not isinstance(preserve, list) or len(preserve) > 100
+            or any(not valid_code(code) for code in preserve)):
+        raise ValueError("Invalid unobserved alert codes")
     codes = set()
     for alert in snapshot["alerts"]:
         if (not isinstance(alert, dict) or set(alert) != {"code", "severity", "message", "action"}
@@ -78,11 +92,21 @@ def alert_transitions(previous, snapshot, now, repeat_seconds):
     for code, last in previous.items():
         if code in current:
             continue
-        if snapshot["status"] == "unavailable":
+        if snapshot["status"] == "unavailable" or code in snapshot.get("preserve_codes", []):
             state[code] = last
         else:
             events.append({"code": code, "transition": "resolved"})
     return state, events
+
+
+def mark_unconfirmed(snapshot, state):
+    # Missing evidence or a disabled optional probe is not proof of recovery.
+    current = {item["code"] for item in snapshot["alerts"]}
+    unconfirmed = sorted(set(state) - current)
+    if unconfirmed:
+        snapshot["unconfirmed_alert_codes"] = unconfirmed
+        if snapshot["status"] == "healthy":
+            snapshot["status"] = "attention"
 
 
 MAX_PENDING_EVENTS = 500
@@ -185,6 +209,7 @@ def update_state(path, snapshot, repeat_seconds):
         previous = {} if previous is None else previous
         validate_state(previous)
         state, events = alert_transitions(previous, snapshot, int(time.time()), repeat_seconds)
+        mark_unconfirmed(snapshot, state)
         validate_state(state)
         atomic_write(state_path, state)
         return events
@@ -235,6 +260,13 @@ def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
         elif snapshot is not None:
             now = int(time.time())
             state, events = alert_transitions(state, snapshot, now, repeat_seconds)
+            mark_unconfirmed(snapshot, state)
+            # Do not create another reminder when an open/reminder for this
+            # incident is still pending. Existing events are never removed;
+            # a new opening or resolution is always retained.
+            last_pending = {event["code"]: event["transition"] for event in pending}
+            events = [event for event in events if event["transition"] != "reminder"
+                      or last_pending.get(event["code"]) not in ("opened", "reminder")]
             # Never silently drop alerts; an operator must resolve a saturated relay.
             if len(pending) + len(events) > MAX_PENDING_EVENTS:
                 raise ValueError("Alert outbox is full")
@@ -331,6 +363,7 @@ def add_operational_alert(snapshot, code, severity, message, action):
 
 def check_wal_archiver(db, snapshot, maximum_age):
     if db.get_bind().dialect.name != "postgresql":
+        preserve_alerts(snapshot, WAL_CODES[1:])
         add_operational_alert(snapshot, "wal_archive_unavailable", "critical",
                               "Required PostgreSQL archive status unavailable.",
                               "Inspect approved database and archive configuration.")
@@ -344,6 +377,7 @@ def check_wal_archiver(db, snapshot, maximum_age):
     """)).one()
     enabled, failed, age = row
     if not enabled:
+        preserve_alerts(snapshot, WAL_CODES[1:])
         add_operational_alert(snapshot, "wal_archive_unavailable", "critical",
                               "Required WAL archiving is disabled.",
                               "Inspect approved archive configuration; do not delete retained WAL.")
@@ -360,6 +394,7 @@ def check_wal_archiver(db, snapshot, maximum_age):
 def add_recovery_health(snapshot, path, maximum_age, now):
     result = read_status(path, now, maximum_age)
     if result is None:
+        preserve_alerts(snapshot, RECOVERY_CODES[1:])
         add_operational_alert(snapshot, "recovery_health_stale", "critical",
                               "Recovery check receipt missing, invalid or stale.",
                               "Run the approved independent recovery check; preserve backup copies.")
@@ -384,7 +419,16 @@ def collect_and_publish(args):
             configure_monitor_transaction(db)
             snapshot = operational_snapshot(db)
             if args.require_wal_archive:
-                check_wal_archiver(db, snapshot, args.max_wal_archive_age_seconds)
+                try:
+                    # A failed optional probe must not discard the already
+                    # collected business snapshot.
+                    with db.begin_nested():
+                        check_wal_archiver(db, snapshot, args.max_wal_archive_age_seconds)
+                except SQLAlchemyError:
+                    preserve_alerts(snapshot, WAL_CODES[1:])
+                    add_operational_alert(snapshot, "wal_archive_unavailable", "critical",
+                                          "Required WAL archive status unavailable.",
+                                          "Check database connectivity and archive status permissions.")
     except Exception:  # noqa: BLE001 - preserve alerts on any unavailable snapshot
         snapshot = {"status": "unavailable", "alerts": [{
             "code": "database_unavailable", "severity": "critical",
@@ -394,6 +438,10 @@ def collect_and_publish(args):
     if args.recovery_health_file:
         add_recovery_health(snapshot, args.recovery_health_file,
                             args.max_recovery_health_age_seconds, int(time.time()))
+    else:
+        preserve_alerts(snapshot, RECOVERY_CODES)
+    if not args.require_wal_archive:
+        preserve_alerts(snapshot, WAL_CODES)
     if args.state_file or args.outbox_file:
         try:
             if args.outbox_file:
@@ -407,7 +455,7 @@ def collect_and_publish(args):
             print(json.dumps(snapshot))
             return 2
     print(json.dumps(snapshot))
-    return 2 if snapshot["status"] == "unavailable" or snapshot.get("handoff", {}).get("status") == "overdue" else 1 if snapshot["alerts"] or snapshot.get("pending_events") else 0
+    return 2 if snapshot["status"] == "unavailable" or snapshot.get("handoff", {}).get("status") == "overdue" else 1 if snapshot["alerts"] or snapshot.get("pending_events") or snapshot.get("unconfirmed_alert_codes") else 0
 
 
 if __name__ == "__main__":
