@@ -115,7 +115,7 @@ def test_full_stack_missing_copy_and_integrity_are_distinct(tmp_path, monkeypatc
 
 
 def test_full_stack_health_clock_rollback_and_corruption_preserve_last_receipt(tmp_path, monkeypatch):
-    primary, second, directory, keyring, digest, rehearsal = make_env(tmp_path)
+    primary, second, directory, _keyring, digest, rehearsal = make_env(tmp_path)
     monkeypatch.setattr(stack_health, "verify_stack", lambda *args: {"synthetic": True})
     path = directory / "status.json"
     result = stack_health.publish(path, primary, second, digest, rehearsal,
