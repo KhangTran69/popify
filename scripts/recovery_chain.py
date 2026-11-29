@@ -19,6 +19,7 @@ from scripts.archive_custody import (
     private_dir,
     private_reader,
     read_digest,
+    require_same_directory,
     sync_dir,
     verify,
 )
@@ -198,7 +199,9 @@ def replicate(source, destination, expected_digest, *, require_distinct_device=T
         raise ValueError("Require an independent recovery set destination")
     catalog = verify_set(source, expected_digest)
     if destination.exists() or destination.is_symlink():
-        return verify_set(destination, expected_digest)
+        result = verify_set(destination, expected_digest)
+        require_same_directory(destination.parent, target_info)
+        return result
     stage = Path(tempfile.mkdtemp(prefix=".set-incomplete-", dir=destination.parent))
     try:
         copy_archive(source / "base.gpg", stage, require_distinct_device=False,
@@ -215,12 +218,17 @@ def replicate(source, destination, expected_digest, *, require_distinct_device=T
         copy_private(source / "catalog.json", stage / "catalog.json")
         verify_set(stage, expected_digest)
         sync_dir(stage)
+        require_same_directory(destination.parent, target_info)
         try:
             stage.rename(destination)
         except OSError:
-            return verify_set(destination, expected_digest)
+            result = verify_set(destination, expected_digest)
+            require_same_directory(destination.parent, target_info)
+            return result
         sync_dir(destination.parent)
-        return verify_set(destination, expected_digest)
+        result = verify_set(destination, expected_digest)
+        require_same_directory(destination.parent, target_info)
+        return result
     finally:
         if stage.exists():
             shutil.rmtree(stage)

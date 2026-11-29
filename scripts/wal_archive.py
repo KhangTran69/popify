@@ -17,12 +17,17 @@ from scripts.archive_custody import (
     private_dir,
     private_reader,
     read_digest,
+    require_same_directory,
+    strict_json,
     sync_dir,
 )
 
 WAL_NAME = re.compile(r"(?:[0-9A-F]{24}|[0-9A-F]{8}\.history|[0-9A-F]{24}\.[0-9A-F]{8}\.backup)")
 RECIPIENT = re.compile(r"[0-9A-Fa-f]{40}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+MAX_WAL_BYTES = 2**30
+MAX_METADATA_BYTES = 2**20
+MAX_CIPHERTEXT_BYTES = MAX_WAL_BYTES + 4 * 2**20
 
 
 def validate_name(name):
@@ -53,7 +58,9 @@ def inspect_entry(root, name):
     with private_reader(entry / "receipt.json") as (source, info):
         if info.st_size > 4096:
             raise ValueError("Invalid WAL receipt size")
-        receipt = json.loads(source.read(4097))
+        receipt = strict_json(source.read(4097))
+        if fingerprint(os.fstat(source.fileno())) != fingerprint(info):
+            raise ValueError("WAL receipt changed while reading")
     if (not isinstance(receipt, dict)
             or set(receipt) != {"version", "name", "recipient", "source", "ciphertext"}
             or type(receipt["version"]) is not int or receipt["version"] != 1
@@ -66,7 +73,10 @@ def inspect_entry(root, name):
                 or type(item["bytes"]) is not int or item["bytes"] <= 0
                 or not isinstance(item["sha256"], str) or not DIGEST.fullmatch(item["sha256"])):
             raise ValueError("Invalid WAL receipt digest")
-    if read_digest(entry / "segment.gpg") != receipt["ciphertext"]:
+    source_bound = MAX_WAL_BYTES if len(name) == 24 else MAX_METADATA_BYTES
+    if receipt["source"]["bytes"] > source_bound or receipt["ciphertext"]["bytes"] > MAX_CIPHERTEXT_BYTES:
+        raise ValueError("WAL receipt exceeds configured size bound")
+    if read_digest(entry / "segment.gpg", maximum_bytes=MAX_CIPHERTEXT_BYTES) != receipt["ciphertext"]:
         raise ValueError("Archived WAL ciphertext integrity mismatch")
     return receipt
 
@@ -80,7 +90,8 @@ def archive(source, name, root, recipient, *, require_distinct_device=True):
     with private_reader(source) as (handle, before):
         if require_distinct_device and before.st_dev == root_info.st_dev:
             raise ValueError("Require independently mounted WAL custody storage")
-        measured = read_digest(source)
+        source_bound = MAX_WAL_BYTES if len(name) == 24 else MAX_METADATA_BYTES
+        measured = read_digest(source, maximum_bytes=source_bound)
         if fingerprint(os.fstat(handle.fileno())) != fingerprint(before):
             raise ValueError("WAL source changed")
         try:
@@ -96,6 +107,7 @@ def archive(source, name, root, recipient, *, require_distinct_device=True):
             # their original recipient and must retain matching recovery keys.
             sync_dir(root / name)
             sync_dir(root)
+            require_same_directory(root, root_info)
             return existing
         stage = Path(tempfile.mkdtemp(prefix=".wal-incomplete-", dir=root))
         try:
@@ -106,16 +118,17 @@ def archive(source, name, root, recipient, *, require_distinct_device=True):
                         stdin=handle, stdout=output)
                 output.flush()
                 os.fsync(output.fileno())
-            if fingerprint(os.fstat(handle.fileno())) != fingerprint(before) or read_digest(source) != measured:
+            if fingerprint(os.fstat(handle.fileno())) != fingerprint(before) or read_digest(source, maximum_bytes=source_bound) != measured:
                 raise ValueError("WAL source changed during encryption")
             receipt = {"version": 1, "name": name, "recipient": recipient,
-                       "source": measured, "ciphertext": read_digest(encrypted)}
+                       "source": measured, "ciphertext": read_digest(encrypted, maximum_bytes=MAX_CIPHERTEXT_BYTES)}
             with (stage / "receipt.json").open("xb") as output:
                 os.fchmod(output.fileno(), 0o600)
                 output.write((json.dumps(receipt, sort_keys=True) + "\n").encode("ascii"))
                 output.flush()
                 os.fsync(output.fileno())
             sync_dir(stage)
+            require_same_directory(root, root_info)
             # A complete directory is the atomic publication marker. A racing
             # publisher cannot replace a nonempty committed directory.
             try:
@@ -126,6 +139,7 @@ def archive(source, name, root, recipient, *, require_distinct_device=True):
                     raise ValueError("Conflicting archived WAL segment") from None
                 receipt = existing
             sync_dir(root)
+            require_same_directory(root, root_info)
             return receipt
         finally:
             if stage.exists():
@@ -147,7 +161,7 @@ def restore(root, name, destination, expected_sha256):
                     raise ValueError("WAL ciphertext changed")
             output.flush()
             os.fsync(output.fileno())
-            if read_digest(temporary) != receipt["source"]:
+            if read_digest(temporary, maximum_bytes=MAX_WAL_BYTES) != receipt["source"]:
                 raise ValueError("Decrypted WAL integrity mismatch")
             os.link(temporary, destination, follow_symlinks=False)
             sync_dir(destination.parent)

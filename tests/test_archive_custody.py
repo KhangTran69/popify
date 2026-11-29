@@ -89,3 +89,28 @@ def test_unsafe_files_and_missing_manifest_are_rejected(tmp_path):
     with pytest.raises(ValueError):
         copy_archive(fifo, target, require_distinct_device=False)
     assert list(target.iterdir()) == []
+
+
+def test_manifest_duplicate_fields_and_size_bound(tmp_path):
+    from scripts.archive_custody import read_digest
+
+    source, target = setup_archive(tmp_path)
+    receipt = copy_archive(source, target, require_distinct_device=False)
+    manifest = manifest_path(target / source.name)
+    original = manifest.read_text()
+    manifest.write_text(original.replace('"version": 1', '"version": 1, "version": 1'))
+    with pytest.raises(ValueError, match="Duplicate archive metadata"):
+        verify(target / source.name, receipt["sha256"])
+    with pytest.raises(ValueError, match="size bound"):
+        read_digest(source, maximum_bytes=1)
+
+
+def test_custody_directory_identity_change_refuses_ack(tmp_path):
+    from scripts.archive_custody import private_dir, require_same_directory
+
+    _, target = setup_archive(tmp_path)
+    original = private_dir(target)
+    target.rename(target.with_name("old-target"))
+    target.mkdir(mode=0o700)
+    with pytest.raises(ValueError, match="directory identity changed"):
+        require_same_directory(target, original)

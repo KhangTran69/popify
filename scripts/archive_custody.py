@@ -29,6 +29,27 @@ def private_dir(path):
     return info
 
 
+def require_same_directory(path, before):
+    after = private_dir(path)
+    if (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
+        raise ValueError("Custody directory identity changed")
+
+
+def strict_json(raw):
+    def unique_pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate archive metadata field")
+            result[key] = value
+        return result
+
+    def invalid_constant(_):
+        raise ValueError("Invalid archive metadata constant")
+
+    return json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_constant)
+
+
 @contextmanager
 def private_reader(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -47,12 +68,16 @@ def fingerprint(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def read_digest(path, output=None):
+def read_digest(path, output=None, *, maximum_bytes=None):
     digest, size = hashlib.sha256(), 0
     with private_reader(path) as (source, before):
+        if maximum_bytes is not None and before.st_size > maximum_bytes:
+            raise ValueError("Archive exceeds configured size bound")
         while data := source.read(CHUNK):
             digest.update(data)
             size += len(data)
+            if maximum_bytes is not None and size > maximum_bytes:
+                raise ValueError("Archive exceeds configured size bound")
             if output is not None:
                 output.write(data)
         if size != before.st_size or fingerprint(os.fstat(source.fileno())) != fingerprint(before):
@@ -84,7 +109,7 @@ def read_manifest(archive):
     with private_reader(manifest_path(archive)) as (source, before):
         if before.st_size > MAX_MANIFEST_BYTES:
             raise ValueError("Invalid archive manifest size")
-        data = json.loads(source.read(MAX_MANIFEST_BYTES + 1))
+        data = strict_json(source.read(MAX_MANIFEST_BYTES + 1))
         if fingerprint(os.fstat(source.fileno())) != fingerprint(before):
             raise ValueError("Manifest changed while reading")
     if (not isinstance(data, dict) or set(data) != {"version", "archive", "bytes", "sha256"}
@@ -147,6 +172,7 @@ def copy_archive(source, destination_dir, *, require_distinct_device=True, expec
         if read_digest(temporary) != measured:
             raise ValueError("Copied ciphertext failed verification")
         manifest = {"version": 1, "archive": source.name, **measured}
+        require_same_directory(destination_dir, destination_info)
         # Reject an existing conflicting manifest before publishing new bytes.
         try:
             existing_manifest = read_manifest(destination)
@@ -162,7 +188,9 @@ def copy_archive(source, destination_dir, *, require_distinct_device=True, expec
                 raise ValueError("Conflicting immutable archive") from None
         sync_dir(destination_dir)
         publish_manifest(destination, manifest)
-        return verify(destination, measured["sha256"])
+        result = verify(destination, measured["sha256"])
+        require_same_directory(destination_dir, destination_info)
+        return result
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)

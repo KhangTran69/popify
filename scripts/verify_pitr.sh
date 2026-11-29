@@ -163,6 +163,12 @@ docker rm "$source" >/dev/null
 docker volume rm "$sourcevol" "$stagevol" >/dev/null
 rm -rf -- "$work/local" "$work/original" "$work/backup_manifest"
 started=$(date +%s)
+# The public-only archive keyring cannot materialize any WAL, and a failed
+# decryption must not leave a usable-looking destination.
+if python3 -m scripts.recovery_chain restore-wal "$recovered" "$work/wrong-key-wal" --expected-sha256 "$catalog_digest" >/dev/null; then
+  echo "Unexpected WAL recovery without private key" >&2; exit 1
+fi
+test ! -e "$work/wrong-key-wal"
 prepare_recovery_keyring "$work" "$recipient" "$recovered/base.gpg"
 python3 -m scripts.recovery_chain restore-wal "$recovered" "$work/restored-wal" --expected-sha256 "$catalog_digest"
 gpg --batch --decrypt "$recovered/base.gpg" |
@@ -205,4 +211,29 @@ sql "$target" --single-transaction -c 'SELECT pg_advisory_xact_lock(607291041); 
 [[ "$(sql "$target" -Atc 'SELECT count(*) FROM operator_accounts')" == 1 ]]
 [[ "$(sql "$target" -Atc 'SELECT count(*) FROM deliveries')" == 2 ]]
 [[ "$(sql "$target" -Atc 'SELECT system_identifier FROM pg_control_system()')" == "$cluster" ]]
-echo "PASS: PostgreSQL 16 encrypted base and continuous encrypted WAL chain restored to named target after source volume loss; missing/corrupt WAL rejected; post-target change absent; authentication revoked; elapsed_seconds=$(($(date +%s)-started)); selected_target_age_at_source_stop_seconds=$((loss_epoch-target_epoch))"
+completed=$(date +%s)
+duration=$((completed-started))
+echo "PASS: PostgreSQL 16 encrypted base and continuous encrypted WAL chain restored to named target after source volume loss; missing/corrupt/wrong-key WAL rejected; post-target change absent; authentication revoked; elapsed_seconds=$duration; selected_target_age_at_source_stop_seconds=$((loss_epoch-target_epoch))"
+# Rebuild a second ciphertext-only copy after successful recovery. Verify
+# the health receipt against actual restored evidence and then inject loss of
+# the redundant copy, without touching the surviving recovery set.
+mkdir -m 700 "$work/second" "$work/health"
+python3 -m scripts.recovery_chain replicate "$recovered" "$work/second/recovery" --expected-sha256 "$catalog_digest" --confirm-approved-target --confirm-disposable >/dev/null
+python3 - "$recovered" "$work/second/recovery" "$work/health" "$catalog_digest" "$completed" "$duration" <<'PY'
+import sys
+from pathlib import Path
+from scripts.recovery_chain import write_private
+from scripts.recovery_health import publish
+primary, secondary, root = map(Path, sys.argv[1:4])
+digest, completed, duration = sys.argv[4], int(sys.argv[5]), int(sys.argv[6])
+evidence = root / "rehearsal.json"
+write_private(evidence, {"version": 1, "catalog_sha256": digest, "completed_at_epoch": completed,
+                         "status": "passed", "duration_seconds": duration})
+options = {"maximum_rehearsal_age": 3600, "require_distinct_device": False}
+healthy = publish(root / "health.json", primary, secondary, digest, evidence, **options)
+assert (healthy["integrity"], healthy["redundancy"], healthy["rehearsal"]) == ("verified", "verified", "passed")
+secondary.rename(secondary.with_name("temporarily-unavailable"))
+degraded = publish(root / "health.json", primary, secondary, digest, evidence, **options)
+assert (degraded["integrity"], degraded["redundancy"], degraded["rehearsal"]) == ("verified", "failed", "passed")
+print("PASS: actual recovery-set health verified against successful rehearsal; lost redundant copy detected")
+PY

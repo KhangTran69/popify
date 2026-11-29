@@ -49,3 +49,21 @@ def test_wal_encryption_replay_conflict_and_rotation(tmp_path, monkeypatch):
         restore(root, name, restored / "other", "0" * 64)
     with pytest.raises(ValueError, match="Invalid PostgreSQL archive name"):
         inspect_entry(root, "../outside")
+
+
+def test_wal_receipt_duplicate_fields_rejected(tmp_path):
+    import json
+
+    name = "000000010000000000000001"
+    root = tmp_path / "wal"
+    root.mkdir(mode=0o700)
+    entry = root / name
+    entry.mkdir(mode=0o700)
+    receipt = {"version": 1, "name": name, "recipient": "A" * 40,
+               "source": {"bytes": 1, "sha256": "1" * 64},
+               "ciphertext": {"bytes": 1, "sha256": "2" * 64}}
+    path = entry / "receipt.json"
+    path.write_text(json.dumps(receipt).replace('"version": 1', '"version": 1, "version": 1'))
+    path.chmod(0o600)
+    with pytest.raises(ValueError, match="Duplicate archive metadata"):
+        inspect_entry(root, name)
