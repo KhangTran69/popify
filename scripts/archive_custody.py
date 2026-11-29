@@ -47,7 +47,10 @@ def strict_json(raw):
     def invalid_constant(_):
         raise ValueError("Invalid archive metadata constant")
 
-    return json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_constant)
+    try:
+        return json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_constant)
+    except RecursionError:
+        raise ValueError("Archive metadata nesting exceeds parser limit") from None
 
 
 @contextmanager

@@ -146,6 +146,9 @@ def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_pat
         def getheader(self, key, default=None):
             return str(len(body[0])) if key == "Content-Length" else default
 
+        def getheaders(self):
+            return [("Content-Length", str(len(body[0])))]
+
         def read(self, count):
             return body[0][:count]
 
@@ -322,3 +325,61 @@ def test_relay_respects_manual_acknowledgement_before_next_event(tmp_path):
     result = relay_with_retry(path, sink)
     assert delivered == events[:1]
     assert result["delivered"] == 1 and result["pending_count"] == 0
+
+
+def test_total_acknowledgement_deadline_retains_head_and_timer_state(tmp_path, monkeypatch):
+    import signal
+    import time
+
+    from scripts import relay_alerts as relay
+
+    path = tmp_path / "outbox.json"
+    event = sample_outbox(path)[0]
+    sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts",
+                                  "synthetic-token-123456", deadline_seconds=1)
+    previous = signal.getsignal(signal.SIGALRM)
+
+    def delayed(_event):
+        time.sleep(5)
+
+    monkeypatch.setattr(sink, "deliver", delayed)
+    started = time.monotonic()
+    result = relay.relay_with_retry(path, sink, limit=1, now=lambda: 1000)
+    assert time.monotonic() - started < 4
+    assert result["status"] == "temporary_failure"
+    assert update_outbox(path)[0] == event
+    assert signal.getsignal(signal.SIGALRM) == previous
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def test_duplicate_content_length_receipt_is_blocked(tmp_path, monkeypatch):
+    from scripts import relay_alerts as relay
+
+    event = sample_outbox(tmp_path / "outbox.json")[0]
+
+    class Response:
+        status = 200
+
+        def getheader(self, key, default=None):
+            return "2" if key == "Content-Length" else default
+
+        def getheaders(self):
+            return [("Content-Length", "2"), ("content-length", "2")]
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(relay.http.client, "HTTPSConnection", Connection)
+    sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts", "synthetic-token-123456")
+    with pytest.raises(relay.BlockedDeliveryError, match="Ambiguous"):
+        sink(event)

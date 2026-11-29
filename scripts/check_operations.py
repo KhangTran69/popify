@@ -36,7 +36,10 @@ def strict_json_loads(raw):
     def invalid_constant(value):
         raise ValueError("Non-finite JSON constant")
 
-    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    try:
+        return json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    except RecursionError:
+        raise ValueError("Operational metadata nesting exceeds parser limit") from None
 
 
 def valid_code(code):

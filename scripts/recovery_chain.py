@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
 from scripts.archive_custody import (
@@ -24,6 +25,7 @@ from scripts.archive_custody import (
     sync_dir,
     verify,
 )
+from scripts.archive_lifecycle import custody_lock
 from scripts.wal_archive import inspect_entry, restore
 
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -59,7 +61,10 @@ def load_private(path, limit):
         raw = source.read(limit + 1)
         if len(raw) != before.st_size or fingerprint(os.fstat(source.fileno())) != fingerprint(before):
             raise ValueError("Recovery metadata changed")
-    return unique_json(raw)
+    try:
+        return unique_json(raw)
+    except RecursionError:
+        raise ValueError("Recovery metadata nesting exceeds parser limit") from None
 
 
 def lsn_value(value):
@@ -327,6 +332,16 @@ def copy_private(source, destination):
 
 def replicate(source, destination, expected_digest, *, require_distinct_device=True):
     source, destination = Path(source), Path(destination)
+    if (source.resolve() == destination.resolve() or source.resolve() in destination.resolve().parents
+            or destination.resolve() in source.resolve().parents):
+        raise ValueError("Require an independent non-nested recovery set destination")
+    with ExitStack() as locks:
+        for directory in sorted({source.parent.resolve(), destination.parent.resolve()}):
+            locks.enter_context(custody_lock(directory))
+        return replicate_locked(source, destination, expected_digest, require_distinct_device=require_distinct_device)
+
+
+def replicate_locked(source, destination, expected_digest, *, require_distinct_device):
     source_info, target_info = private_dir(source), private_dir(destination.parent)
     if source.resolve() == destination.resolve() or (require_distinct_device and source_info.st_dev == target_info.st_dev):
         raise ValueError("Require an independent recovery set destination")

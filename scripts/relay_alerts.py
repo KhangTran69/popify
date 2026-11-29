@@ -9,10 +9,13 @@ import http.client
 import json
 import os
 import re
+import signal
 import ssl
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from threading import current_thread, main_thread
 from urllib.parse import urlsplit
 
 from scripts.check_operations import (
@@ -67,10 +70,39 @@ def remote_event_bytes(event):
                         "transition": transition, "observed_at_epoch": observed})
 
 
+@contextmanager
+def receipt_deadline(seconds):
+    """Bound a synchronous CLI delivery, including a trickling TLS receipt.
+
+    Refuse to replace an unrelated process timer or run outside the main
+    thread. Host supervisor timeouts remain necessary for uninterruptible
+    OS calls and whole-process termination.
+    """
+    if current_thread() is not main_thread() or not hasattr(signal, "setitimer"):
+        raise BlockedDeliveryError("Receiver deadline requires a supported main-thread host")
+    if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
+        raise BlockedDeliveryError("Receiver deadline conflicts with existing host timer")
+    previous = signal.getsignal(signal.SIGALRM)
+
+    def expired(_signum, _frame):
+        raise TemporaryDeliveryError("Receiver acknowledgement deadline exceeded")
+
+    signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 class HTTPSReceiptSink:
     """Direct verified TLS; no redirects, ambient proxy or response-body logging."""
 
-    def __init__(self, url, token, *, ca_file=None):
+    def __init__(self, url, token, *, ca_file=None, deadline_seconds=15):
+        if not 1 <= deadline_seconds <= 60:
+            raise ValueError("Invalid acknowledgement deadline")
+        self.deadline_seconds = deadline_seconds
         parsed = urlsplit(url)
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
                 or parsed.password is not None or parsed.query or parsed.fragment
@@ -85,6 +117,10 @@ class HTTPSReceiptSink:
         self.context = ssl.create_default_context(cafile=ca_file)
 
     def __call__(self, event):
+        with receipt_deadline(self.deadline_seconds):
+            self.deliver(event)
+
+    def deliver(self, event):
         data = remote_event_bytes(event)
         event_id = event["event_id"]
         digest = hashlib.sha256(data).hexdigest()
@@ -103,6 +139,8 @@ class HTTPSReceiptSink:
                 raise BlockedDeliveryError("Receiver rejected delivery")
             if response.getheader("Transfer-Encoding") is not None:
                 raise BlockedDeliveryError("Unexpected receipt framing")
+            if len([value for name, value in response.getheaders() if name.lower() == "content-length"]) != 1:
+                raise BlockedDeliveryError("Ambiguous receipt framing")
             length = response.getheader("Content-Length", "")
             if not length.isascii() or not length.isdecimal() or len(length) > 4 or not 1 <= int(length) <= 4096:
                 raise BlockedDeliveryError("Invalid receipt size")

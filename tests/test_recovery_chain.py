@@ -282,3 +282,25 @@ def test_seal_post_promotion_base_without_history_refused(tmp_path):
         {"Timeline": 2, "Start-LSN": "0/100000", "End-LSN": "0/180000"}]}).encode())
     with pytest.raises(ValueError, match="Post-promotion base requires"):
         seal_sample(root, manifest)
+
+
+def test_replication_refuses_concurrent_retention_and_nested_targets(tmp_path):
+    from scripts.archive_lifecycle import custody_lock
+
+    root, manifest, destination, _ = sample(tmp_path)
+    digest = seal_sample(root, manifest)
+    with custody_lock(root.parent), pytest.raises(BlockingIOError):
+        replicate(root, destination, digest, require_distinct_device=False)
+    assert not destination.exists()
+    with pytest.raises(ValueError, match="non-nested"):
+        replicate(root, root / "child", digest, require_distinct_device=False)
+    assert replicate(root, destination, digest, require_distinct_device=False) == verify_set(root, digest)
+
+
+def test_nested_recovery_metadata_rejected_as_validation_error(tmp_path):
+    from scripts.recovery_chain import load_private
+
+    path = tmp_path / "deep.json"
+    private_write(path, b"[" * 2000 + b"0" + b"]" * 2000)
+    with pytest.raises(ValueError, match="nesting"):
+        load_private(path, 10000)
