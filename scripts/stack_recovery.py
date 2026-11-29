@@ -8,9 +8,10 @@ import json
 import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
-from scripts.archive_custody import private_dir, read_digest, sync_dir, verify
+from scripts.archive_custody import fingerprint, private_dir, private_reader, read_digest, sync_dir, verify
 from scripts.recovery_chain import (
     KEY,
     load_private,
@@ -18,6 +19,7 @@ from scripts.recovery_chain import (
     verify_set,
     write_private,
 )
+from scripts.recovery_health import check_key_usability
 
 LIMIT = 8192
 
@@ -80,6 +82,45 @@ def verify_stack(root, digest):
     return data
 
 
+
+def verify_stack_keys(root, digest, keyring, *, budget_seconds=900):
+    """Check all encrypted PostgreSQL, n8n and configuration on the isolated custodian.
+
+    No plaintext is written to disk or returned. A full restore rehearsal is
+    still required to prove the application can resume safely.
+    """
+    if type(budget_seconds) is not int or not 1 <= budget_seconds <= 3600:
+        raise ValueError("Invalid full-stack key verification budget")
+    root, keyring = Path(root), Path(keyring)
+    private_dir(keyring)
+    deadline = time.monotonic() + budget_seconds
+    before = verify_stack(root, digest)
+    postgres = root / "postgres"
+    pg_catalog = verify_set(postgres, before["postgres_sha256"])
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("Full-stack key verification budget exhausted")
+        return left
+
+    # The existing PostgreSQL checker covers the base and all WAL/history
+    # objects; it receives the remaining portion of the same deadline.
+    check_key_usability(postgres, pg_catalog, before["postgres_sha256"],
+                        keyring, budget_seconds=remaining())
+    for name in ("n8n", "configuration"):
+        with private_reader(root / name / "rotated.gpg") as (source, identity):
+            subprocess.run(["gpg", "--homedir", str(keyring), "--batch", "--no-tty",
+                            "--pinentry-mode", "error", "--no-auto-key-retrieve", "--decrypt"],
+                           stdin=source, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           check=True, timeout=remaining())
+            if fingerprint(os.fstat(source.fileno())) != fingerprint(identity):
+                raise ValueError("Full-stack ciphertext changed during key verification")
+    if verify_stack(root, digest) != before:
+        raise ValueError("Full-stack catalog changed during key verification")
+    return {"status": "verified", "components": 3}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -92,13 +133,25 @@ def main(argv=None):
     check = sub.add_parser("verify")
     check.add_argument("root")
     check.add_argument("--expected-sha256", required=True)
+    keys = sub.add_parser("verify-keys")
+    keys.add_argument("root")
+    keys.add_argument("--expected-sha256", required=True)
+    keys.add_argument("--recovery-keyring", required=True)
+    keys.add_argument("--key-check-budget-seconds", type=int, default=900)
+    keys.add_argument("--confirm-isolated-custodian", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.mode == "seal":
             print(seal(args.root, args.postgres_sha256, args.n8n_sha256, args.configuration_sha256, args.recipient))
-        else:
+        elif args.mode == "verify":
             verify_stack(args.root, args.expected_sha256)
             print(json.dumps({"status": "verified", "components": 3}))
+        else:
+            if not args.confirm_isolated_custodian:
+                raise ValueError("Explicit isolated-custodian confirmation required")
+            print(json.dumps(verify_stack_keys(
+                args.root, args.expected_sha256, args.recovery_keyring,
+                budget_seconds=args.key_check_budget_seconds)))
     except (OSError, ValueError, subprocess.SubprocessError):
         print(json.dumps({"status": "unavailable", "detail": "Full-stack recovery generation unavailable; preserve all copies."}))
         return 2

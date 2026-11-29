@@ -306,7 +306,7 @@ def test_nested_recovery_metadata_rejected_as_validation_error(tmp_path):
         load_private(path, 10000)
 
 
-def test_stack_catalog_binds_all_three_components(tmp_path):
+def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
     from scripts.stack_recovery import seal as seal_stack
     from scripts.stack_recovery import verify_stack
 
@@ -331,6 +331,51 @@ def test_stack_catalog_binds_all_three_components(tmp_path):
     digest = seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "B" * 40)
     assert seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "B" * 40) == digest
     assert verify_stack(stack, digest)["postgres_sha256"] == pg_digest
+
+    # Exercise the complete custodian workflow without exposing private keys in
+    # unit tests; the full-stack Compose test checks real GPG decryption.
+    import os
+    import subprocess
+
+    from scripts import stack_recovery
+
+    keyring = tmp_path / "replacement-keyring"
+    keyring.mkdir(mode=0o700)
+    seen = []
+    monkeypatch.setattr(stack_recovery, "check_key_usability",
+                        lambda *args, **kwargs: seen.append("postgres"))
+
+    def decrypt(args, **kwargs):
+        assert args[0] == "gpg"
+        assert kwargs["stdout"] is subprocess.DEVNULL
+        assert kwargs["stderr"] is subprocess.DEVNULL
+        assert kwargs["check"] is True and kwargs["timeout"] > 0
+        part = ("n8n", "configuration")[len(seen) - 1]
+        assert os.fstat(kwargs["stdin"].fileno()).st_ino == (stack / part / "rotated.gpg").stat().st_ino
+        seen.append(part)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(stack_recovery.subprocess, "run", decrypt)
+    assert stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=30) == {
+        "status": "verified", "components": 3}
+    assert seen == ["postgres", "n8n", "configuration"]
+    with pytest.raises(ValueError, match="budget"):
+        stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=0)
+
+    def unavailable_key(args, **kwargs):
+        raise subprocess.CalledProcessError(2, args)
+
+    monkeypatch.setattr(stack_recovery.subprocess, "run", unavailable_key)
+    with pytest.raises(subprocess.CalledProcessError):
+        stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=30)
+
+    def changing_ciphertext(args, **kwargs):
+        private_write(stack / "n8n" / "rotated.gpg", b"modified during decryption")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(stack_recovery.subprocess, "run", changing_ciphertext)
+    with pytest.raises(ValueError, match="changed during key verification"):
+        stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=30)
     with pytest.raises(ValueError, match="does not match"):
         seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "A" * 40)
     (stack / "n8n" / "rotated.gpg").unlink()

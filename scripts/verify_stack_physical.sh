@@ -122,6 +122,9 @@ stack_rotate_and_lose() {
   python3 -m scripts.stack_recovery verify "$work/stack-offsite" --expected-sha256 "$stack_set_digest" >/dev/null
   replacement="$work/stack-offsite/n8n/rotated.gpg"
   rm -rf -- "$work/replacement-offsite"
+  # Check actual decryption of every component using the replacement-only key
+  # while the synthetic original remains available for recovery.
+  python3 -m scripts.stack_recovery verify-keys "$work/stack-offsite" --expected-sha256 "$stack_set_digest" --recovery-keyring "$work/replacement-only" --confirm-isolated-custodian >/dev/null
   # Before any synthetic loss, verify complete replacement set and config.
   if gpg --batch --decrypt "$work/stack-offsite/postgres/base.gpg" >/dev/null 2>&1; then
     echo "Original key unexpectedly decrypts replacement physical base" >&2; exit 1
@@ -135,6 +138,8 @@ stack_rotate_and_lose() {
 stack_restore() {
   stack_recovery_started=$(date +%s)
   python3 -m scripts.stack_recovery verify "$work/stack-offsite" --expected-sha256 "$stack_set_digest" >/dev/null
+  # Check the same key after original keyrings and source volumes are gone.
+  python3 -m scripts.stack_recovery verify-keys "$work/stack-offsite" --expected-sha256 "$stack_set_digest" --recovery-keyring "$work/replacement-only" --confirm-isolated-custodian >/dev/null
   # Restore configuration without leaving partial bytes in the active .env.
   python3 -m scripts.archive_custody verify "$work/stack-offsite/configuration/rotated.gpg" --expected-sha256 "$config_replacement_digest" >/dev/null
   gpg --batch --decrypt "$work/stack-offsite/configuration/rotated.gpg" > "$work/restored.env"
