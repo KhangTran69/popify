@@ -63,3 +63,5 @@ Post-promotion version 3 base recovery and replacement-only full-set restoration
 The rotated n8n archive exercise requires successful actual scheduled processing after replacement-key-only restore, verified stopped-volume integrity and synthetic source loss. Production configuration and the n8n application encryption key require independent custody; backup key rotation does not change application encryption keys.
 
 Independent replacement-key usability evidence now includes actual decrypt-all verification, not fingerprint presence; test public-only failure and durable alert handling. Recovery keys must remain on the independent custodian, and new-key decryption alone cannot authorize retirement or deployment.
+
+The coordinated full-stack rehearsal requires actual exact-head live Compose success with physical PostgreSQL PITR, matching encrypted n8n/configuration, replacement-only key, source loss, authentication revocation before network reconnection, and actual scheduled recovery. No external provider or production environment is exercised.

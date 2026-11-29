@@ -8,12 +8,14 @@ export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 volume=""
 switched=0
+source scripts/verify_stack_physical.sh
 cleanup() {
   if [[ "$switched" == 1 ]]; then
-    docker compose -f docker-compose.yml -f "$work/restore.yml" stop n8n || true
-    docker compose -f docker-compose.yml -f "$work/restore.yml" rm -f n8n || true
+    docker compose -f docker-compose.yml -f "$work/restore.yml" stop n8n api db || true
+    docker compose -f docker-compose.yml -f "$work/restore.yml" rm -f n8n api db || true
   fi
   if [[ -n "$volume" ]]; then docker volume rm "$volume" >/dev/null || true; fi
+  stack_cleanup
   gpgconf --kill gpg-agent || true
   rm -rf -- "$work"
 }
@@ -53,6 +55,7 @@ if bash scripts/backup_n8n_encrypted.sh "$recipient" "$work/running.gpg"; then
 fi
 [[ ! -e "$work/running.gpg" ]]
 docker compose stop n8n
+docker compose exec -T api python -m scripts.verify_outage queue --key ci-n8n-restored-volume --confirm-disposable
 # Verify a private temporary copy including any stopped WAL/journal.
 # SQLite may replay a journal on that copy, never on the source volume.
 sqlite_integrity "$source"
@@ -64,6 +67,7 @@ fi
 source scripts/verify_offsite_copy.sh
 recovered=$(verify_offsite_copy "$work/n8n.gpg" "$work")
 prepare_recovery_keyring "$work" "$recipient" "$recovered"
+stack_capture
 old_keyring="$GNUPGHOME"
 mkdir -m 700 "$work/new-secret" "$work/new-public" "$work/rotation" "$work/replacement-offsite" "$work/replacement-only"
 gpg --homedir "$work/new-secret" --batch --pinentry-mode loopback --passphrase '' --quick-generate-key "Synthetic n8n replacement <n8n-rotation@example.test>" rsa2048 encr 1d >/dev/null 2>&1
@@ -84,6 +88,7 @@ if gpg --batch --decrypt "$replacement" >/dev/null 2>&1; then
 fi
 gpg --homedir "$work/new-secret" --batch --pinentry-mode loopback --passphrase '' --export-secret-keys "$new_recipient" |
   gpg --homedir "$work/replacement-only" --batch --import >/dev/null 2>&1
+stack_rotate_and_lose
 # Verify the original volume remained unchanged through capture and rotation.
 [[ "$(digest "$source")" == "$original" ]]
 # Only delete the disposable Compose-owned n8n volume, not any other volume.
@@ -100,6 +105,9 @@ if gpg --batch --list-secret-keys "$recipient" >/dev/null 2>&1; then
   echo "Original n8n key unexpectedly available" >&2; exit 1
 fi
 recovery_started=$(date +%s)
+# Remove the original synthetic configuration only after both replacement archives are verified.
+rm -- .env
+stack_restore
 volume="popify-ci-n8n-$(basename "$work" | tr -cd 'a-zA-Z0-9')"
 docker volume create "$volume" >/dev/null
 gpg --batch --decrypt "$replacement" |
@@ -109,13 +117,21 @@ gpg --batch --decrypt "$replacement" |
 sqlite_integrity "$volume"
 echo "PASS: running-volume backup rejected; complete stopped-volume file digest and SQLite integrity match before startup"
 cat > "$work/restore.yml" <<EOF
+services:
+  db:
+    environment:
+      PGDATA: /var/lib/postgresql/data/base
 volumes:
+  commerceops_pg:
+    external: true
+    name: $stack_volume
   n8n_data:
     external: true
     name: $volume
 EOF
-docker compose exec -T api python -m scripts.verify_outage queue --key ci-n8n-restored-volume --confirm-disposable
 switched=1
+docker compose -f docker-compose.yml -f "$work/restore.yml" up -d --no-deps --force-recreate --wait --wait-timeout 120 db api
+docker compose exec -T api python -m scripts.verify_outage pending --key ci-n8n-restored-volume --confirm-disposable
 docker compose -f docker-compose.yml -f "$work/restore.yml" up -d --no-deps --force-recreate --wait --wait-timeout 180 n8n
 restored_id=$(docker compose ps -q n8n)
 actual=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/node/.n8n"}}{{.Name}}{{end}}{{end}}' "$restored_id")
@@ -125,4 +141,4 @@ docker compose exec -T api python -m scripts.verify_restored_workflows --confirm
 if docker volume inspect "$source" >/dev/null 2>&1; then
   echo "Original disposable n8n source volume unexpectedly exists" >&2; exit 1
 fi
-echo "PASS: replacement-key-only encrypted n8n state restored after original synthetic volume, ciphertext and key loss; actual scheduled processing resumed; recovery_seconds=$(($(date +%s)-recovery_started)); elapsed_seconds=$(($(date +%s)-started))"
+echo "PASS: coordinated replacement-key-only physical PostgreSQL, n8n state and configuration restored after synthetic source loss; actual queued order/support and scheduled processing resumed; recovery_seconds=$(($(date +%s)-recovery_started)); elapsed_seconds=$(($(date +%s)-started))"

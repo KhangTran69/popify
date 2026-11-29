@@ -18,8 +18,7 @@ SUPPORT_MESSAGES = ("Where is my order?", "My item arrived damaged")
 
 
 def support_keys(key):
-    # The separate restored-volume drill already covers its support schedule.
-    return [f"{key}-support-{i}" for i in range(len(SUPPORT_MESSAGES))] if key == KEY else []
+    return [f"{key}-support-{i}" for i in range(len(SUPPORT_MESSAGES))]
 
 
 def enqueue_support(keys):
