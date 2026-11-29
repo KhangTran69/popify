@@ -520,4 +520,26 @@ fi
 rotated_started=$(date +%s)
 restore_selected "$work/rotation-offsite/recovery" "$rotated_digest" "$rotatedvol" "$rotatedtarget" "$work/replacement-wal"
 echo "PASS: independently held replacement key alone restored and promoted complete rotated descendant chain after original synthetic source volumes, keys and ciphertext loss; elapsed_seconds=$(($(date +%s)-rotated_started)); original_selected_target_age_at_source_stop_seconds=$((fork_loss-fork_epoch))"
+# Independent key availability is an actual decrypt-all check, not a list of
+# fingerprints. Verify it after replacement-only full restoration and
+# publish a secret-free failure using the public-only keyring.
+mkdir -m 700 "$work/replacement-second" "$work/replacement-health"
+python3 -m scripts.recovery_chain replicate "$work/rotation-offsite/recovery" "$work/replacement-second/recovery" --expected-sha256 "$rotated_digest" --confirm-approved-target --confirm-disposable >/dev/null
+python3 - "$work/rotation-offsite/recovery" "$work/replacement-second/recovery" "$work/replacement-health" "$rotated_digest" "$GNUPGHOME" "$work/rotation-public" <<'PY'
+import sys, time
+from pathlib import Path
+from scripts.recovery_chain import write_private
+from scripts.recovery_health import publish
+primary, secondary, health, digest, keyring, public = sys.argv[1:]
+root = Path(health)
+evidence = root / "rehearsal.json"
+write_private(evidence, {"version": 1, "catalog_sha256": digest, "completed_at_epoch": int(time.time()),
+                         "status": "passed", "duration_seconds": 0})
+options = {"maximum_rehearsal_age": 3600, "require_distinct_device": False}
+verified = publish(root / "health.json", primary, secondary, digest, evidence, keyring=keyring, **options)
+assert verified["key_usability"] == "verified"
+failed = publish(root / "health.json", primary, secondary, digest, evidence, keyring=public, **options)
+assert failed["key_usability"] == "failed" and failed["integrity"] == "verified"
+print("PASS: actual independent replacement-key decrypt-all health check and public-only key failure detected")
+PY
 gpgconf --homedir "$work/rotation-public" --kill gpg-agent || true

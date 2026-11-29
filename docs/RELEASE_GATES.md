@@ -61,3 +61,5 @@ Complete recovery-set rotation is an additive custodian operation. Require indep
 Post-promotion version 3 base recovery and replacement-only full-set restoration require passing exact-head CI. A backup captured across a promotion is refused and must be replaced by a stable post-promotion capture; original production keys and sets remain preserved until separately approved lifecycle decisions.
 
 The rotated n8n archive exercise requires successful actual scheduled processing after replacement-key-only restore, verified stopped-volume integrity and synthetic source loss. Production configuration and the n8n application encryption key require independent custody; backup key rotation does not change application encryption keys.
+
+Independent replacement-key usability evidence now includes actual decrypt-all verification, not fingerprint presence; test public-only failure and durable alert handling. Recovery keys must remain on the independent custodian, and new-key decryption alone cannot authorize retirement or deployment.

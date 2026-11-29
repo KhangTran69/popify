@@ -50,7 +50,7 @@ def valid_alert_fields(alert):
 
 
 RECOVERY_CODES = ("recovery_health_stale", "recovery_chain_failed",
-                  "recovery_redundancy_failed", "recovery_rehearsal_failed")
+                  "recovery_redundancy_failed", "recovery_rehearsal_failed", "recovery_key_unusable")
 WAL_CODES = ("wal_archive_unavailable", "wal_archive_failed", "wal_archive_stale")
 RETENTION_CODES = ("retention_health_stale", "retention_inventory_failed", "retention_redundancy_failed", "retention_key_referenced")
 
@@ -414,6 +414,16 @@ def add_recovery_health(snapshot, path, maximum_age, now):
         add_operational_alert(snapshot, "recovery_rehearsal_failed", "critical",
                               "Matching recovery rehearsal evidence failed or is unavailable.",
                               "Run an approved isolated recovery drill and record its actual result.")
+    add_key_usability(snapshot, result)
+
+
+def add_key_usability(snapshot, result):
+    if result.get("key_usability") == "failed":
+        add_operational_alert(snapshot, "recovery_key_unusable", "critical",
+                              "Independent recovery-key decryption check failed.",
+                              "Preserve all ciphertext and keys; inspect independent recovery custody.")
+    elif result.get("key_usability") != "verified":
+        preserve_alerts(snapshot, ("recovery_key_unusable",))
 
 
 def add_retention_health(snapshot, path, maximum_age, now):

@@ -145,3 +145,44 @@ def test_retention_hazard_receipt_and_relay_remain_secret_safe(tmp_path, monkeyp
     events = check_operations.update_outbox(outbox, recovered)
     assert {e["code"] for e in events if e["transition"] == "resolved"} == {
         "retention_health_stale", "retention_redundancy_failed", "retention_key_referenced"}
+
+
+def test_key_usability_failure_is_not_resolved_by_legacy_or_unavailable_receipt(tmp_path, monkeypatch):
+    path, outbox = tmp_path / "health.json", tmp_path / "outbox.json"
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    receipt(path, health_data(version=2, key_usability="failed"))
+    first = snapshot()
+    check_operations.add_recovery_health(first, path, 60, 1000)
+    pending = check_operations.update_outbox(outbox, first)
+    assert [event["code"] for event in pending] == ["recovery_key_unusable"]
+    assert relay_alerts.relay_with_retry(outbox, lambda event: None, now=lambda: 1000)["delivered"] == 1
+    for data in (health_data(), health_data(version=2, key_usability="unavailable")):
+        receipt(path, data)
+        unknown = snapshot()
+        check_operations.add_recovery_health(unknown, path, 60, 1000)
+        assert check_operations.update_outbox(outbox, unknown) == []
+        assert unknown["unconfirmed_alert_codes"] == ["recovery_key_unusable"]
+    receipt(path, health_data(version=2, key_usability="verified"))
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, path, 60, 1000)
+    assert [event["transition"] for event in check_operations.update_outbox(outbox, recovered)] == ["resolved"]
+
+
+def test_key_check_failure_status_has_no_key_or_path(tmp_path, monkeypatch):
+    import subprocess
+
+    root = tmp_path / "primary"
+    second = tmp_path / "secondary"
+    root.mkdir(mode=0o700)
+    second.mkdir(mode=0o700)
+    monkeypatch.setattr(recovery_health, "verify_set", lambda *args: {"synthetic": True})
+
+    def fail(*args, **kwargs):
+        raise subprocess.TimeoutExpired("private path", 1)
+
+    monkeypatch.setattr(recovery_health, "check_key_usability", fail)
+    result = recovery_health.assess(root, second, "a" * 64, tmp_path / "absent",
+                                    maximum_rehearsal_age=60, now=1000, require_distinct_device=False,
+                                    keyring=tmp_path / "private-secret")
+    assert result["version"] == 2 and result["key_usability"] == "failed"
+    assert "private" not in json.dumps(result)
