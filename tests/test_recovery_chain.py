@@ -4,7 +4,13 @@ import json
 import pytest
 
 from scripts.archive_custody import copy_archive
-from scripts.recovery_chain import backup_range, replicate, seal, segment_names, verify_set
+from scripts.recovery_chain import (
+    backup_range,
+    replicate,
+    seal,
+    segment_names,
+    verify_set,
+)
 
 
 def private_write(path, content):
