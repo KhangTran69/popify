@@ -63,6 +63,12 @@ def prune_redundant(source, retained, expected_sha256, *, minimum_receipt_age_da
         raise ValueError("Invalid redundant-copy prune request")
     if require_distinct_device and private_dir(source.parent).st_dev == private_dir(retained.parent).st_dev:
         raise ValueError("Require independently mounted retained copy")
+    # Physical recovery-set bases must never be pruned as standalone archives.
+    # A matching ciphertext alone cannot prove the surviving WAL chain exists.
+    if source.name == "base.gpg" or any((p.parent / "catalog.json").exists()
+                                       or (p.parent / "catalog.json").is_symlink()
+                                       for p in (source, retained)):
+        raise ValueError("Recovery-set components cannot be individually pruned")
     current = time.time() if now is None else now
     # Lock both stores in a deterministic order. Otherwise two opposing
     # prune requests could each verify the other copy and remove both.

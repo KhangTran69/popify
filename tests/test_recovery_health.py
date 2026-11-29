@@ -1,0 +1,93 @@
+import json
+
+import pytest
+
+from scripts import check_operations, recovery_health, relay_alerts
+
+
+def receipt(path, data):
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+
+
+def health_data(**changes):
+    return {"version": 1, "checked_at_epoch": 1000, "integrity": "verified",
+            "redundancy": "verified", "rehearsal": "passed", **changes}
+
+
+def snapshot():
+    return {"status": "healthy", "alerts": []}
+
+
+def test_health_receipt_failure_and_recovery_through_durable_relay(tmp_path, monkeypatch):
+    health = tmp_path / "health.json"
+    outbox = tmp_path / "outbox.json"
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    receipt(health, health_data(integrity="failed", redundancy="failed", rehearsal="failed"))
+    first = snapshot()
+    check_operations.add_recovery_health(first, health, 60, 1000)
+    assert first["status"] == "attention"
+    expected = {"recovery_chain_failed", "recovery_redundancy_failed", "recovery_rehearsal_failed"}
+    events = check_operations.update_outbox(outbox, first)
+    assert {e["code"] for e in events} == expected
+    assert check_operations.update_outbox(outbox, first) == events
+    assert all("message" not in json.loads(relay_alerts.remote_event_bytes(e)) for e in events)
+    delivered = []
+    assert relay_alerts.relay_with_retry(outbox, delivered.append, now=lambda: 1000)["delivered"] == 3
+    receipt(health, health_data())
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, health, 60, 1000)
+    resolved = check_operations.update_outbox(outbox, recovered)
+    assert {e["code"] for e in resolved} == expected
+    assert all(e["transition"] == "resolved" for e in resolved)
+
+
+def test_missing_stale_corrupt_or_future_health_fails_closed(tmp_path):
+    path = tmp_path / "health.json"
+    for data in (None, health_data(checked_at_epoch=900), health_data(checked_at_epoch=1001),
+                 health_data(version=True), health_data(integrity="failed")):
+        if data is not None:
+            receipt(path, data)
+        result = snapshot()
+        check_operations.add_recovery_health(result, path, 60, 1000)
+        assert [e["code"] for e in result["alerts"]] == ["recovery_health_stale"]
+
+
+def test_health_publish_distinguishes_copy_and_rehearsal_failure(tmp_path, monkeypatch):
+    primary, secondary, statusdir = [tmp_path / name for name in ("primary", "secondary", "status")]
+    for directory in (primary, secondary, statusdir):
+        directory.mkdir(mode=0o700)
+    path, rehearsal = statusdir / "health.json", tmp_path / "rehearsal.json"
+    digest = "a" * 64
+    receipt(rehearsal, {"version": 1, "catalog_sha256": digest, "completed_at_epoch": 1000,
+                        "status": "passed", "duration_seconds": 4})
+
+    def verify(root, expected):
+        assert expected == digest
+        if root == secondary:
+            raise ValueError("private path or digest")
+        return {"synthetic": True}
+
+    monkeypatch.setattr(recovery_health, "verify_set", verify)
+    result = recovery_health.publish(path, primary, secondary, digest, rehearsal,
+                                     maximum_rehearsal_age=60, now=1000, require_distinct_device=False)
+    assert result == health_data(redundancy="failed")
+    assert "private" not in path.read_text() and digest not in path.read_text()
+    assert recovery_health.read_status(path, 1000, 60)["redundancy"] == "failed"
+    assert recovery_health.verify_rehearsal(rehearsal, "b" * 64, 1000, 60) == "unavailable"
+
+
+@pytest.mark.parametrize("row,code", [
+    ((False, False, 10), "wal_archive_unavailable"),
+    ((True, True, 10), "wal_archive_failed"),
+    ((True, False, 901), "wal_archive_stale"),
+    ((True, False, 10), None),
+])
+def test_wal_archive_alert_projection(row, code):
+    from types import SimpleNamespace
+
+    db = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+                         execute=lambda statement: SimpleNamespace(one=lambda: row))
+    result = snapshot()
+    check_operations.check_wal_archiver(db, result, 900)
+    assert [e["code"] for e in result["alerts"]] == ([code] if code else [])

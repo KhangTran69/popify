@@ -131,3 +131,14 @@ def test_opposing_prune_requests_cannot_remove_both_copies(tmp_path):
     assert surviving
     for path in surviving:
         assert verify(path, digest)["sha256"] == digest
+
+
+def test_prune_refuses_recovery_set_base_even_with_verified_copy(tmp_path):
+    local, remote, digest = copies(tmp_path)
+    # A catalog can be incomplete or damaged; the mere presence of its
+    # reserved name prevents component-level pruning.
+    (local.parent / "catalog.json").touch(mode=0o600)
+    with pytest.raises(ValueError, match="Recovery-set components"):
+        prune_redundant(local, remote, digest, minimum_receipt_age_days=1, now=100000,
+                        require_distinct_device=False, apply=True)
+    assert verify(local, digest) == verify(remote, digest)

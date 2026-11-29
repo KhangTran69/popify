@@ -19,6 +19,7 @@ from sqlalchemy import text
 
 from app.db import SessionLocal
 from app.operations import operational_snapshot
+from scripts.recovery_health import read_status
 
 
 def strict_json_loads(raw):
@@ -264,10 +265,16 @@ def main(argv=None):
     relay.add_argument("--ack-event", help="acknowledge a delivered event ID; requires --outbox-file")
     relay.add_argument("--list-pending", action="store_true",
                        help="read pending events without polling the database; requires --outbox-file")
+    parser.add_argument("--recovery-health-file", help="private aggregate recovery-check receipt")
+    parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
+    parser.add_argument("--require-wal-archive", action="store_true", help="require active PostgreSQL archive mode")
+    parser.add_argument("--max-wal-archive-age-seconds", type=int, default=900)
     parser.add_argument("--repeat-seconds", type=int, default=900)
     parser.add_argument("--max-unacknowledged-seconds", type=int, default=900,
                         help="escalate a stalled alert handoff independently of business health")
     args = parser.parse_args(argv)
+    if not 60 <= args.max_recovery_health_age_seconds <= 86400 or not 60 <= args.max_wal_archive_age_seconds <= 86400:
+        parser.error("Recovery and WAL thresholds must be between 60 and 86400 seconds")
     if not 60 <= args.repeat_seconds <= 86400:
         parser.error("repeat-seconds must be between 60 and 86400")
     if not 60 <= args.max_unacknowledged_seconds <= 86400:
@@ -316,17 +323,77 @@ def configure_monitor_transaction(db):
         db.execute(text("SET LOCAL lock_timeout = '2s'"))
 
 
+def add_operational_alert(snapshot, code, severity, message, action):
+    snapshot["alerts"].append({"code": code, "severity": severity, "message": message, "action": action})
+    if snapshot["status"] == "healthy":
+        snapshot["status"] = "attention"
+
+
+def check_wal_archiver(db, snapshot, maximum_age):
+    if db.get_bind().dialect.name != "postgresql":
+        add_operational_alert(snapshot, "wal_archive_unavailable", "critical",
+                              "Required PostgreSQL archive status unavailable.",
+                              "Inspect approved database and archive configuration.")
+        return
+    row = db.execute(text("""
+        SELECT current_setting('archive_mode') IN ('on', 'always'),
+               last_failed_time IS NOT NULL AND
+                   (last_archived_time IS NULL OR last_failed_time > last_archived_time),
+               EXTRACT(EPOCH FROM (now() - last_archived_time))
+        FROM pg_stat_archiver
+    """)).one()
+    enabled, failed, age = row
+    if not enabled:
+        add_operational_alert(snapshot, "wal_archive_unavailable", "critical",
+                              "Required WAL archiving is disabled.",
+                              "Inspect approved archive configuration; do not delete retained WAL.")
+    elif failed:
+        add_operational_alert(snapshot, "wal_archive_failed", "critical",
+                              "PostgreSQL reports an archive failure newer than its last success.",
+                              "Check private storage, keyring, archive retries and disk pressure.")
+    elif age is None or age < 0 or age > maximum_age:
+        add_operational_alert(snapshot, "wal_archive_stale", "warning",
+                              "No recent successful WAL archive is recorded.",
+                              "Check archive lag and workload activity; verify custody before pruning.")
+
+
+def add_recovery_health(snapshot, path, maximum_age, now):
+    result = read_status(path, now, maximum_age)
+    if result is None:
+        add_operational_alert(snapshot, "recovery_health_stale", "critical",
+                              "Recovery check receipt missing, invalid or stale.",
+                              "Run the approved independent recovery check; preserve backup copies.")
+        return
+    if result["integrity"] != "verified":
+        add_operational_alert(snapshot, "recovery_chain_failed", "critical",
+                              "Recovery set integrity or completeness check failed.",
+                              "Preserve all archives; inspect the private catalog and missing or corrupt segments.")
+    if result["redundancy"] != "verified":
+        add_operational_alert(snapshot, "recovery_redundancy_failed", "critical",
+                              "Independent recovery copy not verified.",
+                              "Suspend retention and key retirement; verify a separate recovery set.")
+    if result["rehearsal"] != "passed":
+        add_operational_alert(snapshot, "recovery_rehearsal_failed", "critical",
+                              "Matching recovery rehearsal evidence failed or is unavailable.",
+                              "Run an approved isolated recovery drill and record its actual result.")
+
+
 def collect_and_publish(args):
     try:
         with SessionLocal() as db:
             configure_monitor_transaction(db)
             snapshot = operational_snapshot(db)
+            if args.require_wal_archive:
+                check_wal_archiver(db, snapshot, args.max_wal_archive_age_seconds)
     except Exception:  # noqa: BLE001 - preserve alerts on any unavailable snapshot
         snapshot = {"status": "unavailable", "alerts": [{
             "code": "database_unavailable", "severity": "critical",
             "message": "Operational snapshot unavailable.",
             "action": "Check database connectivity and schema readiness."
         }]}
+    if args.recovery_health_file:
+        add_recovery_health(snapshot, args.recovery_health_file,
+                            args.max_recovery_health_age_seconds, int(time.time()))
     if args.state_file or args.outbox_file:
         try:
             if args.outbox_file:
