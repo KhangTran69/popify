@@ -19,7 +19,12 @@ from scripts.archive_custody import (
     require_same_directory,
     sync_dir,
 )
-from scripts.archive_lifecycle import FINGERPRINT, custody_lock, gpg_check, stream_reencrypt
+from scripts.archive_lifecycle import (
+    FINGERPRINT,
+    custody_lock,
+    gpg_check,
+    stream_reencrypt,
+)
 from scripts.recovery_chain import load_private, valid_digest, verify_set, write_private
 
 
