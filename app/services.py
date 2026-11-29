@@ -16,8 +16,10 @@ from app.action_provider import (
 )
 from app.config import settings
 from app.db import bound_worker_lock_wait
-from app.integrations import generate_support_content
-from app.integrations import verify_shopify  # noqa: F401 - historical public compatibility export
+from app.integrations import (
+    generate_support_content,
+    verify_shopify,  # noqa: F401 - historical public compatibility export
+)
 from app.models import (
     ActionExecution,
     Approval,

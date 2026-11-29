@@ -4,7 +4,6 @@ Use a dedicated public-only GPG keyring and an independently mounted custody
 filesystem. Never acknowledge an incomplete or conflicting archive.
 """
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -13,7 +12,13 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from scripts.archive_custody import fingerprint, private_dir, private_reader, read_digest, sync_dir
+from scripts.archive_custody import (
+    fingerprint,
+    private_dir,
+    private_reader,
+    read_digest,
+    sync_dir,
+)
 
 WAL_NAME = re.compile(r"(?:[0-9A-F]{24}|[0-9A-F]{8}\.history|[0-9A-F]{24}\.[0-9A-F]{8}\.backup)")
 RECIPIENT = re.compile(r"[0-9A-Fa-f]{40}")
