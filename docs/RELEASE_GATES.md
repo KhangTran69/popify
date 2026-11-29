@@ -59,3 +59,5 @@ Recovery dependency planning is read-only and explicitly inventory-scoped; it ne
 Complete recovery-set rotation is an additive custodian operation. Require independent verification of the new catalog digest, new-key decryption and a successful recovery rehearsal before adoption; preserve the original chain and keys. No automatic or permanent key retirement is implemented.
 
 Post-promotion version 3 base recovery and replacement-only full-set restoration require passing exact-head CI. A backup captured across a promotion is refused and must be replaced by a stable post-promotion capture; original production keys and sets remain preserved until separately approved lifecycle decisions.
+
+The rotated n8n archive exercise requires successful actual scheduled processing after replacement-key-only restore, verified stopped-volume integrity and synthetic source loss. Production configuration and the n8n application encryption key require independent custody; backup key rotation does not change application encryption keys.

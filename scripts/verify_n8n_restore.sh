@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CI-only recovery onto a new volume, preserving the original stopped volume.
+# CI-only replacement-key recovery onto a new volume after synthetic source loss.
 set -euo pipefail
 [[ "${POPIFY_CONFIRM_DISPOSABLE:-}" == 1 && "${CI:-}" == true ]]
 umask 077
@@ -64,9 +64,45 @@ fi
 source scripts/verify_offsite_copy.sh
 recovered=$(verify_offsite_copy "$work/n8n.gpg" "$work")
 prepare_recovery_keyring "$work" "$recipient" "$recovered"
+old_keyring="$GNUPGHOME"
+mkdir -m 700 "$work/new-secret" "$work/new-public" "$work/rotation" "$work/replacement-offsite" "$work/replacement-only"
+gpg --homedir "$work/new-secret" --batch --pinentry-mode loopback --passphrase '' --quick-generate-key "Synthetic n8n replacement <n8n-rotation@example.test>" rsa2048 encr 1d >/dev/null 2>&1
+new_recipient=$(gpg --homedir "$work/new-secret" --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10;exit}')
+gpg --homedir "$work/new-secret" --batch --export "$new_recipient" |
+  gpg --homedir "$work/new-public" --batch --import >/dev/null 2>&1
+old_digest=$(sha256sum "$recovered" | cut -d' ' -f1)
+rotation=$(python3 -m scripts.archive_lifecycle rotate "$recovered" "$work/rotation" n8n \
+  --expected-sha256 "$old_digest" --old-keyring "$old_keyring" --new-public-keyring "$work/new-public" \
+  --new-recipient "$new_recipient" --confirm-approved-rotation)
+rotated="$work/rotation/n8n/rotated.gpg"
+new_digest=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["rotated_sha256"])' <<< "$rotation")
+python3 -m scripts.archive_custody copy "$rotated" "$work/replacement-offsite" --confirm-approved-target --confirm-disposable >/dev/null
+replacement="$work/replacement-offsite/rotated.gpg"
+python3 -m scripts.archive_custody verify "$replacement" --expected-sha256 "$new_digest" >/dev/null
+if gpg --batch --decrypt "$replacement" >/dev/null 2>&1; then
+  echo "Old key unexpectedly decrypted replacement n8n archive" >&2; exit 1
+fi
+gpg --homedir "$work/new-secret" --batch --pinentry-mode loopback --passphrase '' --export-secret-keys "$new_recipient" |
+  gpg --homedir "$work/replacement-only" --batch --import >/dev/null 2>&1
+# Verify the original volume remained unchanged through capture and rotation.
+[[ "$(digest "$source")" == "$original" ]]
+# Only delete the disposable Compose-owned n8n volume, not any other volume.
+[[ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.volume"}}' "$source")" == n8n_data ]]
+[[ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$source")" == "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$id")" ]]
+docker compose rm -f n8n >/dev/null
+docker volume rm "$source" >/dev/null
+gpgconf --homedir "$old_keyring" --kill gpg-agent || true
+gpgconf --homedir "$work/gnupg" --kill gpg-agent || true
+gpgconf --homedir "$work/new-secret" --kill gpg-agent || true
+rm -rf -- "$old_keyring" "$work/gnupg" "$work/new-secret" "$work/rotation" "$work/offsite"
+export GNUPGHOME="$work/replacement-only"
+if gpg --batch --list-secret-keys "$recipient" >/dev/null 2>&1; then
+  echo "Original n8n key unexpectedly available" >&2; exit 1
+fi
+recovery_started=$(date +%s)
 volume="popify-ci-n8n-$(basename "$work" | tr -cd 'a-zA-Z0-9')"
 docker volume create "$volume" >/dev/null
-gpg --batch --decrypt "$recovered" |
+gpg --batch --decrypt "$replacement" |
   docker run --rm -i --network none --user 0 --mount "type=volume,source=$volume,target=/state" \
     --entrypoint sh "$image" -ec 'tar -C /state -xf -; chown -R node:node /state'
 [[ "$(digest "$volume")" == "$original" ]]
@@ -86,5 +122,7 @@ actual=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/n
 [[ "$actual" == "$volume" ]]
 docker compose exec -T api python -m scripts.verify_outage recovered --key ci-n8n-restored-volume --confirm-disposable
 docker compose exec -T api python -m scripts.verify_restored_workflows --confirm-disposable
-[[ "$(digest "$source")" == "$original" ]]
-echo "PASS: encrypted n8n state recovered onto a separate volume; actual scheduled processing resumed; source unchanged; elapsed_seconds=$(($(date +%s)-started))"
+if docker volume inspect "$source" >/dev/null 2>&1; then
+  echo "Original disposable n8n source volume unexpectedly exists" >&2; exit 1
+fi
+echo "PASS: replacement-key-only encrypted n8n state restored after original synthetic volume, ciphertext and key loss; actual scheduled processing resumed; recovery_seconds=$(($(date +%s)-recovery_started)); elapsed_seconds=$(($(date +%s)-started))"
