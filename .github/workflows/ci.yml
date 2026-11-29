@@ -84,6 +84,10 @@ jobs:
         env:
           POPIFY_CONFIRM_DISPOSABLE: "1"
         run: bash scripts/verify_pitr.sh
+      - name: Exercise continuous encrypted WAL custody through archive failure and recovery
+        env:
+          POPIFY_CONFIRM_DISPOSABLE: "1"
+        run: bash scripts/verify_wal_archive.sh
 
   live-compose-demo:
     runs-on: ubuntu-latest
