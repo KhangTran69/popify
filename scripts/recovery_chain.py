@@ -5,6 +5,7 @@ identities. A verified catalog is NOT evidence that a recovery key is usable
 or that recovery succeeded. No command deletes WAL or retires keys.
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -187,16 +188,17 @@ def seal(root, manifest, *, cluster, target, target_lsn, segment_size, base_reci
         history_dir = Path(history_dir)
         private_dir(history_dir)
         target_name = f"{target_timeline:08X}.history"
-        ancestry = parse_history(read_history(history_dir / target_name), target_timeline)
+        target_raw = read_history(history_dir / target_name)
+        ancestry = parse_history(target_raw, target_timeline)
         names = fork_names(timeline, start, end, target_lsn, segment_size, target_timeline, ancestry)
         for name in names:
             if name.endswith(".history"):
                 child = int(name[:8], 16)
-                raw = read_history(history_dir / name)
+                raw = target_raw if name == target_name else read_history(history_dir / name)
                 prefix = [item for item in ancestry if item["timeline"] < child]
                 if parse_history(raw, child) != prefix:
                     raise ValueError("Conflicting intermediate timeline history")
-                history_digests[name] = read_digest(history_dir / name, maximum_bytes=MAX_HISTORY)
+                history_digests[name] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
     elif history_dir is not None:
         raise ValueError("History files require an explicit target timeline")
     base = verify(root / "base.gpg")

@@ -11,11 +11,14 @@ target="$prefix-target"
 sourcevol="$prefix-data"
 stagevol="$prefix-stage"
 restorevol="$prefix-restored"
+forkvol="$prefix-fork"
+forkarchive="$prefix-fork-archive"
+forktarget="$prefix-fork-target"
 export GNUPGHOME="$work/gnupg"
 mkdir -m 700 "$GNUPGHOME"
 cleanup() {
-  docker rm -f "$source" "$target" >/dev/null 2>&1 || true
-  docker volume rm "$sourcevol" "$stagevol" "$restorevol" >/dev/null 2>&1 || true
+  docker rm -f "$source" "$target" "$forktarget" >/dev/null 2>&1 || true
+  docker volume rm "$sourcevol" "$stagevol" "$restorevol" "$forkvol" "$forkarchive" >/dev/null 2>&1 || true
   gpgconf --kill gpg-agent || true
   docker image rm "$image_tag" >/dev/null 2>&1 || true
   rm -rf -- "$work"
@@ -28,7 +31,7 @@ gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key "PoPif
 recipient=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10;exit}')
 source scripts/verify_recovery_keyring.sh
 prepare_backup_keyring "$work" "$recipient"
-for vol in "$sourcevol" "$stagevol" "$restorevol"; do
+for vol in "$sourcevol" "$stagevol" "$restorevol" "$forkvol" "$forkarchive"; do
   docker volume create "$vol" >/dev/null
 done
 docker run --rm --network none --mount "type=volume,source=$stagevol,target=/recovery" \
@@ -185,14 +188,21 @@ docker run --rm --network none --user postgres --mount "type=volume,source=$rest
   --entrypoint pg_verifybackup "$image" /restore/base >/dev/null
 docker run --rm -i --network none --user postgres --mount "type=volume,source=$restorevol,target=/restore" \
   --entrypoint sh "$image" -ec 'cat >> /restore/base/postgresql.auto.conf; touch /restore/base/recovery.signal' <<'CONF'
-archive_mode = off
+archive_mode = on
+archive_command = 'python3 -m scripts.wal_archive archive "%p" "%f" /fork-custody/wal "$WAL_RECIPIENT" --confirm-disposable'
 restore_command = 'cp /var/lib/postgresql/data/wal/%f %p'
 recovery_target_name = 'popify_ci_target'
 recovery_target_action = 'promote'
 recovery_target_timeline = 'current'
 CONF
+docker run --rm --network none --mount "type=volume,source=$forkarchive,target=/fork-custody" \
+  --entrypoint sh "$image" -ec 'mkdir -p /fork-custody/wal /fork-custody/keyring; chown -R postgres:postgres /fork-custody; chmod 700 /fork-custody /fork-custody/wal /fork-custody/keyring'
+docker run --rm -i --network none --mount "type=volume,source=$forkarchive,target=/fork-custody" \
+  --entrypoint sh "$image" -ec 'su-exec postgres gpg --homedir /fork-custody/keyring --batch --import' < "$work/synthetic-public-key.gpg" >/dev/null 2>&1
 docker run -d --name "$target" --network none -e PGDATA=/var/lib/postgresql/data/base \
-  --mount "type=volume,source=$restorevol,target=/var/lib/postgresql/data" "$image" >/dev/null
+  -e CI=true -e POPIFY_CONFIRM_DISPOSABLE=1 -e GNUPGHOME=/fork-custody/keyring -e "WAL_RECIPIENT=$recipient" \
+  --mount "type=volume,source=$restorevol,target=/var/lib/postgresql/data" \
+  --mount "type=volume,source=$forkarchive,target=/fork-custody" "$image" >/dev/null
 ready "$target"
 for ((i=0; i<90; i++)); do
   if [[ "$(sql "$target" -Atc 'SELECT pg_is_in_recovery()' 2>/dev/null || true)" == f ]]; then break; fi
@@ -237,3 +247,98 @@ degraded = publish(root / "health.json", primary, secondary, digest, evidence, *
 assert (degraded["integrity"], degraded["redundancy"], degraded["rehearsal"]) == ("verified", "failed", "passed")
 print("PASS: actual recovery-set health verified against successful rehearsal; lost redundant copy detected")
 PY
+
+# The recovered target is now an actual new PostgreSQL timeline. Extend the
+# original encrypted base's recovery range to a named target on that fork.
+sql "$target" <<'SQL' >/dev/null
+INSERT INTO deliveries(webhook_id,topic,shop_domain,received_at,status,payload)
+VALUES ('pitr-fork-before','orders/create','synthetic.myshopify.com',now(),'received','{}');
+SQL
+fork_epoch=$(date +%s)
+fork_lsn=$(sql "$target" -Atc "SELECT pg_create_restore_point('popify_fork_target')")
+fork_segment=$(sql "$target" -Atc 'SELECT pg_walfile_name(pg_current_wal_insert_lsn())')
+fork_tli_hex=${fork_segment:0:8}
+fork_tli=$((16#$fork_tli_hex))
+[[ "$fork_tli" -gt 1 ]]
+sql "$target" <<'SQL' >/dev/null
+INSERT INTO deliveries(webhook_id,topic,shop_domain,received_at,status,payload)
+VALUES ('pitr-fork-after','orders/create','synthetic.myshopify.com',now(),'received','{}');
+SQL
+sql "$target" -c 'SELECT pg_switch_wal()' >/dev/null
+mkdir -m 700 "$work/fork-local" "$work/fork-local/wal" "$work/history" "$work/fork-offsite"
+docker exec -u postgres "$target" cat "/var/lib/postgresql/data/base/pg_wal/$fork_tli_hex.history" > "$work/history/$fork_tli_hex.history"
+# Recover the original verified base manifest from its encrypted archive,
+# not the now-mutated promoted data directory.
+gpg --batch --decrypt "$recovered/base.gpg" | tar -xOf - base/backup_manifest > "$work/fork-manifest"
+python3 -m scripts.archive_custody copy "$recovered/base.gpg" "$work/fork-local" --confirm-approved-target --confirm-disposable >/dev/null
+fork_names=$(python3 - "$work/fork-manifest" "$work/history/$fork_tli_hex.history" "$fork_lsn" "$segment_size" "$fork_tli" <<'PY'
+import sys
+from pathlib import Path
+from scripts.recovery_chain import backup_range, fork_names, parse_history
+manifest, history, target, size, timeline = sys.argv[1:]
+size, timeline = int(size), int(timeline)
+base_tli, start, end, _ = backup_range(manifest, target, size)
+print("\n".join(fork_names(base_tli, start, end, target, size, timeline, parse_history(Path(history).read_bytes(), timeline))))
+PY
+)
+while IFS= read -r name; do
+  if [[ -d "$recovered/wal/$name" ]]; then
+    cp -a "$recovered/wal/$name" "$work/fork-local/wal/$name"
+  else
+    for ((i=0; i<90; i++)); do
+      if docker exec -u postgres "$target" test -s "/fork-custody/wal/$name/receipt.json"; then break; fi
+      sleep 1
+    done
+    mkdir -m 700 "$work/fork-local/wal/$name"
+    for file in segment.gpg receipt.json; do
+      docker exec -u postgres "$target" cat "/fork-custody/wal/$name/$file" > "$work/fork-local/wal/$name/$file"
+    done
+  fi
+done <<< "$fork_names"
+fork_digest=$(python3 -m scripts.recovery_chain seal "$work/fork-local" "$work/fork-manifest" --cluster "$cluster" \
+  --target popify_fork_target --target-lsn "$fork_lsn" --segment-size "$segment_size" --base-recipient "$recipient" \
+  --target-timeline "$fork_tli" --history-dir "$work/history")
+python3 -m scripts.recovery_chain replicate "$work/fork-local" "$work/fork-offsite/recovery" --expected-sha256 "$fork_digest" --confirm-approved-target --confirm-disposable
+# A different history cannot be substituted for the independently sealed ancestry.
+printf '1 0/1 conflicting\n' > "$work/history/$fork_tli_hex.history"
+if python3 -m scripts.recovery_chain seal "$work/fork-local" "$work/fork-manifest" --cluster "$cluster" \
+  --target popify_fork_target --target-lsn "$fork_lsn" --segment-size "$segment_size" --base-recipient "$recipient" \
+  --target-timeline "$fork_tli" --history-dir "$work/history" >/dev/null; then
+  echo "Unexpected conflicting fork acceptance" >&2; exit 1
+fi
+docker rm -f "$target" >/dev/null
+docker volume rm "$restorevol" "$forkarchive" >/dev/null
+fork_loss=$(date +%s)
+rm -rf -- "$work/fork-local" "$work/history" "$work/fork-manifest" "$work/restored-wal"
+fork_started=$(date +%s)
+fork_set="$work/fork-offsite/recovery"
+python3 -m scripts.recovery_chain restore-wal "$fork_set" "$work/fork-wal" --expected-sha256 "$fork_digest"
+gpg --batch --decrypt "$fork_set/base.gpg" |
+  docker run --rm -i --network none --mount "type=volume,source=$forkvol,target=/restore" \
+    --entrypoint sh "$image" -ec 'tar -C /restore -xf -; mkdir -m 700 /restore/wal; chown -R postgres:postgres /restore; chmod 700 /restore /restore/base'
+tar -C "$work/fork-wal" -cf - . |
+  docker run --rm -i --network none --mount "type=volume,source=$forkvol,target=/restore" \
+    --entrypoint sh "$image" -ec 'tar -C /restore/wal -xf -; chown -R postgres:postgres /restore/wal'
+docker run --rm --network none --user postgres --mount "type=volume,source=$forkvol,target=/restore,readonly" \
+  --entrypoint pg_verifybackup "$image" /restore/base >/dev/null
+docker run --rm -i --network none --user postgres --mount "type=volume,source=$forkvol,target=/restore" \
+  --entrypoint sh "$image" -ec 'cat >> /restore/base/postgresql.auto.conf; touch /restore/base/recovery.signal' <<CONF
+archive_mode = off
+restore_command = 'cp /var/lib/postgresql/data/wal/%f %p'
+recovery_target_name = 'popify_fork_target'
+recovery_target_action = 'promote'
+recovery_target_timeline = '$fork_tli'
+CONF
+docker run -d --name "$forktarget" --network none -e PGDATA=/var/lib/postgresql/data/base \
+  --mount "type=volume,source=$forkvol,target=/var/lib/postgresql/data" "$image" >/dev/null
+ready "$forktarget"
+for ((i=0; i<90; i++)); do
+  if [[ "$(sql "$forktarget" -Atc 'SELECT pg_is_in_recovery()' 2>/dev/null || true)" == f ]]; then break; fi
+  sleep 1
+done
+[[ "$(sql "$forktarget" -Atc 'SELECT pg_is_in_recovery()')" == f ]]
+[[ "$(sql "$forktarget" -Atc 'SELECT system_identifier FROM pg_control_system()')" == "$cluster" ]]
+[[ "$(sql "$forktarget" -Atc "SELECT string_agg(webhook_id,',' ORDER BY webhook_id) FROM deliveries")" == pitr-at-target,pitr-before,pitr-fork-before ]]
+[[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM operator_sessions')" == 0 ]]
+[[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM login_buckets')" == 0 ]]
+echo "PASS: explicit descendant timeline PITR from original base and encrypted ancestry after promoted-source loss; conflicting history rejected; branch and parent post-target writes excluded; elapsed_seconds=$(($(date +%s)-fork_started)); selected_target_age_at_source_stop_seconds=$((fork_loss-fork_epoch))"
