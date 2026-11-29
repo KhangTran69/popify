@@ -383,3 +383,31 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
         verify_stack(stack, digest)
     with pytest.raises(ValueError, match="independent digest"):
         verify_stack(stack, "a" * 64)
+
+
+
+def test_seal_requires_complete_base_and_wal_receipts_before_publication(tmp_path, monkeypatch):
+    from scripts import recovery_chain
+
+    root = tmp_path / "set"
+    root.mkdir(mode=0o700)
+    manifest = tmp_path / "backup_manifest"
+    manifest.write_bytes(b"synthetic")
+    manifest.chmod(0o600)
+    monkeypatch.setattr(recovery_chain, "backup_range",
+                        lambda *args: (1, "0/100", "0/200", ["000000010000000000000000"]))
+    monkeypatch.setattr(recovery_chain, "verify",
+                        lambda *args: (_ for _ in ()).throw(FileNotFoundError("private base")))
+    kwargs = {"cluster": "123", "target": "synthetic", "target_lsn": "0/300",
+              "segment_size": 2**24, "base_recipient": "A" * 40}
+    with pytest.raises(ValueError, match="Required encrypted base or custody receipt missing"):
+        recovery_chain.seal(root, manifest, **kwargs)
+    assert not (root / "catalog.json").exists()
+    monkeypatch.setattr(recovery_chain, "verify",
+                        lambda *args: {"version": 1, "archive": "base.gpg",
+                                      "bytes": 123, "sha256": "a" * 64})
+    monkeypatch.setattr(recovery_chain, "inspect_entry",
+                        lambda *args: (_ for _ in ()).throw(FileNotFoundError("private WAL")))
+    with pytest.raises(ValueError, match="Required encrypted WAL or custody receipt missing"):
+        recovery_chain.seal(root, manifest, **kwargs)
+    assert not (root / "catalog.json").exists()

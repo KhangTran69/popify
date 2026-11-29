@@ -53,6 +53,9 @@ SYNTHETIC_SEAL_ERRORS = {
     "Recovery chain exceeds segment count bound": "segment-count",
     "Require a nonempty owner-only regular file": "file-permission",
     "Invalid archive manifest": "base-manifest",
+    "Required encrypted base or custody receipt missing": "missing-base",
+    "Required encrypted WAL or custody receipt missing": "missing-wal",
+    "Backup manifest missing": "missing-manifest",
     "Archive integrity mismatch": "base-ciphertext",
     "Invalid WAL receipt": "wal-receipt",
     "Invalid WAL receipt digest": "wal-digest",
@@ -258,12 +261,27 @@ def seal(root, manifest, *, cluster, target, target_lsn, segment_size, base_reci
                 history_digests[name] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
     elif history_dir is not None:
         raise ValueError("History files require an explicit target timeline")
-    base = verify(root / "base.gpg")
+    # Identify which component is incomplete without exposing a private path
+    # or changing the fail-closed publication contract.
+    try:
+        base = verify(root / "base.gpg")
+    except FileNotFoundError:
+        raise ValueError("Required encrypted base or custody receipt missing") from None
+    try:
+        manifest_sha256 = read_digest(manifest)["sha256"]
+    except FileNotFoundError:
+        raise ValueError("Backup manifest missing") from None
+    wal_receipts = []
+    for name in names:
+        try:
+            wal_receipts.append(inspect_entry(root / "wal", name))
+        except FileNotFoundError:
+            raise ValueError("Required encrypted WAL or custody receipt missing") from None
     catalog = {"version": 1, "cluster": cluster, "target": target, "target_lsn": target_lsn,
                "timeline": timeline, "start_lsn": start, "backup_end_lsn": end,
                "segment_size": segment_size, "base": base,
-               "base_manifest_sha256": read_digest(manifest)["sha256"], "base_recipient": base_recipient,
-               "wal": [inspect_entry(root / "wal", name) for name in names]}
+               "base_manifest_sha256": manifest_sha256, "base_recipient": base_recipient,
+               "wal": wal_receipts}
     if ancestry is not None:
         catalog.update({"version": version, "target_timeline": target_timeline, "ancestry": ancestry})
         for entry in catalog["wal"]:
