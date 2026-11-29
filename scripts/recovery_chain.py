@@ -1,4 +1,4 @@
-"""Seal, replicate and verify one bounded, same-timeline PostgreSQL recovery set.
+"""Seal, replicate and verify one bounded PostgreSQL recovery set.
 
 An independently held catalog digest authenticates the expected ciphertext
 identities. A verified catalog is NOT evidence that a recovery key is usable
@@ -32,6 +32,8 @@ TARGET = re.compile(r"[a-zA-Z0-9_]{1,63}")
 MAX_SEGMENTS = 1024
 MAX_CATALOG = 1024 * 1024
 MAX_BACKUP_MANIFEST = 64 * 1024 * 1024
+MAX_HISTORY = 64 * 1024
+MAX_TIMELINES = 32
 
 
 def unique_json(raw):
@@ -81,6 +83,75 @@ def segment_names(timeline, start, end, size):
             for number in range(first, last + 1)]
 
 
+def read_history(path):
+    with private_reader(Path(path)) as (source, before):
+        if before.st_size > MAX_HISTORY:
+            raise ValueError("Timeline history exceeds size bound")
+        raw = source.read(MAX_HISTORY + 1)
+        if len(raw) != before.st_size or fingerprint(os.fstat(source.fileno())) != fingerprint(before):
+            raise ValueError("Timeline history changed")
+    return raw
+
+
+def parse_history(raw, target_timeline):
+    """PostgreSQL history records contain parent TLI, switch LSN and reason."""
+    if not 1 < target_timeline <= 0xFFFFFFFF or len(raw) > MAX_HISTORY:
+        raise ValueError("Invalid target timeline")
+    result = []
+    for line in raw.decode("utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 2)
+        if len(parts) < 2 or not re.fullmatch(r"[0-9]{1,10}", parts[0]):
+            raise ValueError("Invalid timeline history row")
+        result.append({"timeline": int(parts[0]), "switch_lsn": parts[1].upper()})
+    validate_history(result, target_timeline)
+    return result
+
+
+def validate_history(history, target_timeline):
+    if (type(target_timeline) is not int or not 1 < target_timeline <= 0xFFFFFFFF
+            or not isinstance(history, list) or not 1 <= len(history) <= MAX_TIMELINES):
+        raise ValueError("Invalid timeline ancestry")
+    previous_tli, previous_lsn = 0, -1
+    for item in history:
+        if not isinstance(item, dict) or set(item) != {"timeline", "switch_lsn"}:
+            raise ValueError("Invalid timeline ancestry row")
+        timeline, switch = item["timeline"], lsn_value(item["switch_lsn"])
+        if type(timeline) is not int or not previous_tli < timeline < target_timeline or switch < previous_lsn:
+            raise ValueError("Conflicting timeline ancestry")
+        previous_tli, previous_lsn = timeline, switch
+    if history[0]["timeline"] != 1:
+        raise ValueError("Timeline ancestry must start at timeline one")
+    return history
+
+
+def fork_names(base_timeline, start, end, target_lsn, segment_size, target_timeline, history):
+    validate_history(history, target_timeline)
+    branches = [item["timeline"] for item in history] + [target_timeline]
+    if base_timeline not in branches[:-1]:
+        raise ValueError("Base is not an ancestor of the selected timeline")
+    index = branches.index(base_timeline)
+    if lsn_value(end) > lsn_value(history[index]["switch_lsn"]):
+        raise ValueError("Fork predates completed base backup")
+    if lsn_value(target_lsn) <= lsn_value(history[-1]["switch_lsn"]):
+        raise ValueError("Target must follow selected timeline fork")
+    names = []
+    cursor = start
+    for item in history[index:]:
+        switch = item["switch_lsn"]
+        if lsn_value(switch) > lsn_value(cursor):
+            names.extend(segment_names(item["timeline"], cursor, switch, segment_size))
+        cursor = switch
+    names.extend(segment_names(target_timeline, cursor, target_lsn, segment_size))
+    # PostgreSQL may request histories for intermediate descendants too.
+    histories = [f"{timeline:08X}.history" for timeline in branches[index+1:]]
+    if len(names) > MAX_SEGMENTS or len(set(names)) != len(names):
+        raise ValueError("Recovery chain exceeds bound or contains duplicate WAL")
+    return histories + names
+
+
 def backup_range(manifest, target_lsn, segment_size):
     data = load_private(Path(manifest), MAX_BACKUP_MANIFEST)
     ranges = data.get("WAL-Ranges") if isinstance(data, dict) else None
@@ -103,16 +174,42 @@ def write_private(path, data):
         os.fsync(output.fileno())
 
 
-def seal(root, manifest, *, cluster, target, target_lsn, segment_size, base_recipient):
+def seal(root, manifest, *, cluster, target, target_lsn, segment_size, base_recipient,
+         target_timeline=None, history_dir=None):
     root, manifest = Path(root), Path(manifest)
     private_dir(root)
     timeline, start, end, names = backup_range(manifest, target_lsn, segment_size)
+    ancestry = None
+    history_digests = {}
+    if target_timeline is not None:
+        if history_dir is None:
+            raise ValueError("Explicit target timeline requires verified history files")
+        history_dir = Path(history_dir)
+        private_dir(history_dir)
+        target_name = f"{target_timeline:08X}.history"
+        ancestry = parse_history(read_history(history_dir / target_name), target_timeline)
+        names = fork_names(timeline, start, end, target_lsn, segment_size, target_timeline, ancestry)
+        for name in names:
+            if name.endswith(".history"):
+                child = int(name[:8], 16)
+                raw = read_history(history_dir / name)
+                prefix = [item for item in ancestry if item["timeline"] < child]
+                if parse_history(raw, child) != prefix:
+                    raise ValueError("Conflicting intermediate timeline history")
+                history_digests[name] = read_digest(history_dir / name, maximum_bytes=MAX_HISTORY)
+    elif history_dir is not None:
+        raise ValueError("History files require an explicit target timeline")
     base = verify(root / "base.gpg")
     catalog = {"version": 1, "cluster": cluster, "target": target, "target_lsn": target_lsn,
                "timeline": timeline, "start_lsn": start, "backup_end_lsn": end,
                "segment_size": segment_size, "base": base,
                "base_manifest_sha256": read_digest(manifest)["sha256"], "base_recipient": base_recipient,
                "wal": [inspect_entry(root / "wal", name) for name in names]}
+    if ancestry is not None:
+        catalog.update({"version": 2, "target_timeline": target_timeline, "ancestry": ancestry})
+        for entry in catalog["wal"]:
+            if entry["name"] in history_digests and entry["source"] != history_digests[entry["name"]]:
+                raise ValueError("History plaintext differs from archived receipt")
     validate_catalog(catalog)
     # No partial catalog is visible to a reader.
     with tempfile.TemporaryDirectory(prefix=".catalog-", dir=root) as temporary:
@@ -134,8 +231,10 @@ def valid_digest(value):
 def validate_catalog(catalog):
     fields = {"version", "cluster", "target", "target_lsn", "timeline", "start_lsn", "backup_end_lsn",
               "segment_size", "base", "base_manifest_sha256", "base_recipient", "wal"}
+    if isinstance(catalog, dict) and catalog.get("version") == 2:
+        fields |= {"target_timeline", "ancestry"}
     if (not isinstance(catalog, dict) or set(catalog) != fields
-            or type(catalog["version"]) is not int or catalog["version"] != 1
+            or type(catalog["version"]) is not int or catalog["version"] not in (1, 2)
             or not isinstance(catalog["cluster"], str) or not re.fullmatch(r"[0-9]{1,20}", catalog["cluster"])
             or not isinstance(catalog["target"], str) or not TARGET.fullmatch(catalog["target"])
             or not isinstance(catalog["base_recipient"], str) or not KEY.fullmatch(catalog["base_recipient"])
@@ -143,7 +242,10 @@ def validate_catalog(catalog):
         raise ValueError("Invalid recovery catalog")
     if not lsn_value(catalog["start_lsn"]) < lsn_value(catalog["backup_end_lsn"]) <= lsn_value(catalog["target_lsn"]):
         raise ValueError("Invalid backup recovery range")
-    names = segment_names(catalog["timeline"], catalog["start_lsn"], catalog["target_lsn"], catalog["segment_size"])
+    names = (fork_names(catalog["timeline"], catalog["start_lsn"], catalog["backup_end_lsn"],
+                        catalog["target_lsn"], catalog["segment_size"], catalog["target_timeline"], catalog["ancestry"])
+             if catalog["version"] == 2 else
+             segment_names(catalog["timeline"], catalog["start_lsn"], catalog["target_lsn"], catalog["segment_size"]))
     base, wal = catalog["base"], catalog["wal"]
     if (not isinstance(base, dict) or set(base) != {"version", "archive", "bytes", "sha256"}
             or type(base["version"]) is not int or base["version"] != 1 or base["archive"] != "base.gpg"
@@ -160,7 +262,10 @@ def validate_catalog(catalog):
             if (not isinstance(value, dict) or set(value) != {"bytes", "sha256"}
                     or type(value["bytes"]) is not int or value["bytes"] <= 0 or not valid_digest(value["sha256"])):
                 raise ValueError("Invalid WAL catalog digest")
-        if item["source"]["bytes"] != catalog["segment_size"]:
+        if expected.endswith(".history"):
+            if item["source"]["bytes"] > MAX_HISTORY:
+                raise ValueError("Unexpected timeline history length")
+        elif item["source"]["bytes"] != catalog["segment_size"]:
             raise ValueError("Unexpected WAL segment length")
     return catalog
 
@@ -244,6 +349,14 @@ def restore_wal(root, destination, expected_digest):
     try:
         for entry in catalog["wal"]:
             restore(root / "wal", entry["name"], stage / entry["name"], entry["ciphertext"]["sha256"])
+        if catalog["version"] == 2:
+            for entry in catalog["wal"]:
+                name = entry["name"]
+                if name.endswith(".history"):
+                    child = int(name[:8], 16)
+                    prefix = [item for item in catalog["ancestry"] if item["timeline"] < child]
+                    if parse_history(read_history(stage / name), child) != prefix:
+                        raise ValueError("Decrypted history conflicts with catalog ancestry")
         sync_dir(stage)
         stage.rename(destination)
         sync_dir(destination.parent)
@@ -268,6 +381,8 @@ def main(argv=None):
     create.add_argument("--target-lsn", required=True)
     create.add_argument("--segment-size", type=int, required=True)
     create.add_argument("--base-recipient", required=True)
+    create.add_argument("--target-timeline", type=int)
+    create.add_argument("--history-dir")
     for mode in ("verify", "replicate", "restore-wal"):
         cmd = sub.add_parser(mode)
         cmd.add_argument("root")
@@ -284,7 +399,8 @@ def main(argv=None):
             return 0
         if args.mode == "seal":
             print(seal(args.root, args.manifest, cluster=args.cluster, target=args.target,
-                       target_lsn=args.target_lsn, segment_size=args.segment_size, base_recipient=args.base_recipient))
+                       target_lsn=args.target_lsn, segment_size=args.segment_size, base_recipient=args.base_recipient,
+                       target_timeline=args.target_timeline, history_dir=args.history_dir))
             return 0
         if args.mode == "replicate":
             if args.confirm_disposable and not (os.environ.get("CI") == "true"

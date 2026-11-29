@@ -108,3 +108,33 @@ def test_replication_interruption_never_publishes_partial_set(tmp_path, monkeypa
     assert not destination.exists()
     monkeypatch.setattr(recovery_chain, "copy_private", original)
     assert replicate(root, destination, digest, require_distinct_device=False) == verify_set(root, digest)
+
+
+def test_fork_names_include_both_versions_of_switch_segment_and_history():
+    from scripts.recovery_chain import fork_names, parse_history
+
+    history = parse_history(b"1\t0/280000\tno recovery target specified\n", 3)
+    assert fork_names(1, "0/100000", "0/180000", "0/410000", 2**20, 3, history) == [
+        "00000003.history", "000000010000000000000001", "000000010000000000000002",
+        "000000030000000000000002", "000000030000000000000003", "000000030000000000000004",
+    ]
+    with pytest.raises(ValueError, match="not an ancestor"):
+        fork_names(2, "0/100000", "0/180000", "0/410000", 2**20, 3, history)
+    with pytest.raises(ValueError, match="predates"):
+        fork_names(1, "0/100000", "0/300000", "0/410000", 2**20, 3, history)
+    with pytest.raises(ValueError, match="follow"):
+        fork_names(1, "0/100000", "0/180000", "0/280000", 2**20, 3, history)
+
+
+def test_multifork_history_prefix_and_bounds():
+    from scripts.recovery_chain import fork_names, parse_history
+
+    history = parse_history(b"1 0/200000 first\n3 0/300000 second\n", 5)
+    assert fork_names(1, "0/100000", "0/180000", "0/400000", 2**20, 5, history) == [
+        "00000003.history", "00000005.history", "000000010000000000000001",
+        "000000030000000000000002", "000000050000000000000003",
+    ]
+    for raw in (b"2 0/100000 absent-root\n", b"1 0/300000 x\n1 0/400000 y\n",
+                b"1 0/300000 x\n3 0/200000 y\n", b"5 0/200000 x\n"):
+        with pytest.raises(ValueError):
+            parse_history(raw, 5)
