@@ -111,6 +111,38 @@ def gpg_check(keyring, *args):
                           stderr=subprocess.DEVNULL, timeout=120).stdout
 
 
+def stream_reencrypt(source, destination, expected_sha256, old_keyring, new_public_keyring, recipient):
+    """Call only after validating keyrings; caller owns private staging cleanup."""
+    if read_digest(source)["sha256"] != expected_sha256:
+        raise ValueError("Original ciphertext differs from expected digest")
+    with private_reader(source) as (original, before), destination.open("xb") as output:
+        os.fchmod(output.fileno(), 0o600)
+        # No passphrases on the command line; use the custodian's
+        # approved GPG agent. Check BOTH processes before publication.
+        with subprocess.Popen(gpg_args(old_keyring, "--decrypt"), stdin=original,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as decrypt:
+            try:
+                subprocess.run(gpg_args(new_public_keyring, "--trust-model", "always",
+                                       "--recipient", recipient, "--encrypt"),
+                               stdin=decrypt.stdout, stdout=output, stderr=subprocess.DEVNULL,
+                               check=True, timeout=120)
+                decrypt.stdout.close()
+                if decrypt.wait(timeout=120) != 0:
+                    raise ValueError("Original archive decryption failed")
+            finally:
+                if decrypt.poll() is None:
+                    decrypt.kill()
+                    decrypt.wait()
+        output.flush()
+        os.fsync(output.fileno())
+        if fingerprint(os.fstat(original.fileno())) != fingerprint(before):
+            raise ValueError("Original archive changed during rotation")
+    if read_digest(source)["sha256"] != expected_sha256:
+        raise ValueError("Original ciphertext changed during rotation")
+
+    return read_digest(destination)
+
+
 def verify_rotation(entry, old_digest, recipient):
     private_dir(entry)
     with private_reader(entry / "rotation.json") as (source, info):
@@ -154,29 +186,7 @@ def rotate(source, expected_sha256, destination, name, old_keyring, new_public_k
         stage = Path(tempfile.mkdtemp(prefix=".rotation-incomplete-", dir=destination))
         try:
             encrypted = stage / "rotated.gpg"
-            with private_reader(source) as (original, before), encrypted.open("xb") as output:
-                os.fchmod(output.fileno(), 0o600)
-                # No passphrases on the command line; use the custodian's
-                # approved GPG agent. Check BOTH processes before publication.
-                with subprocess.Popen(gpg_args(old_keyring, "--decrypt"), stdin=original,
-                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as decrypt:
-                    try:
-                        subprocess.run(gpg_args(new_public_keyring, "--trust-model", "always",
-                                               "--recipient", recipient, "--encrypt"),
-                                       stdin=decrypt.stdout, stdout=output, stderr=subprocess.DEVNULL,
-                                       check=True, timeout=120)
-                        decrypt.stdout.close()
-                        if decrypt.wait(timeout=120) != 0:
-                            raise ValueError("Original archive decryption failed")
-                    finally:
-                        if decrypt.poll() is None:
-                            decrypt.kill()
-                            decrypt.wait()
-                output.flush()
-                os.fsync(output.fileno())
-                if fingerprint(os.fstat(original.fileno())) != fingerprint(before):
-                    raise ValueError("Original archive changed during rotation")
-            verify(source, expected_sha256)
+            stream_reencrypt(source, encrypted, expected_sha256, old_keyring, new_public_keyring, recipient)
             measured = read_digest(encrypted)
             publish_manifest(encrypted, {"version": 1, "archive": encrypted.name, **measured})
             receipt = {"version": 1, "original_sha256": expected_sha256,

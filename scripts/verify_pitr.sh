@@ -368,3 +368,31 @@ assert status["inventory"] == "verified" and status["key_review"] == "referenced
 assert status["redundancy"] == "failed"  # parent has only one active registered copy
 print("PASS: actual parent/fork shared dependencies, reversible complete-set quarantine and required-key retention hazard")
 PY
+# Rotate the complete real descendant set to a separately held new key.
+# Independently recover the rotated WAL and compare the base plaintext
+# digest; never discard the original set or its recovery key.
+old_keyring="$GNUPGHOME"
+mkdir -m 700 "$work/rotation-secret" "$work/rotation-public" "$work/rotation-custody"
+gpg --homedir "$work/rotation-secret" --batch --pinentry-mode loopback --passphrase '' \
+  --quick-generate-key "Synthetic rotated chain <rotated@example.test>" rsa2048 encr 1d >/dev/null 2>&1
+new_recipient=$(gpg --homedir "$work/rotation-secret" --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10;exit}')
+gpg --homedir "$work/rotation-secret" --batch --export "$new_recipient" |
+  gpg --homedir "$work/rotation-public" --batch --import >/dev/null 2>&1
+rotated="$work/rotation-custody/recovery"
+rotation_receipt=$(python3 -m scripts.recovery_rotation "$fork_set" "$rotated" --expected-sha256 "$fork_digest" \
+  --old-keyring "$old_keyring" --new-public-keyring "$work/rotation-public" --new-recipient "$new_recipient" --confirm-approved-rotation)
+rotated_digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["rotated_sha256"])' <<< "$rotation_receipt")
+[[ "$(python3 -m scripts.recovery_rotation "$fork_set" "$rotated" --expected-sha256 "$fork_digest" \
+  --old-keyring "$old_keyring" --new-public-keyring "$work/rotation-public" --new-recipient "$new_recipient" --confirm-approved-rotation)" == "$rotation_receipt" ]]
+if gpg --homedir "$old_keyring" --batch --decrypt "$rotated/base.gpg" >/dev/null 2>&1; then
+  echo "Unexpected old-key decryption of rotated chain" >&2; exit 1
+fi
+GNUPGHOME="$work/rotation-secret" python3 -m scripts.recovery_chain restore-wal "$rotated" "$work/rotated-wal" --expected-sha256 "$rotated_digest"
+diff -qr "$work/fork-wal" "$work/rotated-wal" >/dev/null
+old_plain=$(gpg --homedir "$old_keyring" --batch --decrypt "$fork_set/base.gpg" 2>/dev/null | sha256sum | cut -d' ' -f1)
+new_plain=$(gpg --homedir "$work/rotation-secret" --batch --decrypt "$rotated/base.gpg" 2>/dev/null | sha256sum | cut -d' ' -f1)
+[[ "$old_plain" == "$new_plain" ]]
+python3 -m scripts.recovery_chain verify "$fork_set" --expected-sha256 "$fork_digest" >/dev/null
+echo "PASS: complete real descendant recovery set rotated to independent new key; old-key rejection, identical decrypted base and WAL, immutable replay, original rollback set retained"
+gpgconf --homedir "$work/rotation-secret" --kill gpg-agent || true
+gpgconf --homedir "$work/rotation-public" --kill gpg-agent || true

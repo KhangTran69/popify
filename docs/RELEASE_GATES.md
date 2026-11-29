@@ -55,3 +55,5 @@ The optional independent recovery-health check and WAL archiver monitor must pas
 Version 2 recovery catalogs require explicit descendant timeline and complete validated PostgreSQL history ancestry; version 1 remains supported. A real promoted-branch drill is required before accepting descendant recovery. Multi-range base backups remain unsupported.
 
 Recovery dependency planning is read-only and explicitly inventory-scoped; it never authorizes key retirement or shared WAL deletion. Reversible whole-set quarantine requires independent verified survival and approval; permanent deletion is not implemented. Verify registered and unregistered dependencies, actual recovery and key custody before any irreversible external action.
+
+Complete recovery-set rotation is an additive custodian operation. Require independent verification of the new catalog digest, new-key decryption and a successful recovery rehearsal before adoption; preserve the original chain and keys. No automatic or permanent key retirement is implemented.

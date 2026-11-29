@@ -149,3 +149,32 @@ def test_prune_refuses_recovery_set_base_even_with_verified_copy(tmp_path):
         prune_redundant(local, remote, digest, minimum_receipt_age_days=1, now=100000,
                         require_distinct_device=False, apply=True)
     assert verify(local, digest) == verify(remote, digest)
+
+
+def test_failed_complete_rotation_never_publishes_partial_set(tmp_path, monkeypatch):
+    from scripts import recovery_rotation
+    from scripts.recovery_chain import write_private
+
+    original, destination, old, public = [tmp_path / name for name in ("original", "destination", "old", "public")]
+    for folder in (original, destination, old, public):
+        folder.mkdir(mode=0o700)
+    # Inject failure after the first successfully staged object. The real GPG
+    # pipeline is covered separately and the real fork drill rotates all objects.
+    catalog = {"base": {"sha256": "a" * 64}, "wal": [{"name": "000000010000000000000001",
+                "ciphertext": {"sha256": "b" * 64}}]}
+    monkeypatch.setattr(recovery_rotation, "verify_set", lambda *args: catalog)
+    monkeypatch.setattr(recovery_rotation, "gpg_check", lambda *args: b"")
+
+    def fail_after_base(source, target, *args):
+        if source.name != "base.gpg":
+            raise OSError("synthetic interrupted WAL rotation")
+        target.write_bytes(b"ciphertext")
+        target.chmod(0o600)
+        return {"bytes": 10, "sha256": "c" * 64}
+
+    monkeypatch.setattr(recovery_rotation, "stream_reencrypt", fail_after_base)
+    monkeypatch.setattr(recovery_rotation, "publish_manifest", lambda path, data: write_private(path.with_suffix(".json"), data))
+    with pytest.raises(OSError):
+        recovery_rotation.rotate_set(original, destination / "new", "d" * 64, old, public, "E" * 40)
+    assert not (destination / "new").exists()
+    assert not list(destination.glob(".set-rotation-*"))
