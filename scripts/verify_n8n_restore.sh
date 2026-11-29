@@ -141,4 +141,4 @@ docker compose exec -T api python -m scripts.verify_restored_workflows --confirm
 if docker volume inspect "$source" >/dev/null 2>&1; then
   echo "Original disposable n8n source volume unexpectedly exists" >&2; exit 1
 fi
-echo "PASS: coordinated replacement-key-only physical PostgreSQL, n8n state and configuration restored after synthetic source loss; actual queued order/support and scheduled processing resumed; recovery_seconds=$(($(date +%s)-recovery_started)); elapsed_seconds=$(($(date +%s)-started))"
+echo "PASS: independently bound full-stack catalog rejected missing component; coordinated replacement-key-only physical PostgreSQL, n8n state and configuration restored after synthetic source loss; actual queued order/support and scheduled processing resumed; recovery_seconds=$(($(date +%s)-recovery_started)); elapsed_seconds=$(($(date +%s)-started))"

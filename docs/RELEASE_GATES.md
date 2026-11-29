@@ -67,3 +67,5 @@ Independent replacement-key usability evidence now includes actual decrypt-all v
 The coordinated full-stack rehearsal requires actual exact-head live Compose success with physical PostgreSQL PITR, matching encrypted n8n/configuration, replacement-only key, source loss, authentication revocation before network reconnection, and actual scheduled recovery. No external provider or production environment is exercised.
 
 A PostgreSQL standby promoted during pg_basebackup cannot be treated as a valid spanning capture. Use the bounded stable-primary restart coordinator and verify actual promotion-boundary retry in disposable CI before adoption. Do not claim arbitrary spanning backup support.
+
+A full-stack generation requires a separately held digest of its immutable three-component catalog and successful all-component verification before restoration; no missing component may be silently replaced from another generation.

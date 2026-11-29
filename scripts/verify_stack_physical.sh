@@ -98,18 +98,32 @@ EOF
   config_cipher_digest=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["sha256"])' <<< "$config_receipt")
 }
 stack_rotate_and_lose() {
-  mkdir -m 700 "$work/stack-rotation" "$work/stack-offsite" "$work/config-rotation" "$work/config-offsite"
+  mkdir -m 700 "$work/stack-rotation" "$work/stack-offsite" "$work/config-rotation" "$work/stack-offsite/configuration" "$work/stack-offsite/n8n"
   stack_rotation=$(python3 -m scripts.recovery_rotation "$work/stack-local" "$work/stack-rotation/recovery" --expected-sha256 "$stack_digest" \
     --old-keyring "$old_keyring" --new-public-keyring "$work/new-public" --new-recipient "$new_recipient" --confirm-approved-rotation)
   stack_replacement_digest=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["rotated_sha256"])' <<< "$stack_rotation")
-  python3 -m scripts.recovery_chain replicate "$work/stack-rotation/recovery" "$work/stack-offsite/recovery" --expected-sha256 "$stack_replacement_digest" --confirm-approved-target --confirm-disposable >/dev/null
+  python3 -m scripts.recovery_chain replicate "$work/stack-rotation/recovery" "$work/stack-offsite/postgres" --expected-sha256 "$stack_replacement_digest" --confirm-approved-target --confirm-disposable >/dev/null
   config_rotation=$(python3 -m scripts.archive_lifecycle rotate "$work/config-local/config.gpg" "$work/config-rotation" configuration \
     --expected-sha256 "$config_cipher_digest" --old-keyring "$old_keyring" --new-public-keyring "$work/new-public" --new-recipient "$new_recipient" --confirm-approved-rotation)
   config_replacement_digest=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["rotated_sha256"])' <<< "$config_rotation")
-  python3 -m scripts.archive_custody copy "$work/config-rotation/configuration/rotated.gpg" "$work/config-offsite" --confirm-approved-target --confirm-disposable >/dev/null
-  python3 -m scripts.archive_custody verify "$work/config-offsite/rotated.gpg" --expected-sha256 "$config_replacement_digest" >/dev/null
+  python3 -m scripts.archive_custody copy "$work/config-rotation/configuration/rotated.gpg" "$work/stack-offsite/configuration" --confirm-approved-target --confirm-disposable >/dev/null
+  python3 -m scripts.archive_custody verify "$work/stack-offsite/configuration/rotated.gpg" --expected-sha256 "$config_replacement_digest" >/dev/null
+  python3 -m scripts.archive_custody copy "$replacement" "$work/stack-offsite/n8n" --confirm-approved-target --confirm-disposable >/dev/null
+  stack_set_digest=$(python3 -m scripts.stack_recovery seal "$work/stack-offsite" --postgres-sha256 "$stack_replacement_digest" \
+    --n8n-sha256 "$new_digest" --configuration-sha256 "$config_replacement_digest" --recipient "$new_recipient")
+  python3 -m scripts.stack_recovery verify "$work/stack-offsite" --expected-sha256 "$stack_set_digest" >/dev/null
+  # Simulate one unavailable component before source loss; the entire
+  # generation must be refused, even with valid PostgreSQL ciphertext.
+  mv "$work/stack-offsite/n8n" "$work/temporary-n8n"
+  if python3 -m scripts.stack_recovery verify "$work/stack-offsite" --expected-sha256 "$stack_set_digest" >/dev/null; then
+    echo "Incomplete full-stack generation unexpectedly accepted" >&2; exit 1
+  fi
+  mv "$work/temporary-n8n" "$work/stack-offsite/n8n"
+  python3 -m scripts.stack_recovery verify "$work/stack-offsite" --expected-sha256 "$stack_set_digest" >/dev/null
+  replacement="$work/stack-offsite/n8n/rotated.gpg"
+  rm -rf -- "$work/replacement-offsite"
   # Before any synthetic loss, verify complete replacement set and config.
-  if gpg --batch --decrypt "$work/stack-offsite/recovery/base.gpg" >/dev/null 2>&1; then
+  if gpg --batch --decrypt "$work/stack-offsite/postgres/base.gpg" >/dev/null 2>&1; then
     echo "Original key unexpectedly decrypts replacement physical base" >&2; exit 1
   fi
   docker compose -f docker-compose.yml -f "$work/physical.yml" stop db
@@ -120,13 +134,14 @@ stack_rotate_and_lose() {
 }
 stack_restore() {
   stack_recovery_started=$(date +%s)
+  python3 -m scripts.stack_recovery verify "$work/stack-offsite" --expected-sha256 "$stack_set_digest" >/dev/null
   # Restore configuration without leaving partial bytes in the active .env.
-  python3 -m scripts.archive_custody verify "$work/config-offsite/rotated.gpg" --expected-sha256 "$config_replacement_digest" >/dev/null
-  gpg --batch --decrypt "$work/config-offsite/rotated.gpg" > "$work/restored.env"
+  python3 -m scripts.archive_custody verify "$work/stack-offsite/configuration/rotated.gpg" --expected-sha256 "$config_replacement_digest" >/dev/null
+  gpg --batch --decrypt "$work/stack-offsite/configuration/rotated.gpg" > "$work/restored.env"
   [[ "$(sha256sum "$work/restored.env" | cut -d' ' -f1)" == "$stack_config_digest" ]]
   mv "$work/restored.env" .env
   chmod 600 .env
-  set="$work/stack-offsite/recovery"
+  set="$work/stack-offsite/postgres"
   python3 -m scripts.recovery_chain restore-wal "$set" "$work/stack-wal" --expected-sha256 "$stack_replacement_digest"
   docker volume create "$stack_volume" >/dev/null
   gpg --batch --decrypt "$set/base.gpg" | docker run --rm -i --network none --mount "type=volume,source=$stack_volume,target=/restore" \

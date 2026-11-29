@@ -304,3 +304,37 @@ def test_nested_recovery_metadata_rejected_as_validation_error(tmp_path):
     private_write(path, b"[" * 40 + b"0" + b"]" * 40)
     with pytest.raises(ValueError, match="nesting"):
         load_private(path, 10000)
+
+
+def test_stack_catalog_binds_all_three_components(tmp_path):
+    from scripts.stack_recovery import seal as seal_stack
+    from scripts.stack_recovery import verify_stack
+
+    root, manifest, destination, _ = sample(tmp_path)
+    # All synthetic receipts claim the same recipient; the test checks
+    # identity binding, not encryption. Real GPG is exercised by Compose.
+    for receipt in (root / "wal").glob("*/receipt.json"):
+        data = json.loads(receipt.read_bytes())
+        data["recipient"] = "B" * 40
+        private_write(receipt, json.dumps(data).encode())
+    pg_digest = seal_sample(root, manifest)
+    stack = destination.parent / "stack"
+    stack.mkdir(mode=0o700)
+    replicate(root, stack / "postgres", pg_digest, require_distinct_device=False)
+    source = tmp_path / "original" / "rotated.gpg"
+    private_write(source, b"synthetic component")
+    digests = {}
+    for name in ("n8n", "configuration"):
+        folder = stack / name
+        folder.mkdir(mode=0o700)
+        digests[name] = copy_archive(source, folder, require_distinct_device=False)["sha256"]
+    digest = seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "B" * 40)
+    assert seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "B" * 40) == digest
+    assert verify_stack(stack, digest)["postgres_sha256"] == pg_digest
+    with pytest.raises(ValueError, match="does not match"):
+        seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "A" * 40)
+    (stack / "n8n" / "rotated.gpg").unlink()
+    with pytest.raises(FileNotFoundError):
+        verify_stack(stack, digest)
+    with pytest.raises(ValueError, match="independent digest"):
+        verify_stack(stack, "a" * 64)
