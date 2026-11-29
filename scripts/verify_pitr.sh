@@ -17,23 +17,32 @@ cleanup() {
   docker rm -f "$source" "$target" >/dev/null 2>&1 || true
   docker volume rm "$sourcevol" "$stagevol" "$restorevol" >/dev/null 2>&1 || true
   gpgconf --kill gpg-agent || true
+  docker image rm "$image_tag" >/dev/null 2>&1 || true
   rm -rf -- "$work"
 }
 trap cleanup EXIT
-image=postgres:16-alpine
-docker pull "$image" >/dev/null
-image=$(docker image inspect --format '{{.Id}}' "$image")
+image_tag="$prefix:ci"
+docker build -q -f deploy/postgres-wal.Dockerfile -t "$image_tag" . >/dev/null
+image=$(docker image inspect --format '{{.Id}}' "$image_tag")
+gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key "PoPify CI PITR <pitr@example.test>" rsa2048 encr 1d >/dev/null 2>&1
+recipient=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10;exit}')
+source scripts/verify_recovery_keyring.sh
+prepare_backup_keyring "$work" "$recipient"
 for vol in "$sourcevol" "$stagevol" "$restorevol"; do
   docker volume create "$vol" >/dev/null
 done
 docker run --rm --network none --mount "type=volume,source=$stagevol,target=/recovery" \
-  --entrypoint sh "$image" -ec 'mkdir -p /recovery/base /recovery/wal; chown -R postgres:postgres /recovery; chmod 700 /recovery /recovery/base /recovery/wal'
+  --entrypoint sh "$image" -ec 'mkdir -p /recovery/base /recovery/wal /recovery/keyring; chown -R postgres:postgres /recovery; chmod 700 /recovery /recovery/base /recovery/wal /recovery/keyring'
+docker run --rm -i --network none --mount "type=volume,source=$stagevol,target=/recovery" \
+  --entrypoint sh "$image" -ec 'su-exec postgres gpg --homedir /recovery/keyring --batch --import' < "$work/synthetic-public-key.gpg" >/dev/null 2>&1
 # Trust authentication is restricted to this network-none synthetic container.
 docker run -d --name "$source" --network none -e POSTGRES_HOST_AUTH_METHOD=trust \
-  -e POSTGRES_DB=commerceops --mount "type=volume,source=$sourcevol,target=/var/lib/postgresql/data" \
+  -e POSTGRES_DB=commerceops -e CI=true -e POPIFY_CONFIRM_DISPOSABLE=1 \
+  -e GNUPGHOME=/recovery/keyring -e "WAL_RECIPIENT=$recipient" \
+  --mount "type=volume,source=$sourcevol,target=/var/lib/postgresql/data" \
   --mount "type=volume,source=$stagevol,target=/recovery" "$image" \
-  postgres -c wal_level=replica -c archive_mode=on \
-  -c 'archive_command=if test -e /recovery/wal/%f; then cmp -s %p /recovery/wal/%f; else cp %p /recovery/wal/.%f.tmp && sync && mv /recovery/wal/.%f.tmp /recovery/wal/%f; fi' >/dev/null
+  postgres -c wal_level=replica -c archive_mode=on -c archive_timeout=60 \
+  -c 'archive_command=python3 -m scripts.wal_archive archive "%p" "%f" /recovery/wal "$WAL_RECIPIENT" --confirm-disposable' >/dev/null
 
 sql() {
   local container=$1
@@ -70,6 +79,12 @@ SQL
 docker exec -u postgres "$source" pg_basebackup -U postgres -D /recovery/base \
   --wal-method=stream --checkpoint=fast --no-password
 docker exec -u postgres "$source" pg_verifybackup /recovery/base >/dev/null
+docker exec -u postgres "$source" cat /recovery/base/backup_manifest > "$work/backup_manifest"
+cluster=$(sql "$source" -Atc "SELECT system_identifier FROM pg_control_system()")
+segment_size=$(sql "$source" -Atc "SELECT pg_size_bytes(current_setting('wal_segment_size'))")
+# Exercise an archiver/database restart between the base and target.
+docker restart "$source" >/dev/null
+ready "$source"
 # Commit evidence after the base backup, then create the explicit recovery target.
 sql "$source" <<'SQL' >/dev/null
 INSERT INTO deliveries(webhook_id,topic,shop_domain,received_at,status,payload)
@@ -78,7 +93,10 @@ INSERT INTO audit_events(correlation_id,entity_type,entity_id,event,actor,detail
 SELECT 'synthetic-pitr','delivery',id,'received','synthetic','{}',now()
 FROM deliveries WHERE webhook_id='pitr-at-target';
 SQL
-sql "$source" -c "SELECT pg_create_restore_point('popify_ci_target')" >/dev/null
+target_epoch=$(date +%s)
+target_lsn=$(sql "$source" -Atc "SELECT pg_create_restore_point('popify_ci_target')")
+# Force a segment boundary so recovery really requires archived WAL.
+sql "$source" -c 'SELECT pg_switch_wal()' >/dev/null
 sql "$source" <<'SQL' >/dev/null
 DELETE FROM deliveries WHERE webhook_id='pitr-before';
 INSERT INTO deliveries(webhook_id,topic,shop_domain,received_at,status,payload)
@@ -88,10 +106,10 @@ segment=$(sql "$source" -Atc 'SELECT pg_walfile_name(pg_current_wal_insert_lsn()
 [[ "$segment" =~ ^[0-9A-F]{24}$ ]]
 sql "$source" -c 'SELECT pg_switch_wal()' >/dev/null
 for ((i=0; i<90; i++)); do
-  if docker exec "$source" test -s "/recovery/wal/$segment"; then break; fi
+  if docker exec "$source" test -s "/recovery/wal/$segment/receipt.json"; then break; fi
   sleep 1
 done
-docker exec "$source" test -s "/recovery/wal/$segment"
+docker exec "$source" test -s "/recovery/wal/$segment/receipt.json"
 # The archiver marks completion only after the archive command has succeeded.
 for ((i=0; i<90; i++)); do
   if [[ "$(sql "$source" -Atc "SELECT count(*) FROM pg_stat_archiver WHERE last_archived_wal >= '$segment'")" == 1 ]]; then break; fi
@@ -99,25 +117,64 @@ for ((i=0; i<90; i++)); do
 done
 [[ "$(sql "$source" -Atc "SELECT count(*) FROM pg_stat_archiver WHERE last_archived_wal >= '$segment'")" == 1 ]]
 [[ "$(sql "$source" -Atc "SELECT string_agg(webhook_id,',' ORDER BY webhook_id) FROM deliveries")" == pitr-after-target,pitr-at-target ]]
+# Build the independent catalog from PostgreSQL's own backup manifest.
+mkdir -m 700 "$work/original" "$work/local" "$work/local/wal" "$work/offsite"
+names=$(python3 -m scripts.recovery_chain names "$work/backup_manifest" --target-lsn "$target_lsn" --segment-size "$segment_size")
+test -n "$names"
+while IFS= read -r name; do
+  for ((i=0; i<90; i++)); do
+    if docker exec -u postgres "$source" test -s "/recovery/wal/$name/receipt.json"; then break; fi
+    sleep 1
+  done
+  mkdir -m 700 "$work/local/wal/$name"
+  for file in segment.gpg receipt.json; do
+    docker exec -u postgres "$source" cat "/recovery/wal/$name/$file" > "$work/local/wal/$name/$file"
+  done
+done <<< "$names"
 docker stop "$source" >/dev/null
-
-gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key "PoPify CI PITR <pitr@example.test>" rsa2048 encr 1d >/dev/null 2>&1
-recipient=$(gpg --batch --with-colons --list-keys | awk -F: '$1=="fpr"{print $10;exit}')
-source scripts/verify_recovery_keyring.sh
-prepare_backup_keyring "$work" "$recipient"
+loss_epoch=$(date +%s)
 docker run --rm --network none --mount "type=volume,source=$stagevol,target=/recovery,readonly" \
-  --entrypoint sh "$image" -ec 'tar -C /recovery -cf - base wal' |
-  gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$work/pitr.gpg"
-source scripts/verify_offsite_copy.sh
-recovered=$(verify_offsite_copy "$work/pitr.gpg" "$work")
-# Simulate complete loss of the source data and plaintext staging volumes.
+  --entrypoint sh "$image" -ec 'tar -C /recovery -cf - base' |
+  gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$work/original/base.gpg"
+python3 -m scripts.archive_custody copy "$work/original/base.gpg" "$work/local" --confirm-approved-target --confirm-disposable >/dev/null
+catalog_digest=$(python3 -m scripts.recovery_chain seal "$work/local" "$work/backup_manifest" --cluster "$cluster" \
+  --target popify_ci_target --target-lsn "$target_lsn" --segment-size "$segment_size" --base-recipient "$recipient")
+python3 -m scripts.recovery_chain replicate "$work/local" "$work/offsite/recovery" --expected-sha256 "$catalog_digest" --confirm-approved-target --confirm-disposable
+# Immutable replay and independent ciphertext-only custody.
+python3 -m scripts.recovery_chain replicate "$work/local" "$work/offsite/recovery" --expected-sha256 "$catalog_digest" --confirm-approved-target --confirm-disposable >/dev/null
+recovered="$work/offsite/recovery"
+# Negative preflight: a missing segment and tampered ciphertext must fail.
+first=$(head -n 1 <<< "$names")
+mv "$recovered/wal/$first" "$work/missing-segment"
+if python3 -m scripts.recovery_chain verify "$recovered" --expected-sha256 "$catalog_digest" >/dev/null; then
+  echo "Unexpected acceptance of missing WAL" >&2; exit 1
+fi
+mv "$work/missing-segment" "$recovered/wal/$first"
+cp "$recovered/wal/$first/segment.gpg" "$work/original-segment.gpg"
+printf 'corrupt' >> "$recovered/wal/$first/segment.gpg"
+if python3 -m scripts.recovery_chain verify "$recovered" --expected-sha256 "$catalog_digest" >/dev/null; then
+  echo "Unexpected acceptance of corrupt WAL" >&2; exit 1
+fi
+mv "$work/original-segment.gpg" "$recovered/wal/$first/segment.gpg"
+chmod 600 "$recovered/wal/$first/segment.gpg"
+python3 -m scripts.recovery_chain verify "$recovered" --expected-sha256 "$catalog_digest" >/dev/null
+# Simulate loss of the original database, base backup, archive, and staging volumes.
 docker rm "$source" >/dev/null
 docker volume rm "$sourcevol" "$stagevol" >/dev/null
+rm -rf -- "$work/local" "$work/original" "$work/backup_manifest"
 started=$(date +%s)
-prepare_recovery_keyring "$work" "$recipient" "$recovered"
-gpg --batch --decrypt "$recovered" |
+prepare_recovery_keyring "$work" "$recipient" "$recovered/base.gpg"
+python3 -m scripts.recovery_chain restore-wal "$recovered" "$work/restored-wal" --expected-sha256 "$catalog_digest"
+gpg --batch --decrypt "$recovered/base.gpg" |
   docker run --rm -i --network none --mount "type=volume,source=$restorevol,target=/restore" \
-    --entrypoint sh "$image" -ec 'tar -C /restore -xf -; chown -R postgres:postgres /restore; chmod 700 /restore /restore/base /restore/wal'
+    --entrypoint sh "$image" -ec 'tar -C /restore -xf -; mkdir -m 700 /restore/wal; chown -R postgres:postgres /restore; chmod 700 /restore /restore/base'
+tar -C "$work/restored-wal" -cf - . |
+  docker run --rm -i --network none --mount "type=volume,source=$restorevol,target=/restore" \
+    --entrypoint sh "$image" -ec 'tar -C /restore/wal -xf -; chown -R postgres:postgres /restore/wal'
+expected_manifest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_manifest_sha256"])' "$recovered/catalog.json")
+actual_manifest=$(docker run --rm --network none --mount "type=volume,source=$restorevol,target=/restore,readonly" \
+  --entrypoint sha256sum "$image" /restore/base/backup_manifest | cut -d' ' -f1)
+[[ "$actual_manifest" == "$expected_manifest" ]]
 docker run --rm --network none --user postgres --mount "type=volume,source=$restorevol,target=/restore,readonly" \
   --entrypoint pg_verifybackup "$image" /restore/base >/dev/null
 docker run --rm -i --network none --user postgres --mount "type=volume,source=$restorevol,target=/restore" \
@@ -147,4 +204,5 @@ sql "$target" --single-transaction -c 'SELECT pg_advisory_xact_lock(607291041); 
 [[ "$(sql "$target" -Atc 'SELECT count(*) FROM login_buckets')" == 0 ]]
 [[ "$(sql "$target" -Atc 'SELECT count(*) FROM operator_accounts')" == 1 ]]
 [[ "$(sql "$target" -Atc 'SELECT count(*) FROM deliveries')" == 2 ]]
-echo "PASS: PostgreSQL 16 encrypted base and archived WAL restored to named target after source volume loss; post-target change absent; authentication revoked; elapsed_seconds=$(($(date +%s)-started))"
+[[ "$(sql "$target" -Atc 'SELECT system_identifier FROM pg_control_system()')" == "$cluster" ]]
+echo "PASS: PostgreSQL 16 encrypted base and continuous encrypted WAL chain restored to named target after source volume loss; missing/corrupt WAL rejected; post-target change absent; authentication revoked; elapsed_seconds=$(($(date +%s)-started)); selected_target_age_at_source_stop_seconds=$((loss_epoch-target_epoch))"
