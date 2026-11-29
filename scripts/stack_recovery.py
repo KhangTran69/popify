@@ -11,7 +11,13 @@ import tempfile
 from pathlib import Path
 
 from scripts.archive_custody import private_dir, read_digest, sync_dir, verify
-from scripts.recovery_chain import KEY, load_private, valid_digest, verify_set, write_private
+from scripts.recovery_chain import (
+    KEY,
+    load_private,
+    valid_digest,
+    verify_set,
+    write_private,
+)
 
 LIMIT = 8192
 
