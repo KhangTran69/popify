@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from scripts.archive_custody import copy_archive, manifest_path, verify
-from scripts.archive_lifecycle import prune_redundant, rotate
+from scripts.archive_lifecycle import custody_lock, prune_redundant, rotate
 
 
 def copies(tmp_path):
@@ -96,3 +96,38 @@ def test_rotation_real_keys_replay_and_independent_decryption(tmp_path):
     assert set(p.name for p in (destination / "version-2").iterdir()) == {"rotated.gpg", "rotated.gpg.manifest.json", "rotation.json"}
     with pytest.raises(ValueError, match="independently recorded"):
         rotate(source, "0" * 64, destination, "other", old, public, new_recipient)
+
+
+def test_prune_cannot_run_while_retained_store_is_locked(tmp_path):
+    local, remote, digest = copies(tmp_path)
+    with custody_lock(remote.parent), pytest.raises(BlockingIOError):
+        prune_redundant(local, remote, digest, minimum_receipt_age_days=1, now=100000,
+                        require_distinct_device=False, apply=True)
+    assert verify(local, digest) == verify(remote, digest)
+
+
+def test_opposing_prune_requests_cannot_remove_both_copies(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    local, remote, digest = copies(tmp_path)
+    os.utime(manifest_path(remote), (1000, 1000))
+    barrier = Barrier(2)
+
+    def remove(source, retained):
+        barrier.wait(timeout=5)
+        try:
+            return prune_redundant(source, retained, digest, minimum_receipt_age_days=1,
+                                   now=100000, require_distinct_device=False, apply=True)["status"]
+        except (OSError, ValueError):
+            return "refused"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        forward = pool.submit(remove, local, remote)
+        reverse = pool.submit(remove, remote, local)
+        outcomes = [forward.result(timeout=10), reverse.result(timeout=10)]
+    assert outcomes.count("pruned") <= 1
+    surviving = [path for path in (local, remote) if path.exists()]
+    assert surviving
+    for path in surviving:
+        assert verify(path, digest)["sha256"] == digest

@@ -9,10 +9,11 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from scripts.archive_custody import (
@@ -39,8 +40,6 @@ def custody_lock(directory):
     private_dir(directory)
     fd = os.open(directory / ".lifecycle.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
-        import stat
-
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError("Invalid custody lock")
@@ -65,7 +64,11 @@ def prune_redundant(source, retained, expected_sha256, *, minimum_receipt_age_da
     if require_distinct_device and private_dir(source.parent).st_dev == private_dir(retained.parent).st_dev:
         raise ValueError("Require independently mounted retained copy")
     current = time.time() if now is None else now
-    with custody_lock(source.parent):
+    # Lock both stores in a deterministic order. Otherwise two opposing
+    # prune requests could each verify the other copy and remove both.
+    with ExitStack() as locks:
+        for directory in sorted((source.parent.resolve(), retained.parent.resolve())):
+            locks.enter_context(custody_lock(directory))
         survivor = verify(retained, expected_sha256)
         source_receipt = manifest_path(source)
         if not source.exists() and not source.is_symlink() and not source_receipt.exists() and not source_receipt.is_symlink():
