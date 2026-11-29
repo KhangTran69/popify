@@ -25,7 +25,7 @@ def test_prune_requires_verified_survivor_and_dry_run(tmp_path):
     local, remote, digest = copies(tmp_path)
     with pytest.raises(ValueError, match="independently mounted"):
         prune_redundant(local, remote, digest, minimum_receipt_age_days=1, now=100000)
-    options = dict(minimum_receipt_age_days=1, now=100000, require_distinct_device=False)
+    options = {"minimum_receipt_age_days": 1, "now": 100000, "require_distinct_device": False}
     assert prune_redundant(local, remote, digest, **options)["status"] == "eligible"
     assert local.exists() and remote.exists()
     remote.write_bytes(b"corrupted")
@@ -36,7 +36,7 @@ def test_prune_requires_verified_survivor_and_dry_run(tmp_path):
 
 def test_prune_recovers_after_ciphertext_unlink(tmp_path):
     local, remote, digest = copies(tmp_path)
-    options = dict(minimum_receipt_age_days=1, now=100000, require_distinct_device=False)
+    options = {"minimum_receipt_age_days": 1, "now": 100000, "require_distinct_device": False}
     local.unlink()
     assert prune_redundant(local, remote, digest, **options)["status"] == "interrupted_cleanup"
     assert prune_redundant(local, remote, digest, apply=True, **options)["status"] == "pruned"
@@ -47,7 +47,7 @@ def test_prune_recovers_after_ciphertext_unlink(tmp_path):
 
 def test_prune_does_not_remove_young_or_hardlinked_copy(tmp_path):
     local, remote, digest = copies(tmp_path)
-    options = dict(minimum_receipt_age_days=1, require_distinct_device=False)
+    options = {"minimum_receipt_age_days": 1, "require_distinct_device": False}
     with pytest.raises(ValueError, match="minimum age"):
         prune_redundant(local, remote, digest, apply=True, now=1001, **options)
     remote.unlink()
@@ -93,7 +93,7 @@ def test_rotation_real_keys_replay_and_independent_decryption(tmp_path):
         gpg(old, "--decrypt", str(archive))
     assert verify(source, receipt["sha256"]) == receipt
     assert rotate(source, receipt["sha256"], destination, "version-2", old, public, new_recipient) == result
-    assert set(p.name for p in (destination / "version-2").iterdir()) == {"rotated.gpg", "rotated.gpg.manifest.json", "rotation.json"}
+    assert {p.name for p in (destination / "version-2").iterdir()} == {"rotated.gpg", "rotated.gpg.manifest.json", "rotation.json"}
     with pytest.raises(ValueError, match="independently recorded"):
         rotate(source, "0" * 64, destination, "other", old, public, new_recipient)
 
