@@ -105,7 +105,7 @@ EOF
     gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$work/stack-original/base.gpg"
   python3 -m scripts.archive_custody copy "$work/stack-original/base.gpg" "$work/stack-local" --confirm-approved-target --confirm-disposable >/dev/null
   stack_digest=$(stack_checked "postgres-catalog-seal" python3 -m scripts.recovery_chain seal "$work/stack-local" "$work/stack-manifest" --cluster "$stack_cluster" \
-    --target popify_stack_target --target-lsn "$stack_lsn" --segment-size "$stack_segment_size" --base-recipient "$recipient")
+    --target popify_stack_target --target-lsn "$stack_lsn" --segment-size "$stack_segment_size" --base-recipient "$recipient" --diagnose-disposable)
   # Capture the independently required application configuration as ciphertext.
   stack_config_digest=$(sha256sum .env | cut -d' ' -f1)
   gpg --batch --yes --trust-model always --recipient "$recipient" --encrypt --output "$work/stack-original/config.gpg" .env

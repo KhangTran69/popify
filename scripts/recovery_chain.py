@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
@@ -38,6 +39,32 @@ MAX_CATALOG = 1024 * 1024
 MAX_BACKUP_MANIFEST = 64 * 1024 * 1024
 MAX_HISTORY = 64 * 1024
 MAX_TIMELINES = 32
+
+
+
+# Only fixed diagnostic codes are emitted in explicitly disposable CI.
+# Never write exception contents, ciphertext, paths, recipients or digests.
+SYNTHETIC_SEAL_ERRORS = {
+    "Only a single-timeline backup range is supported": "manifest-timeline",
+    "Invalid backup WAL range": "manifest-range",
+    "Target precedes completed base backup": "target-before-base-end",
+    "Invalid PostgreSQL LSN": "invalid-lsn",
+    "Invalid timeline or WAL segment size": "invalid-segment-layout",
+    "Recovery chain exceeds segment count bound": "segment-count",
+    "Require a nonempty owner-only regular file": "file-permission",
+    "Invalid archive manifest": "base-manifest",
+    "Archive integrity mismatch": "base-ciphertext",
+    "Invalid WAL receipt": "wal-receipt",
+    "Invalid WAL receipt digest": "wal-digest",
+    "WAL receipt exceeds configured size bound": "wal-size-bound",
+    "Archived WAL ciphertext integrity mismatch": "wal-ciphertext",
+    "Missing, duplicate or out-of-order WAL segment": "wal-sequence",
+    "Invalid WAL catalog digest": "wal-catalog-digest",
+    "Unexpected WAL segment length": "wal-plaintext-length",
+    "Invalid recovery catalog archive list": "catalog-archive-count",
+    "Invalid recovery catalog": "catalog-fields",
+    "Invalid backup recovery range": "catalog-range",
+}
 
 
 def unique_json(raw):
@@ -442,6 +469,7 @@ def main(argv=None):
     create.add_argument("--base-recipient", required=True)
     create.add_argument("--target-timeline", type=int)
     create.add_argument("--history-dir")
+    create.add_argument("--diagnose-disposable", action="store_true")
     for mode in ("verify", "replicate", "restore-wal", "target-settings"):
         cmd = sub.add_parser(mode)
         cmd.add_argument("root")
@@ -452,6 +480,9 @@ def main(argv=None):
             cmd.add_argument("--confirm-approved-target", action="store_true", required=True)
             cmd.add_argument("--confirm-disposable", action="store_true")
     args = parser.parse_args(argv)
+    if args.mode == "seal" and args.diagnose_disposable and not (
+            os.environ.get("CI") == "true" and os.environ.get("POPIFY_CONFIRM_DISPOSABLE") == "1"):
+        parser.error("Synthetic seal diagnostics are disposable CI only")
     try:
         if args.mode == "names":
             print("\n".join(backup_range(args.manifest, args.target_lsn, args.segment_size)[3]))
@@ -477,7 +508,17 @@ def main(argv=None):
         print(json.dumps({"status": "verified", "wal_segments": len(catalog["wal"]),
                           "required_recipients": len({catalog["base_recipient"], *(item["recipient"] for item in catalog["wal"])})}))
         return 0
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if args.mode == "seal" and args.diagnose_disposable:
+            if isinstance(exc, ValueError):
+                reason = SYNTHETIC_SEAL_ERRORS.get(str(exc), "unclassified-validation")
+            elif isinstance(exc, FileNotFoundError):
+                reason = "missing-object"
+            elif isinstance(exc, OSError):
+                reason = "filesystem-operation"
+            else:
+                reason = "external-subprocess"
+            print(f"CI recovery catalog seal failed at {reason}", file=sys.stderr)
         print(json.dumps({"status": "unavailable", "detail": "Recovery set verification failed; preserve all copies and inspect privately."}))
         return 2
 
