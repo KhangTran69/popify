@@ -145,8 +145,9 @@ cp -a "$work/stack-offsite" "$work/stack-survivor/independent-copy"
 python3 - "$work/stack-health/rehearsal.json" "$stack_set_digest" "$recovery_started" <<'PY'
 import sys
 import time
+from pathlib import Path
 from scripts.recovery_chain import write_private
-write_private(sys.argv[1], {"version": 1, "catalog_sha256": sys.argv[2],
+write_private(Path(sys.argv[1]), {"version": 1, "catalog_sha256": sys.argv[2],
                             "completed_at_epoch": int(time.time()),
                             "status": "passed", "duration_seconds": max(0, int(time.time())-int(sys.argv[3]))})
 PY

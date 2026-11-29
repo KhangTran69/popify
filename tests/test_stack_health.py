@@ -56,10 +56,15 @@ def test_full_stack_custody_receipt_and_monitor_durable_transitions(tmp_path, mo
     assert relay_alerts.relay_with_retry(outbox, lambda e: None, now=lambda: 1001)["delivered"] == 1
 
     # A missing, future, or stale receipt retains previous open conditions.
-    for seen in (1000, 1100):
+    for i, seen in enumerate((1000, 1100)):
         check = {"status": "healthy", "alerts": []}
         check_operations.add_stack_health(check, path, 60, seen)
-        assert check_operations.update_outbox(outbox, check) == []
+        stale_events = check_operations.update_outbox(outbox, check)
+        if i == 0:
+            assert [event["code"] for event in stale_events] == ["stack_health_stale"]
+            check_operations.update_outbox(outbox, acknowledge=stale_events[0]["event_id"])
+        else:
+            assert stale_events == []
         assert "stack_key_unusable" in check["preserve_codes"]
     monkeypatch.setattr(stack_health, "verify_stack_keys",
                         lambda *args, **kwargs: {"status": "verified"})
