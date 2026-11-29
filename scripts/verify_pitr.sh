@@ -256,7 +256,7 @@ PY
 # original encrypted base's recovery range to a named target on that fork.
 # Also capture a fresh physical base AFTER promotion, before the fork write.
 docker exec -u postgres "$target" mkdir -m 700 /fork-custody/postbase
-docker exec -u postgres "$target" pg_basebackup -U postgres -D /fork-custody/postbase/base --wal-method=stream --checkpoint=fast --no-password
+docker exec -u postgres "$target" python3 -m scripts.physical_capture /fork-custody/postbase/base --expected-cluster "$cluster" --user postgres --database commerceops
 docker exec -u postgres "$target" pg_verifybackup /fork-custody/postbase/base >/dev/null
 docker exec -u postgres "$target" cat /fork-custody/postbase/base/backup_manifest > "$work/post-manifest"
 mkdir -m 700 "$work/post-original" "$work/post-local" "$work/post-local/wal" "$work/post-offsite"
@@ -387,6 +387,18 @@ echo "PASS: paused replay LSN exactly matches the sealed end-of-record boundary"
 [[ "$(sql "$forktarget" -Atc "SELECT string_agg(webhook_id,',' ORDER BY webhook_id) FROM deliveries")" == pitr-at-target,pitr-before,pitr-fork-before ]]
 [[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM operator_sessions')" == 0 ]]
 [[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM login_buckets')" == 0 ]]
+# Start the stable-primary capture coordinator while recovery is paused.
+# It must refuse publication and retry across the actual promotion.
+docker exec -u postgres "$forktarget" python3 -m scripts.physical_capture /var/lib/postgresql/data/capture-after-promotion \
+  --expected-cluster "$cluster" --user postgres --database commerceops --attempts 20 --delay 1 \
+  > "$work/capture-result.json" 2> "$work/capture-progress.log" &
+capture_pid=$!
+for ((i=0; i<30; i++)); do
+  if grep -q 'capture_retry' "$work/capture-progress.log"; then break; fi
+  sleep 1
+done
+grep -q 'capture_retry' "$work/capture-progress.log"
+docker exec -u postgres "$forktarget" test ! -e /var/lib/postgresql/data/capture-after-promotion
 # Explicit disposable promotion only after the paused recovery evidence passes.
 sql "$forktarget" -c 'SELECT pg_wal_replay_resume()' >/dev/null
 for ((i=0; i<90; i++)); do
@@ -394,6 +406,14 @@ for ((i=0; i<90; i++)); do
   sleep 1
 done
 [[ "$(sql "$forktarget" -Atc 'SELECT pg_is_in_recovery()')" == f ]]
+wait "$capture_pid"
+docker exec -u postgres "$forktarget" pg_verifybackup /var/lib/postgresql/data/capture-after-promotion >/dev/null
+python3 - "$work/capture-result.json" "$fork_tli" <<'PY'
+import json,sys
+result=json.load(open(sys.argv[1]))
+assert result["status"] == "captured" and result["attempts"] > 1 and result["timeline"] > int(sys.argv[2])
+PY
+echo "PASS: coordinated physical capture waited across actual PostgreSQL promotion and published a new verified primary base"
 echo "PASS: exact-LSN paused descendant timeline PITR from original base and encrypted ancestry after promoted-source loss; conflicting history rejected; branch and parent post-target writes excluded; elapsed_seconds=$(($(date +%s)-fork_started)); selected_target_age_at_source_stop_seconds=$((fork_loss-fork_epoch))"
 
 # Reusable synthetic-only restore: verify manifest and control identity before

@@ -65,3 +65,5 @@ The rotated n8n archive exercise requires successful actual scheduled processing
 Independent replacement-key usability evidence now includes actual decrypt-all verification, not fingerprint presence; test public-only failure and durable alert handling. Recovery keys must remain on the independent custodian, and new-key decryption alone cannot authorize retirement or deployment.
 
 The coordinated full-stack rehearsal requires actual exact-head live Compose success with physical PostgreSQL PITR, matching encrypted n8n/configuration, replacement-only key, source loss, authentication revocation before network reconnection, and actual scheduled recovery. No external provider or production environment is exercised.
+
+A PostgreSQL standby promoted during pg_basebackup cannot be treated as a valid spanning capture. Use the bounded stable-primary restart coordinator and verify actual promotion-boundary retry in disposable CI before adoption. Do not claim arbitrary spanning backup support.

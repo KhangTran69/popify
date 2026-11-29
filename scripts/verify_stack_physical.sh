@@ -30,7 +30,7 @@ stack_capture() {
   docker build -q -f deploy/postgres-wal.Dockerfile -t "$stack_image" . >/dev/null
   docker volume create "$stack_archive" >/dev/null
   docker run --rm --network none --mount "type=volume,source=$stack_archive,target=/custody" \
-    --entrypoint sh "$stack_image" -ec 'mkdir -p /custody/base /custody/wal /custody/keyring; chown -R postgres:postgres /custody; chmod 700 /custody /custody/base /custody/wal /custody/keyring'
+    --entrypoint sh "$stack_image" -ec 'mkdir -p /custody/wal /custody/keyring; chown -R postgres:postgres /custody; chmod 700 /custody /custody/wal /custody/keyring'
   gpg --batch --export "$recipient" | docker run --rm -i --network none --mount "type=volume,source=$stack_archive,target=/custody" \
     --entrypoint sh "$stack_image" -ec 'su-exec postgres gpg --homedir /custody/keyring --batch --import' >/dev/null 2>&1
   # Stop API before physical capture, then queue only the controlled SQL marker
@@ -65,7 +65,7 @@ EOF
   stack_cluster=$(stack_sql -Atc 'SELECT system_identifier FROM pg_control_system()')
   stack_segment_size=$(stack_sql -Atc "SELECT pg_size_bytes(current_setting('wal_segment_size'))")
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db \
-    pg_basebackup -U commerceops -D /custody/base --wal-method=stream --checkpoint=fast --no-password
+    python3 -m scripts.physical_capture /custody/base --expected-cluster "$stack_cluster" --user commerceops --database commerceops
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db pg_verifybackup /custody/base >/dev/null
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db cat /custody/base/backup_manifest > "$work/stack-manifest"
   # Insert an independently identifiable post-base record, then seal the target.
@@ -158,7 +158,7 @@ stack_restore() {
   [[ "$(stack_restore_sql -Atc 'SELECT system_identifier FROM pg_control_system()')" == "$stack_cluster" ]]
   [[ "$(stack_restore_sql -Atc 'SELECT string_agg(id::text,chr(44) ORDER BY id) FROM ci_stack_recovery_marker')" == 1 ]]
   [[ "$(stack_restore_sql -Atc "SELECT count(*) FROM deliveries WHERE webhook_id='ci-n8n-restored-volume' AND status='received'")" == 1 ]]
-  [[ "$(stack_restore_sql -Atc "SELECT count(*) FROM cases WHERE request_key LIKE 'ci-n8n-restored-volume-support-%' AND status='queued'")" == 2 ]]
+  [[ "$(stack_restore_sql -Atc "SELECT count(*) FROM support_cases WHERE request_key LIKE 'ci-n8n-restored-volume-support-%' AND status='queued'")" == 2 ]]
   stack_restore_sql -c 'SELECT pg_wal_replay_resume()' >/dev/null
   for ((i=0; i<90; i++)); do
     if [[ "$(stack_restore_sql -Atc 'SELECT pg_is_in_recovery()' 2>/dev/null || true)" == f ]]; then break; fi
