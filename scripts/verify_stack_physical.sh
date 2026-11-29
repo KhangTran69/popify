@@ -106,7 +106,10 @@ EOF
 import sys
 from pathlib import Path
 from scripts.wal_archive import inspect_entry
-inspect_entry(Path(sys.argv[1]), sys.argv[2])
+try:
+    inspect_entry(Path(sys.argv[1]), sys.argv[2])
+except (OSError, ValueError):
+    raise SystemExit("FAIL: encrypted WAL custody entry unavailable; preserve all copies")
 PY
   done <<< "$names"
   docker compose -f docker-compose.yml -f "$work/physical.yml" exec -T -u postgres db tar -C /custody -cf - base |
