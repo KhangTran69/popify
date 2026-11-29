@@ -53,3 +53,5 @@ The integrated physical recovery set candidate requires successful exact-head CI
 The optional independent recovery-health check and WAL archiver monitor must pass through the durable alert outbox and approved receiver before pilot. Validate stale/missing receipt detection, chain verification failures, independent copy failures, rehearsal evidence and archive failures; no recovery health receipt is independent proof of key usability. Component-level pruning of physical recovery sets is prohibited.
 
 Version 2 recovery catalogs require explicit descendant timeline and complete validated PostgreSQL history ancestry; version 1 remains supported. A real promoted-branch drill is required before accepting descendant recovery. Multi-range base backups remain unsupported.
+
+Recovery dependency planning is read-only and explicitly inventory-scoped; it never authorizes key retirement or shared WAL deletion. Reversible whole-set quarantine requires independent verified survival and approval; permanent deletion is not implemented. Verify registered and unregistered dependencies, actual recovery and key custody before any irreversible external action.

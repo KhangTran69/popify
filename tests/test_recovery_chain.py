@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from scripts import recovery_retention as retention
 from scripts.archive_custody import copy_archive
 from scripts.recovery_chain import (
     backup_range,
@@ -138,3 +139,63 @@ def test_multifork_history_prefix_and_bounds():
                 b"1 0/300000 x\n3 0/200000 y\n", b"5 0/200000 x\n"):
         with pytest.raises(ValueError):
             parse_history(raw, 5)
+
+def fixture_sets(tmp_path):
+    root, manifest, destination, _ = sample(tmp_path)
+    digest = seal_sample(root, manifest)
+    replicate(root, destination, digest, require_distinct_device=False)
+    return root, destination, digest
+
+
+def test_dependency_plan_reports_keys_and_refuses_retirement(tmp_path):
+    root, remote, digest = fixture_sets(tmp_path)
+    entries = [{"id": "base", "catalog_sha256": digest, "copies": [str(root), str(remote)]}]
+    result = retention.plan(entries, candidate_key="A" * 40, require_distinct_device=False)
+    assert result["status"] == "verified"
+    assert result["candidate_key_referenced_sets"] == 1
+    assert result["registered_keys"] == 2
+    assert result["key_retirement_authorized"] is False
+    assert result["wal_deletion_authorized"] is False
+    assert retention.plan(entries)["status"] == "attention"
+    assert "A" * 40 not in json.dumps(result)
+    entries[0]["copies"] = [str(root)]
+    assert retention.plan(entries, require_distinct_device=False)["status"] == "attention"
+
+
+def test_quarantine_is_reversible_and_never_deletes_ciphertext(tmp_path):
+    root, remote, digest = fixture_sets(tmp_path)
+    options = {"require_distinct_device": False}
+    assert retention.quarantine(root, remote, digest, **options)["status"] == "eligible_quarantine"
+    assert root.exists()
+    assert retention.quarantine(root, remote, digest, apply=True, **options)["status"] == "quarantined"
+    moved = root.with_name(".quarantine-" + root.name)
+    assert moved.exists() and not root.exists()
+    assert retention.quarantine(root, remote, digest, apply=True, **options)["applied"] is False
+    assert retention.quarantine(root, remote, digest, rollback=True, **options)["status"] == "eligible_rollback"
+    assert retention.quarantine(root, remote, digest, rollback=True, apply=True, **options)["status"] == "active"
+    assert root.exists() and not moved.exists()
+
+
+def test_quarantine_rejects_missing_survivor_and_competing_lock(tmp_path):
+    from scripts.archive_lifecycle import custody_lock
+
+    root, remote, digest = fixture_sets(tmp_path)
+    with custody_lock(remote.parent), pytest.raises(BlockingIOError):
+        retention.quarantine(root, remote, digest, apply=True, require_distinct_device=False)
+    (remote / "base.gpg").unlink()
+    with pytest.raises(FileNotFoundError):
+        retention.quarantine(root, remote, digest, apply=True, require_distinct_device=False)
+    assert root.exists()
+
+
+def test_inventory_rejects_duplicate_copy(tmp_path):
+    root, remote, digest = fixture_sets(tmp_path)
+    path = tmp_path / "inventory.json"
+    data = {"version": 1, "sets": [{"id": "base", "catalog_sha256": digest, "copies": [str(root), str(remote)]}]}
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+    assert len(retention.read_inventory(path)) == 1
+    data["sets"][0]["copies"].append(str(root))
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Duplicate"):
+        retention.read_inventory(path)
