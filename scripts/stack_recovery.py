@@ -11,7 +11,14 @@ import tempfile
 import time
 from pathlib import Path
 
-from scripts.archive_custody import fingerprint, private_dir, private_reader, read_digest, sync_dir, verify
+from scripts.archive_custody import (
+    fingerprint,
+    private_dir,
+    private_reader,
+    read_digest,
+    sync_dir,
+    verify,
+)
 from scripts.recovery_chain import (
     KEY,
     load_private,
