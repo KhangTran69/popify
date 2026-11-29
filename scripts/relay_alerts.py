@@ -188,7 +188,7 @@ def relay_pending(outbox, sink, *, limit=100):
 def retry_record(previous):
     if previous is None:
         return {}
-    if previous == {"version": 1}:
+    if isinstance(previous, dict) and set(previous) == {"version"} and type(previous["version"]) is int and previous["version"] == 1:
         return {}
     if (not isinstance(previous, dict)
             or set(previous) != {"version", "event_id", "attempts", "next_attempt_epoch", "reason"}
@@ -196,13 +196,13 @@ def retry_record(previous):
             or not isinstance(previous["event_id"], str)
             or not re.fullmatch(r"[0-9a-f]{32}", previous["event_id"])
             or type(previous["attempts"]) is not int or not 1 <= previous["attempts"] <= 1000000
-            or type(previous["next_attempt_epoch"]) is not int or previous["next_attempt_epoch"] < 0
+            or type(previous["next_attempt_epoch"]) is not int or not 0 <= previous["next_attempt_epoch"] <= 2**53 - 1
             or previous["reason"] not in ("in_flight", "temporary", "blocked")):
         raise ValueError("Invalid relay retry state")
     return previous
 
 
-def relay_with_retry(outbox, sink, *, limit=10, retry_blocked=False, now=None):
+def relay_with_retry(outbox, sink, *, limit=10, retry_blocked=False, now=None, max_unacknowledged_seconds=900):
     """Persist the retry before attempting delivery; never advance past a failed head.
 
     A process crash after receipt but before acknowledgement reuses the same ID.
@@ -210,6 +210,8 @@ def relay_with_retry(outbox, sink, *, limit=10, retry_blocked=False, now=None):
     """
     if not 1 <= limit <= 500:
         raise ValueError("Invalid relay limit")
+    if not 60 <= max_unacknowledged_seconds <= 86400:
+        raise ValueError("Invalid escalation threshold")
     clock = now if now is not None else time.time
     path = Path(outbox)
     retry_path = path.with_name(path.name + ".retry.json")
@@ -221,12 +223,24 @@ def relay_with_retry(outbox, sink, *, limit=10, retry_blocked=False, now=None):
         events = update_outbox(path)
         for event in events[:limit]:
             current = int(clock())
+            # A manual receipt acknowledgement can advance the head while
+            # the relay is waiting. Re-read before attempting a queued event.
+            live = update_outbox(path)
+            if not live or live[0]["event_id"] != event["event_id"]:
+                status = "pending" if live else "clear"
+                break
             if retry.get("event_id") != event["event_id"]:
                 retry = {}
             if retry.get("reason") == "blocked" and not retry_blocked:
                 status = "blocked"
                 break
-            if retry.get("reason") != "blocked" and retry.get("next_attempt_epoch", 0) > current:
+            deadline = retry.get("next_attempt_epoch", 0)
+            if retry.get("reason") != "blocked" and deadline > current:
+                # A wall-clock rollback must not defer delivery for hours or
+                # years. Persist a bounded replacement before exiting.
+                if deadline - current > 300:
+                    retry["next_attempt_epoch"] = current + 300
+                    atomic_write(retry_path, retry)
                 status = "deferred"
                 break
             attempts = min(retry.get("attempts", 0) + 1, 1000000)
@@ -263,7 +277,7 @@ def relay_with_retry(outbox, sink, *, limit=10, retry_blocked=False, now=None):
             status = "pending"
         return {"status": status, "delivered": delivered, "pending_count": len(remaining),
                 "attempts": retry.get("attempts", 0), "next_attempt_epoch": retry.get("next_attempt_epoch"),
-                "handoff": handoff_summary(remaining, int(clock()), 900)}
+                "handoff": handoff_summary(remaining, int(clock()), max_unacknowledged_seconds)}
 
 
 def main(argv=None):
@@ -277,6 +291,7 @@ def main(argv=None):
     parser.add_argument("--confirm-approved-receiver", action="store_true")
     parser.add_argument("--retry-blocked", action="store_true", help="resume after correcting a blocked receiver")
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--max-unacknowledged-seconds", type=int, default=900)
     args = parser.parse_args(argv)
     limit = args.limit if args.limit is not None else (10 if args.https_url else 100)
     if args.https_url:
@@ -287,7 +302,8 @@ def main(argv=None):
     try:
         sink = (HTTPSReceiptSink(args.https_url, read_receiver_token(args.receiver_token_file), ca_file=args.ca_file)
                 if args.https_url else LocalReceiptSink(args.receipt_dir))
-        result = relay_with_retry(args.outbox_file, sink, limit=limit, retry_blocked=args.retry_blocked)
+        result = relay_with_retry(args.outbox_file, sink, limit=limit, retry_blocked=args.retry_blocked,
+                                  max_unacknowledged_seconds=args.max_unacknowledged_seconds)
     except (OSError, ValueError):
         print(json.dumps({"status": "unavailable", "detail": "Alert relay unavailable; inspect private state and approved receiver configuration."}))
         return 2

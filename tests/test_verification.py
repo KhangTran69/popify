@@ -27,7 +27,8 @@ def test_verifier_reports_missing_compose_service_as_unavailable(monkeypatch, ca
 def test_verifier_stops_after_a_failing_check(monkeypatch, capsys):
     calls = []
     monkeypatch.setattr(sys, "argv", ["verify", "local"])
-    def failed(command):
+    def failed(command, *, check):
+        assert check is False
         calls.append(command)
         return SimpleNamespace(returncode=3)
     monkeypatch.setattr(verify.subprocess, "run", failed)
@@ -38,7 +39,8 @@ def test_verifier_stops_after_a_failing_check(monkeypatch, capsys):
 
 def test_preview_interrupt_is_reported_without_a_traceback(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["verify", "preview"])
-    def interrupted(_):
+    def interrupted(_, *, check):
+        assert check is False
         raise KeyboardInterrupt
     monkeypatch.setattr(verify.subprocess, "run", interrupted)
     assert verify.run() == 130

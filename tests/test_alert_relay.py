@@ -270,3 +270,55 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_clock_rollback_bounds_persistent_retry_delay(tmp_path):
+    from scripts.relay_alerts import TemporaryDeliveryError, relay_with_retry
+
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    attempts = []
+
+    def unavailable(event):
+        attempts.append(event["event_id"])
+        raise TemporaryDeliveryError("synthetic outage")
+
+    first = relay_with_retry(path, unavailable, now=lambda: 10000)
+    assert first["next_attempt_epoch"] == 10005
+    rolled_back = relay_with_retry(path, unavailable, now=lambda: 1000)
+    assert rolled_back["status"] == "deferred"
+    assert rolled_back["next_attempt_epoch"] == 1300
+    assert attempts == [events[0]["event_id"]]
+    assert relay_with_retry(path, unavailable, now=lambda: 1299)["status"] == "deferred"
+    assert relay_with_retry(path, unavailable, now=lambda: 1300)["attempts"] == 2
+    assert update_outbox(path) == events
+
+
+def test_retry_state_boolean_version_rejected(tmp_path):
+    from scripts.relay_alerts import relay_with_retry
+
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    retry = path.with_name(path.name + ".retry.json")
+    retry.write_text('{"version": true}')
+    retry.chmod(0o600)
+    with pytest.raises(ValueError, match="Invalid relay retry state"):
+        relay_with_retry(path, lambda event: pytest.fail("unexpected delivery"))
+    assert update_outbox(path) == events
+
+
+def test_relay_respects_manual_acknowledgement_before_next_event(tmp_path):
+    from scripts.relay_alerts import relay_with_retry
+
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    delivered = []
+
+    def sink(event):
+        delivered.append(event)
+        if event == events[0]:
+            update_outbox(path, acknowledge=events[1]["event_id"])
+
+    result = relay_with_retry(path, sink)
+    assert delivered == events[:1]
+    assert result["delivered"] == 1 and result["pending_count"] == 0
