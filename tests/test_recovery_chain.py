@@ -243,3 +243,17 @@ def test_opposing_quarantine_cannot_hide_both_copies(tmp_path):
     for path in (root, remote):
         actual = path if path.exists() else path.with_name(".quarantine-" + path.name)
         verify_set(actual, digest)
+
+
+def test_target_configuration_uses_exact_lsn_and_pauses(tmp_path):
+    from scripts.recovery_chain import recovery_target_settings
+
+    root, manifest, _, _ = sample(tmp_path)
+    digest = seal_sample(root, manifest)
+    catalog = verify_set(root, digest)
+    result = recovery_target_settings(catalog)
+    assert result == ("recovery_target_lsn = '0/300000'\n"
+                      "recovery_target_timeline = '1'\n"
+                      "recovery_target_inclusive = true\n"
+                      "recovery_target_action = 'pause'\n")
+    assert "latest" not in result and "restore_here" not in result

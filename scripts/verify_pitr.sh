@@ -321,27 +321,35 @@ tar -C "$work/fork-wal" -cf - . |
     --entrypoint sh "$image" -ec 'tar -C /restore/wal -xf -; chown -R postgres:postgres /restore/wal'
 docker run --rm --network none --user postgres --mount "type=volume,source=$forkvol,target=/restore,readonly" \
   --entrypoint pg_verifybackup "$image" /restore/base >/dev/null
-docker run --rm -i --network none --user postgres --mount "type=volume,source=$forkvol,target=/restore" \
-  --entrypoint sh "$image" -ec 'cat >> /restore/base/postgresql.auto.conf; touch /restore/base/recovery.signal' <<CONF
-archive_mode = off
-restore_command = 'cp /var/lib/postgresql/data/wal/%f %p'
-recovery_target_name = 'popify_fork_target'
-recovery_target_action = 'promote'
-recovery_target_timeline = '$fork_tli'
-CONF
+# The independently verified catalog chooses the exact LSN and timeline.
+# Keep the default pause until the disposable target's records are checked.
+{
+  printf "%s\n" "archive_mode = off" "restore_command = 'cp /var/lib/postgresql/data/wal/%f %p'"
+  python3 -m scripts.recovery_chain target-settings "$fork_set" --expected-sha256 "$fork_digest"
+} | docker run --rm -i --network none --user postgres --mount "type=volume,source=$forkvol,target=/restore" \
+  --entrypoint sh "$image" -ec 'cat >> /restore/base/postgresql.auto.conf; touch /restore/base/recovery.signal'
 docker run -d --name "$forktarget" --network none -e PGDATA=/var/lib/postgresql/data/base \
   --mount "type=volume,source=$forkvol,target=/var/lib/postgresql/data" "$image" >/dev/null
 ready "$forktarget"
+for ((i=0; i<90; i++)); do
+  if [[ "$(sql "$forktarget" -Atc 'SELECT pg_get_wal_replay_pause_state()' 2>/dev/null || true)" == paused ]]; then break; fi
+  sleep 1
+done
+[[ "$(sql "$forktarget" -Atc 'SELECT pg_get_wal_replay_pause_state()')" == paused ]]
+[[ "$(sql "$forktarget" -Atc "SELECT pg_last_wal_replay_lsn() = '$fork_lsn'::pg_lsn")" == t ]]
+[[ "$(sql "$forktarget" -Atc 'SELECT pg_is_in_recovery()')" == t ]]
+[[ "$(sql "$forktarget" -Atc 'SELECT system_identifier FROM pg_control_system()')" == "$cluster" ]]
+[[ "$(sql "$forktarget" -Atc "SELECT string_agg(webhook_id,',' ORDER BY webhook_id) FROM deliveries")" == pitr-at-target,pitr-before,pitr-fork-before ]]
+[[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM operator_sessions')" == 0 ]]
+[[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM login_buckets')" == 0 ]]
+# Explicit disposable promotion only after the paused recovery evidence passes.
+sql "$forktarget" -c 'SELECT pg_wal_replay_resume()' >/dev/null
 for ((i=0; i<90; i++)); do
   if [[ "$(sql "$forktarget" -Atc 'SELECT pg_is_in_recovery()' 2>/dev/null || true)" == f ]]; then break; fi
   sleep 1
 done
 [[ "$(sql "$forktarget" -Atc 'SELECT pg_is_in_recovery()')" == f ]]
-[[ "$(sql "$forktarget" -Atc 'SELECT system_identifier FROM pg_control_system()')" == "$cluster" ]]
-[[ "$(sql "$forktarget" -Atc "SELECT string_agg(webhook_id,',' ORDER BY webhook_id) FROM deliveries")" == pitr-at-target,pitr-before,pitr-fork-before ]]
-[[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM operator_sessions')" == 0 ]]
-[[ "$(sql "$forktarget" -Atc 'SELECT count(*) FROM login_buckets')" == 0 ]]
-echo "PASS: explicit descendant timeline PITR from original base and encrypted ancestry after promoted-source loss; conflicting history rejected; branch and parent post-target writes excluded; elapsed_seconds=$(($(date +%s)-fork_started)); selected_target_age_at_source_stop_seconds=$((fork_loss-fork_epoch))"
+echo "PASS: exact-LSN paused descendant timeline PITR from original base and encrypted ancestry after promoted-source loss; conflicting history rejected; branch and parent post-target writes excluded; elapsed_seconds=$(($(date +%s)-fork_started)); selected_target_age_at_source_stop_seconds=$((fork_loss-fork_epoch))"
 
 # Verify shared dependencies against the actual parent and descendant sets;
 # simulate reversible retirement of one independently verified redundant copy.

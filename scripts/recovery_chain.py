@@ -368,6 +368,20 @@ def restore_wal(root, destination, expected_digest):
     return catalog
 
 
+def recovery_target_settings(catalog):
+    """Choose an exact recorded LSN and explicit timeline, never latest.
+
+    Pause is the safe default; promotion requires separate reconciliation
+    and authorization. No archive path, credentials or external command here.
+    """
+    catalog = validate_catalog(catalog)
+    timeline = catalog.get("target_timeline", catalog["timeline"])
+    return (f"recovery_target_lsn = '{catalog['target_lsn']}'\n"
+            f"recovery_target_timeline = '{timeline}'\n"
+            "recovery_target_inclusive = true\n"
+            "recovery_target_action = 'pause'\n")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -385,10 +399,10 @@ def main(argv=None):
     create.add_argument("--base-recipient", required=True)
     create.add_argument("--target-timeline", type=int)
     create.add_argument("--history-dir")
-    for mode in ("verify", "replicate", "restore-wal"):
+    for mode in ("verify", "replicate", "restore-wal", "target-settings"):
         cmd = sub.add_parser(mode)
         cmd.add_argument("root")
-        if mode != "verify":
+        if mode in ("replicate", "restore-wal"):
             cmd.add_argument("destination")
         cmd.add_argument("--expected-sha256", required=True)
         if mode == "replicate":
@@ -414,6 +428,9 @@ def main(argv=None):
             catalog = restore_wal(args.root, args.destination, args.expected_sha256)
         else:
             catalog = verify_set(args.root, args.expected_sha256)
+        if args.mode == "target-settings":
+            print(recovery_target_settings(catalog), end="")
+            return 0
         print(json.dumps({"status": "verified", "wal_segments": len(catalog["wal"]),
                           "required_recipients": len({catalog["base_recipient"], *(item["recipient"] for item in catalog["wal"])})}))
         return 0
