@@ -104,7 +104,7 @@ def validate() -> int:
     # Assert the provider-neutral action contract is non-empty and executable
     # through a mock adapter, so the shipped routes have a backed action.
     assert ACTION_CONTRACTS, "action contract registry is empty"
-    adapter: ActionAdapter = MockActionAdapter()
+    adapter = MockActionAdapter()
     for kind, subject_type, proposed_action in ACTION_CONTRACTS:
         request = ActionRequest(
             kind=kind,
