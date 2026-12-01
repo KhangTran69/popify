@@ -10,11 +10,12 @@ def gpg(*args):
     return subprocess.run(["gpg", "--batch", *args], check=True, capture_output=True, timeout=30).stdout
 
 
-def test_wal_encryption_replay_conflict_and_rotation(tmp_path, monkeypatch):
+def test_wal_encryption_replay_conflict_and_rotation(tmp_path, monkeypatch, gpg_home_factory):
     if not shutil.which("gpg"):
         pytest.skip("GPG executable required")
-    backup, recovery, root, restored = [tmp_path / name for name in ("backup", "recovery", "wal", "restored")]
-    for folder in (backup, recovery, root, restored):
+    backup, recovery = gpg_home_factory("popify-backup-"), gpg_home_factory("popify-recovery-")
+    root, restored = tmp_path / "wal", tmp_path / "restored"
+    for folder in (root, restored):
         folder.mkdir(mode=0o700)
     monkeypatch.setenv("GNUPGHOME", str(recovery))
     gpg("--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",

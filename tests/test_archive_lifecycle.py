@@ -69,12 +69,13 @@ def key(home, label):
                 if line.startswith("fpr:"))
 
 
-def test_rotation_real_keys_replay_and_independent_decryption(tmp_path):
+def test_rotation_real_keys_replay_and_independent_decryption(tmp_path, gpg_home_factory):
     if not shutil.which("gpg"):
         pytest.skip("GPG executable required")
-    names = ("old", "new", "public", "source", "custody", "rotated")
-    old, new, public, original, custody, destination = [tmp_path / name for name in names]
-    for folder in (old, new, public, original, custody, destination):
+    old, new, public = (gpg_home_factory(prefix) for prefix in (
+        "popify-old-", "popify-new-", "popify-public-"))
+    original, custody, destination = [tmp_path / name for name in ("source", "custody", "rotated")]
+    for folder in (original, custody, destination):
         folder.mkdir(mode=0o700)
     old_recipient, new_recipient = key(old, "old"), key(new, "new")
     gpg(public, "--import", input_bytes=gpg(new, "--export", new_recipient))

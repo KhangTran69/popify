@@ -25,6 +25,7 @@ def identity_db(monkeypatch):
     def get_session():
         with sessions() as db:
             yield db
+    monkeypatch.setenv("POPIFY_ENV", "development")
     monkeypatch.setattr(settings, "managed_identity", True)
     monkeypatch.setattr(settings, "preview_mode", False)
     monkeypatch.setitem(main.app.dependency_overrides, get_db, get_session)
