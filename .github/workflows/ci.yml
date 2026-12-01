@@ -173,7 +173,7 @@ jobs:
         run: |
           set -o pipefail
           docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile ${{ matrix.profile }} | tee scheduled-workload.log
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: scheduled-workload-${{ matrix.profile }}
@@ -205,7 +205,7 @@ jobs:
           "$RUNNER_TEMP/popify-browser/node_modules/.bin/playwright" install chromium
       - name: Run browser and accessibility checks
         run: POPIFY_BROWSER_MODULES="$RUNNER_TEMP/popify-browser" node scripts/verify_browser.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: accessibility-report
@@ -346,7 +346,7 @@ jobs:
                   assert event and event.actor == "ci-staging-support"
           print("PASS: real staging browser actions persisted correct roles, one approved execution and no rejected execution")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: managed-accessibility-report
