@@ -1,4 +1,4 @@
-"""Shared FastAPI helpers for the operator console and demo routers."""
+"""Shared FastAPI helpers for the operator console, demo, and worker routers."""
 
 import logging
 import secrets
