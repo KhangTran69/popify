@@ -3,6 +3,8 @@ from app import main
 PINNED_ROUTES = [
     ("GET", "/"),
     ("GET", "/health"),
+    ("GET", "/ready"),
+    ("GET", "/metrics"),
     ("GET", "/login"),
     ("POST", "/login"),
     ("POST", "/logout"),

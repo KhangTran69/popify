@@ -38,7 +38,7 @@ from app.preview_scenarios import (
 )
 from app.record_journey import load_record_journey, record_guidance
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page
-from app.routers import demo, integrations
+from app.routers import demo, health, integrations
 from app.services import (
     ACTION_CONTRACTS,
     ApprovalEvidenceStale,
@@ -166,21 +166,6 @@ async def block_live_integrations_in_preview(request: Request, call_next):
             status_code=409,
         )
     return await call_next(request)
-
-
-@app.get("/health")
-def health(db: Annotated[Session, Depends(get_db)]):
-    try:
-        db.execute(select(1))
-    except Exception:
-        raise HTTPException(503, "database unavailable") from None
-    return {
-        "status": "ok",
-        "mode": "isolated_preview" if settings.preview_mode else "mock_actions",
-        "llm": (
-            "openai" if (settings.llm_mode == "openai" and settings.openai_api_key) else "mock"
-        ),
-    }
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -1305,5 +1290,6 @@ async def request_log(request, call_next):
 
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 
+app.include_router(health.router)
 app.include_router(demo.router)
 app.include_router(integrations.router)
