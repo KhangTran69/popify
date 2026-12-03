@@ -10,6 +10,7 @@ from app.config import settings
 from app.presentation import snapshot_utc
 from app.services import as_utc
 
+logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("commerceops")
 templates = Jinja2Templates(directory="app/templates")
 templates.env.filters["utc"] = lambda value: (
