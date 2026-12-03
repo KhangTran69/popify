@@ -9,7 +9,6 @@ from app.models import Approval, Audit, Case
 from app.outcome import approval_outcome_issue
 from app.services import as_utc
 
-
 EVENT_COPY = {
     "preview_order_context_attached": ("Synthetic order linked", "The saved order supplies context for this inquiry."),
     "preview_scenario_created": ("Customer request saved", "A synthetic inquiry started this isolated scenario."),
@@ -47,10 +46,7 @@ def journey_event(event, *, query="", scenario_id=None):
     elif event.event == "approval_refreshed_from_previous_revision":
         explanation = f"Replaces approval #{details.get('previous_approval_id')}."
     route = {"order": "orders", "case": "cases", "approval": "approvals", "delivery": "deliveries"}.get(event.entity_type)
-    if scenario_id is not None:
-        suffix = "?" + urlencode({"from_scenario": scenario_id})
-    else:
-        suffix = query
+    suffix = "?" + urlencode({"from_scenario": scenario_id}) if scenario_id is not None else query
     return {
         "event": event,
         "title": title,
@@ -143,7 +139,7 @@ def record_guidance(
             target = (
                 f"/approvals/{blocking_approval.id}{detail_query}"
                 if blocking_approval
-                else f"#operational-journey"
+                else "#operational-journey"
             )
             return {
                 "tone": "bad",

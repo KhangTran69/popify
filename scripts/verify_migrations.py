@@ -1,7 +1,7 @@
 """Verify migration 0008 on fresh and populated PostgreSQL schemas."""
 
-from pathlib import Path
 import uuid
+from pathlib import Path
 
 from sqlalchemy import create_engine, text
 

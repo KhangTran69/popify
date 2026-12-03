@@ -1,5 +1,7 @@
 from pathlib import Path
+
 from sqlalchemy import text
+
 from app.db import engine
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"

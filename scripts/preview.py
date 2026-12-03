@@ -20,9 +20,10 @@ def run():
         os.environ["OPERATOR_PASSWORD"] = "preview-only"
 
         import uvicorn
+
+        from app.config import settings
         from app.db import Base, SessionLocal, engine
         from app.main import app
-        from app.config import settings
         from app.models import ActionExecution, Case, Delivery, Order, utcnow
         from app.services import audit, create_approval, decide_approval, execute_approved
 
@@ -95,7 +96,7 @@ def run():
                     "correlation_id": record.correlation_id,
                 })
 
-            pending = scenario_approval("pending")
+            scenario_approval("pending")
             completed = scenario_approval("completed")
             decide_approval(db, completed.id, "approved", "preview")
             execute_approved(db, completed)

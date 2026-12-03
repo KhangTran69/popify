@@ -53,7 +53,7 @@ def test_isolated_preview_starts_and_saves_scenario():
                 break
             except (urllib.error.URLError, TimeoutError):
                 if process.poll() is not None or time.monotonic() >= deadline:
-                    raise AssertionError("isolated preview did not start")
+                    raise AssertionError("isolated preview did not start") from None
                 time.sleep(0.1)
 
         credentials = urllib.parse.urlencode({

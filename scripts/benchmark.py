@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -79,8 +79,8 @@ def run_benchmark(count: int, database_url: str, temporary_database: bool) -> di
     from fastapi.testclient import TestClient
     from sqlalchemy import func, select, text
 
-    from app.db import Base, SessionLocal, engine
     from app.config import settings
+    from app.db import Base, SessionLocal, engine
 
     settings.preview_mode = False
     settings.shopify_webhook_secret = shopify_secret
@@ -96,7 +96,7 @@ def run_benchmark(count: int, database_url: str, temporary_database: bool) -> di
     Base.metadata.create_all(engine)
     run_id = uuid.uuid4().hex[:10]
     shop_domain = f"bench-{run_id}.myshopify.com"
-    current = datetime.now(timezone.utc).isoformat()
+    current = datetime.now(UTC).isoformat()
     ack_samples_ms: list[float] = []
     webhook_ids = [f"bench-{run_id}-{index}" for index in range(count)]
     delivery_ids: list[int] = []

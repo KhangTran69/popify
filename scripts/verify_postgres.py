@@ -1,36 +1,50 @@
 """Exercise concurrent behavior in an isolated, temporary PostgreSQL schema."""
 
 import base64
-from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
-from threading import Event
 import hashlib
 import hmac
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Event
+
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, func
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
+
+import app.services as services
 from app import main
 from app.config import settings
 from app.db import Base, engine, get_db
-from app.models import Order, Delivery, Case, Approval, ActionExecution, ExecutionReconciliation, utcnow
+from app.models import (
+    ActionExecution,
+    Approval,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
+)
+from app.preview_scenarios import (
+    latest_reconciliations,
+    related_approval_ids,
+    unresolved_related_approvals,
+)
+from app.recovery import recovery_counts, recovery_page
 from app.services import (
-    process_delivery,
+    SupportRequestKeyConflict,
+    approval_freshness_differences,
     create_approval,
     decide_approval,
     execute_approved,
-    approval_freshness_differences,
-    queue_support,
-    SupportRequestKeyConflict,
-    refresh_approval,
+    process_delivery,
     queue_approval_retry,
+    queue_support,
     reconcile_approval_execution,
+    refresh_approval,
 )
-import app.services as services
-from app.preview_scenarios import latest_reconciliations, unresolved_related_approvals, related_approval_ids
-from app.recovery import recovery_counts, recovery_page
 
 
 def run():

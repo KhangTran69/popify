@@ -1,22 +1,24 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from sqlalchemy import (
-    String,
-    Text,
-    DateTime,
-    Integer,
+    JSON,
     Boolean,
     CheckConstraint,
+    DateTime,
     ForeignKey,
-    UniqueConstraint,
-    JSON,
     Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+
 from app.db import Base
 
 
 def utcnow():
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Order(Base):

@@ -1,15 +1,26 @@
-import hashlib, logging, uuid
+import contextlib
+import hashlib
 import json
-from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, func, text, exists, literal, cast, String
+import logging
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import String, cast, exists, func, literal, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
-from app.config import settings
-from app.integrations import verify_shopify, generate_support_content
+
 from app.action_provider import ActionRequest, MockActionAdapter, normalize_adapter_result
+from app.config import settings
+from app.integrations import generate_support_content
 from app.models import (
-    Order, Delivery, Case, Approval, Audit, ActionExecution,
-    ExecutionReconciliation, utcnow,
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
 )
 
 log = logging.getLogger("commerceops")
@@ -66,9 +77,9 @@ def parse_dt(value):
 
 def as_utc(value):
     return (
-        value.replace(tzinfo=timezone.utc)
+        value.replace(tzinfo=UTC)
         if value.tzinfo is None
-        else value.astimezone(timezone.utc)
+        else value.astimezone(UTC)
     )
 
 
@@ -80,21 +91,21 @@ def normalize_order(payload, shop="demo.myshopify.com"):
     if not source_time:
         raise ValueError("order payload is missing source timestamp")
     fulfillment = payload.get("fulfillment_status") or "unfulfilled"
-    return dict(
-        shop_domain=shop,
-        external_id=str(oid),
-        order_number=str(payload.get("name") or payload.get("order_number") or oid),
-        email=payload.get("email"),
-        currency=payload.get("currency") or "USD",
-        total=str(payload.get("total_price") or payload.get("total") or "0.00"),
-        fulfillment_status=str(fulfillment).lower(),
-        financial_status=str(payload.get("financial_status") or "unknown").lower(),
-        created_at=parse_dt(payload.get("created_at")),
-        source_updated_at=parse_dt(
+    return {
+        "shop_domain": shop,
+        "external_id": str(oid),
+        "order_number": str(payload.get("name") or payload.get("order_number") or oid),
+        "email": payload.get("email"),
+        "currency": payload.get("currency") or "USD",
+        "total": str(payload.get("total_price") or payload.get("total") or "0.00"),
+        "fulfillment_status": str(fulfillment).lower(),
+        "financial_status": str(payload.get("financial_status") or "unknown").lower(),
+        "created_at": parse_dt(payload.get("created_at")),
+        "source_updated_at": parse_dt(
             payload.get("updated_at") or payload.get("created_at")
         ),
-        payload=payload,
-    )
+        "payload": payload,
+    }
 
 
 def audit(
@@ -593,10 +604,8 @@ def approval_freshness_differences(db, approval):
         elif snapshot.get(field) != current.get(field):
             same_timestamp = False
             if field.endswith(("_at", "created_at")):
-                try:
+                with contextlib.suppress(TypeError, ValueError):
                     same_timestamp = as_utc(datetime.fromisoformat(snapshot[field])) == as_utc(datetime.fromisoformat(current[field]))
-                except (TypeError, ValueError):
-                    pass
             if not same_timestamp:
                 differences.append(f"{field.replace('_', ' ').capitalize()} changed since review.")
 
@@ -642,10 +651,8 @@ def approval_freshness_comparison(db, approval):
         new = current.get(field)
         same = old == new
         if same and field.endswith(("_at", "created_at")) and old:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 same = as_utc(datetime.fromisoformat(old)) == as_utc(datetime.fromisoformat(new))
-            except (TypeError, ValueError):
-                pass
         if field not in snapshot or (current and not same):
             title = field.replace("_", " ").capitalize()
             reason = next((message for message in differences if message.lower().startswith(title.lower())), None)
@@ -808,7 +815,6 @@ def decide_approval(db, approval_id, decision, actor, on_approved=None):
     if approval.status != "pending":
         return approval
     lock_approval_sources(db, approval)
-    contract = (approval.kind, approval.subject_type, approval.proposed_action)
     differences = approval_freshness_differences(db, approval)
     if differences and decision == "approved":
         audit(
@@ -1230,7 +1236,7 @@ def queue_support(db, message, order_ref, email, request_key=None):
             return existing
         raise SupportRequestKeyConflict(
             "request_key is already associated with different inquiry details"
-        )
+        ) from None
     audit(db, "case", case.id, "inquiry_queued", correlation_id=key)
     db.commit()
     return case

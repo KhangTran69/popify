@@ -1,55 +1,75 @@
-import json, logging, os, secrets, uuid, time, threading
-from math import ceil
-from urllib.parse import urlencode
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import timedelta
-from fastapi import FastAPI, Request, Depends, HTTPException, Form, Header, Query
+from math import ceil
+from typing import Annotated
+from urllib.parse import urlencode
+
+import httpx
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, RedirectResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from starlette.middleware.sessions import SessionMiddleware
-from sqlalchemy import select, func, or_, cast, String, exists, literal
-from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel, Field
-import httpx
+from sqlalchemy import String, cast, exists, func, literal, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
-from app.db import Base, engine, get_db
+from starlette.middleware.sessions import SessionMiddleware
+
 from app.config import settings
+from app.db import engine, get_db
+from app.integrations import verify_shopify
 from app.models import (
-    Order, Delivery, Case, Approval, Audit, ActionExecution,
-    ExecutionReconciliation, utcnow,
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+    utcnow,
 )
 from app.presentation import record_navigation, retry_guidance, snapshot_utc
+from app.preview_scenarios import (
+    SCENARIO_GUIDANCE,
+    SCENARIOS,
+    execute_preview_approval,
+    latest_reconciliations,
+    load_preview_scenario,
+    preview_scenario_contains,
+    related_approval_ids,
+    start_preview_scenario,
+    unresolved_related_approvals,
+)
 from app.record_journey import load_record_journey, record_guidance
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page
 from app.scenario_view import build_scenario_view
-from app.preview_scenarios import (
-    SCENARIOS, SCENARIO_GUIDANCE, create_preview_scenario, start_preview_scenario,
-    execute_preview_approval, load_preview_scenario, latest_reconciliations,
-    unresolved_related_approvals, related_approval_ids,
-    preview_scenario_contains,
-)
 from app.services import (
-    verify_shopify,
-    process_delivery,
-    decide_approval,
-    refresh_approval,
-    approval_freshness_differences,
-    approval_freshness_comparison,
-    prior_terminal_execution,
-    queue_approval_retry,
-    reconcile_approval_execution,
-    execution_reconciliation_history,
     ACTION_CONTRACTS,
     ApprovalEvidenceStale,
-    queue_support,
-    process_support,
-    execute_approved,
-    audit,
-    as_utc,
-    parse_dt,
     SupportRequestKeyConflict,
+    approval_freshness_comparison,
+    approval_freshness_differences,
+    as_utc,
+    audit,
+    decide_approval,
+    execute_approved,
+    execution_reconciliation_history,
+    parse_dt,
+    prior_terminal_execution,
+    process_delivery,
+    process_support,
+    queue_approval_retry,
+    queue_support,
+    reconcile_approval_execution,
+    refresh_approval,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -199,11 +219,11 @@ def verify_csrf(request, token):
 
 
 @app.get("/health")
-def health(db: Session = Depends(get_db)):
+def health(db: Annotated[Session, Depends(get_db)]):
     try:
         db.execute(select(1))
     except Exception:
-        raise HTTPException(503, "database unavailable")
+        raise HTTPException(503, "database unavailable") from None
     return {
         "status": "ok",
         "mode": "isolated_preview" if settings.preview_mode else "mock_actions",
@@ -228,9 +248,9 @@ def login_page(request: Request):
 @app.post("/login")
 def login(
     request: Request,
-    username: str = Form(...),
-    password: str = Form(...),
-    csrf_token: str = Form(...),
+    username: Annotated[str, Form(...)],
+    password: Annotated[str, Form(...)],
+    csrf_token: Annotated[str, Form(...)],
 ):
     verify_csrf(request, csrf_token)
     now = time.monotonic()
@@ -271,7 +291,7 @@ def login(
 
 
 @app.post("/logout")
-def logout(request: Request, csrf_token: str = Form(...), actor=Depends(operator)):
+def logout(request: Request, csrf_token: Annotated[str, Form(...)], actor: Annotated[str, Depends(operator)]):
     verify_csrf(request, csrf_token)
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
@@ -343,13 +363,12 @@ def heartbeat(db, number, result, completed=False, failed=False):
 
 
 @app.get("/", response_class=HTMLResponse)
-def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(get_db)):
-    count = (
-        lambda model, *conditions: db.scalar(
-            select(func.count()).select_from(model).where(*conditions)
-        )
-        or 0
-    )
+def dashboard(request: Request, actor: Annotated[str, Depends(operator)], db: Annotated[Session, Depends(get_db)]):
+    def count(model, *conditions):
+        return (db.scalar(
+                select(func.count()).select_from(model).where(*conditions)
+            )
+            or 0)
     now = utcnow()
     recovery = recovery_counts(db, now)
     counts = {
@@ -485,11 +504,11 @@ def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(g
 @app.get("/recovery", response_class=HTMLResponse)
 def recovery_workspace(
     request: Request,
-    category: str = Query("", max_length=30),
-    q: str = Query("", max_length=150),
-    page: int = Query(1, ge=1),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    category: Annotated[str, Query(max_length=30)] = "",
+    q: Annotated[str, Query(max_length=150)] = "",
+    page: Annotated[int, Query(ge=1)] = 1,
+    *, actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     if category and category not in RECOVERY_CATEGORIES:
         raise HTTPException(422, "Unknown recovery category")
@@ -521,8 +540,8 @@ def recovery_workspace(
 
 @app.get("/demo", response_class=HTMLResponse)
 def guided_demo_home(
-    request: Request, page: int = Query(1, ge=1),
-    actor=Depends(operator), db: Session = Depends(get_db)
+    request: Request, page: Annotated[int, Query(ge=1)] = 1,
+    *, actor: Annotated[str, Depends(operator)], db: Annotated[Session, Depends(get_db)]
 ):
     preview_scenarios_query = (
         select(Approval)
@@ -575,10 +594,10 @@ def guided_demo_home(
 @app.post("/demo/preview/scenarios")
 def preview_scenario_create(
     request: Request,
-    scenario: str = Form(...),
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    scenario: Annotated[str, Form(...)],
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     if not settings.preview_mode:
@@ -586,7 +605,7 @@ def preview_scenario_create(
     try:
         approval = start_preview_scenario(db, scenario, actor)
     except ValueError as exc:
-        raise HTTPException(422, str(exc))
+        raise HTTPException(422, str(exc)) from exc
     return RedirectResponse(f"/demo/scenarios/{approval.id}", status_code=303)
 
 
@@ -594,8 +613,8 @@ def preview_scenario_create(
 def preview_scenario_detail(
     approval_id: int,
     request: Request,
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     if not settings.preview_mode:
         raise HTTPException(404)
@@ -621,9 +640,9 @@ def preview_scenario_detail(
 @app.post("/demo/start")
 def guided_demo_start(
     request: Request,
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     run_id = uuid.uuid4().hex[:12]
@@ -710,8 +729,8 @@ def guided_demo_records(delivery, db):
 def guided_demo(
     delivery_id: int,
     request: Request,
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     delivery = db.get(Delivery, delivery_id)
     if not delivery or not delivery.webhook_id.startswith("guided-"):
@@ -746,10 +765,10 @@ def guided_demo(
 def guided_demo_support(
     delivery_id: int,
     request: Request,
-    message: str = Form(...),
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session=Depends(get_db),
+    message: Annotated[str, Form(...)],
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     delivery = db.get(Delivery, delivery_id)
@@ -770,7 +789,7 @@ def guided_demo_support(
             request_key=f"guided-support:{delivery.id}",
         )
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "This guided run already has a different support inquiry.")
+        raise HTTPException(409, "This guided run already has a different support inquiry.") from None
     return RedirectResponse(f"/demo/{delivery.id}", status_code=303)
 
 
@@ -779,9 +798,9 @@ def guided_demo_run_workflow(
     delivery_id: int,
     phase: str,
     request: Request,
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session=Depends(get_db),
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     if settings.preview_mode:
@@ -826,7 +845,7 @@ def guided_demo_run_workflow(
                 }
             )
         )
-        raise HTTPException(503, "n8n did not respond. Check its health, then retry this step.")
+        raise HTTPException(503, "n8n did not respond. Check its health, then retry this step.") from None
     return RedirectResponse(f"/demo/{delivery.id}", status_code=303)
 
 
@@ -834,11 +853,11 @@ def guided_demo_run_workflow(
 def queue_page(
     section: str,
     request: Request,
-    q: str = Query("", max_length=150),
-    status: str = Query("", max_length=40),
-    page: int = Query(1, ge=1),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    q: Annotated[str, Query(max_length=150)] = "",
+    status: Annotated[str, Query(max_length=40)] = "",
+    page: Annotated[int, Query(ge=1)] = 1,
+    *, actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     configs = {
         "orders": (
@@ -893,7 +912,7 @@ def queue_page(
     conditions = []
     if section == "failures":
         conditions.extend([
-            state.in_("failed retryable exhausted ambiguous evidence_changed invalid_action".split()),
+            state.in_(["failed", "retryable", "exhausted", "ambiguous", "evidence_changed", "invalid_action"]),
             Approval.replacement_approval_id.is_(None),
         ])
     if q:
@@ -1230,8 +1249,8 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
 def order_detail(
     order_id: int,
     request: Request,
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     return detail_response("order", order_id, request, actor, db)
 
@@ -1240,8 +1259,8 @@ def order_detail(
 def case_detail(
     case_id: int,
     request: Request,
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     return detail_response("case", case_id, request, actor, db)
 
@@ -1250,8 +1269,8 @@ def case_detail(
 def approval_detail(
     approval_id: int,
     request: Request,
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     return detail_response("approval", approval_id, request, actor, db)
 
@@ -1260,8 +1279,8 @@ def approval_detail(
 def delivery_detail(
     delivery_id: int,
     request: Request,
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     return detail_response("delivery", delivery_id, request, actor, db)
 
@@ -1270,9 +1289,9 @@ def delivery_detail(
 def retry_delivery(
     delivery_id: int,
     request: Request,
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     delivery = db.scalar(
@@ -1301,25 +1320,25 @@ def retry_delivery(
 def approval_decision(
     approval_id: int,
     request: Request,
-    decision: str = Form(...),
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    decision: Annotated[str, Form(...)],
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     if decision not in ("approved", "rejected"):
         raise HTTPException(422, "invalid decision")
     try:
-        approval = decide_approval(
+        decide_approval(
             db, approval_id, decision, actor,
             on_approved=execute_preview_approval if settings.preview_mode else None,
         )
     except LookupError:
-        raise HTTPException(404)
+        raise HTTPException(404) from None
     except ApprovalEvidenceStale:
         return detail_response("approval", approval_id, request, actor, db, status_code=409)
     except ValueError as exc:
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     scenario_id = request.query_params.get("from_scenario")
     if settings.preview_mode and scenario_id and preview_scenario_contains(db, scenario_id, "approval", approval_id):
         scenario = load_preview_scenario(db, scenario_id)
@@ -1332,17 +1351,17 @@ def approval_decision(
 def refresh_approval_route(
     approval_id: int,
     request: Request,
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     try:
         replacement = refresh_approval(db, approval_id, actor)
     except LookupError:
-        raise HTTPException(404)
+        raise HTTPException(404) from None
     except ValueError as exc:
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     candidate = request.query_params.get("from_scenario")
     if (
         settings.preview_mode and candidate
@@ -1358,13 +1377,13 @@ def refresh_approval_route(
 def reconcile_approval_route(
     approval_id: int,
     request: Request,
-    outcome: str = Form(...),
-    explanation: str = Form(...),
-    reference: str = Form(""),
-    scenario_id: int | None = Form(None),
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    outcome: Annotated[str, Form(...)],
+    explanation: Annotated[str, Form(...)],
+    reference: Annotated[str, Form()] = "",
+    scenario_id: Annotated[int | None, Form()] = None,
+    *, csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     try:
@@ -1373,9 +1392,9 @@ def reconcile_approval_route(
             synthetic=settings.preview_mode,
         )
     except LookupError:
-        raise HTTPException(404)
+        raise HTTPException(404) from None
     except ValueError as exc:
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     candidate = request.query_params.get("from_scenario") or scenario_id
     if (
         settings.preview_mode and candidate
@@ -1391,17 +1410,17 @@ def reconcile_approval_route(
 def retry(
     approval_id: int,
     request: Request,
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     try:
         queue_approval_retry(db, approval_id, actor)
     except LookupError:
-        raise HTTPException(404)
+        raise HTTPException(404) from None
     except ValueError as exc:
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     suffix, _ = record_navigation(request.query_params, "approval")
     return RedirectResponse(f"/approvals/{approval_id}{suffix}", status_code=303)
 
@@ -1410,9 +1429,9 @@ def retry(
 def preview_run(
     approval_id: int,
     request: Request,
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     if not settings.preview_mode:
@@ -1438,7 +1457,7 @@ def preview_run(
 
 
 @app.post("/webhooks/shopify/orders")
-async def shopify_order(request: Request, db: Session = Depends(get_db)):
+async def shopify_order(request: Request, db: Annotated[Session, Depends(get_db)]):
     max_body_bytes = 1_000_000
     content_length = request.headers.get("content-length")
     if content_length is not None:
@@ -1446,7 +1465,7 @@ async def shopify_order(request: Request, db: Session = Depends(get_db)):
             if int(content_length) > max_body_bytes:
                 raise HTTPException(413, "Webhook exceeds 1 MB")
         except ValueError:
-            raise HTTPException(400, "invalid Content-Length")
+            raise HTTPException(400, "invalid Content-Length") from None
 
     raw = bytearray()
     async for chunk in request.stream():
@@ -1459,7 +1478,7 @@ async def shopify_order(request: Request, db: Session = Depends(get_db)):
     try:
         payload = json.loads(raw)
     except ValueError:
-        raise HTTPException(400, "invalid JSON")
+        raise HTTPException(400, "invalid JSON") from None
     if not isinstance(payload, dict):
         raise HTTPException(422, "Order payload must be an object")
     webhook_id = request.headers.get("x-shopify-webhook-id", "")
@@ -1533,8 +1552,8 @@ async def shopify_order(request: Request, db: Session = Depends(get_db)):
 @app.post("/api/n8n/process-delivery/{delivery_id}")
 def n8n_process(
     delivery_id: int,
-    x_n8n_secret: str | None = Header(default=None),
-    db: Session = Depends(get_db),
+    x_n8n_secret: Annotated[str | None, Header()] = None,
+    *, db: Annotated[Session, Depends(get_db)],
 ):
     if not secrets.compare_digest(x_n8n_secret or "", settings.n8n_webhook_secret):
         raise HTTPException(401)
@@ -1543,7 +1562,7 @@ def n8n_process(
 
 @app.post("/api/n8n/process-next")
 def n8n_next(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)
+    x_n8n_secret: Annotated[str | None, Header()] = None, *, db: Annotated[Session, Depends(get_db)]
 ):
     if not secrets.compare_digest(x_n8n_secret or "", settings.n8n_webhook_secret):
         raise HTTPException(401)
@@ -1581,8 +1600,8 @@ class Inquiry(BaseModel):
 @app.post("/api/support", status_code=202)
 def support_api(
     data: Inquiry,
-    x_n8n_secret: str | None = Header(default=None),
-    db: Session = Depends(get_db),
+    x_n8n_secret: Annotated[str | None, Header()] = None,
+    *, db: Annotated[Session, Depends(get_db)],
 ):
     if not secrets.compare_digest(x_n8n_secret or "", settings.n8n_webhook_secret):
         raise HTTPException(401)
@@ -1591,13 +1610,13 @@ def support_api(
     try:
         case = queue_support(db, data.message, data.order_ref, data.email, data.request_key)
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "request_key is already associated with different inquiry details")
+        raise HTTPException(409, "request_key is already associated with different inquiry details") from None
     return {"case_id": case.id, "status": case.status}
 
 
 @app.post("/api/n8n/triage-next")
 def triage_next(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)
+    x_n8n_secret: Annotated[str | None, Header()] = None, *, db: Annotated[Session, Depends(get_db)]
 ):
     if not secrets.compare_digest(x_n8n_secret or "", settings.n8n_webhook_secret):
         raise HTTPException(401)
@@ -1627,9 +1646,9 @@ def triage_next(
 def retry_case(
     case_id: int,
     request: Request,
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
@@ -1653,7 +1672,7 @@ def retry_case(
 
 
 @app.get("/support", response_class=HTMLResponse)
-def support_form(request: Request, actor=Depends(operator)):
+def support_form(request: Request, actor: Annotated[str, Depends(operator)]):
     return templates.TemplateResponse(
         request,
         "support.html",
@@ -1672,13 +1691,13 @@ def support_form(request: Request, actor=Depends(operator)):
 @app.post("/support")
 def support_submit(
     request: Request,
-    message: str = Form(...),
-    order_ref: str = Form(""),
-    email: str = Form(""),
-    request_key: str = Form(...),
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    message: Annotated[str, Form(...)],
+    order_ref: Annotated[str, Form()] = "",
+    email: Annotated[str, Form()] = "",
+    *, request_key: Annotated[str, Form(...)],
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     if (
@@ -1694,19 +1713,18 @@ def support_submit(
             db, message, order_ref or None, email or None, request_key=request_key
         )
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "This request key is already associated with different inquiry details.")
+        raise HTTPException(409, "This request key is already associated with different inquiry details.") from None
     return RedirectResponse(f"/cases/{case.id}", status_code=303)
 
 
 @app.post("/api/demo/order")
 def demo_order(
     request: Request,
-    csrf_token: str = Form(...),
-    actor=Depends(operator),
-    db: Session = Depends(get_db),
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
-    from app.services import process_delivery
 
     payload = {
         "id": f"DEMO-{uuid.uuid4().hex[:6]}",
@@ -1734,7 +1752,7 @@ def demo_order(
 
 @app.post("/api/n8n/delayed-exceptions")
 def scan_delayed(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)
+    x_n8n_secret: Annotated[str | None, Header()] = None, *, db: Annotated[Session, Depends(get_db)]
 ):
     from app.services import create_approval
 

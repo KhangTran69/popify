@@ -7,7 +7,6 @@ from sqlalchemy.orm import aliased
 
 from app.models import ActionExecution, Approval, Case, Delivery, ExecutionReconciliation, utcnow
 
-
 RECOVERY_CATEGORIES = ("pending", "waiting", "eligible", "exhausted", "stale", "uncertain", "blocked")
 RECOVERY_PRIORITY = {
     "uncertain": 0,
@@ -56,7 +55,7 @@ def recovery_union(now=None):
     latest_reconciliation = aliased(ExecutionReconciliation)
     successor_reconciliation = aliased(ExecutionReconciliation)
     prior_execution_keys = select(
-        (literal("approval:") + cast(prior_revision.id, String))
+        literal("approval:") + cast(prior_revision.id, String)
     ).where(
         prior_revision.subject_type == Approval.subject_type,
         prior_revision.subject_id == Approval.subject_id,
@@ -131,7 +130,7 @@ def recovery_counts(db, now=None):
     rows = db.execute(
         select(view.c.category, func.count()).group_by(view.c.category)
     ).all()
-    result = {category: 0 for category in RECOVERY_CATEGORIES}
+    result = dict.fromkeys(RECOVERY_CATEGORIES, 0)
     result.update(dict(rows))
     result["total"] = sum(result.values())
     return result

@@ -5,10 +5,10 @@ persisted-state interpretation. This module never mutates an approval.
 """
 
 from app.models import Approval, utcnow
-from app.services import approval_freshness_differences, as_utc, prior_terminal_execution
+from app.outcome import approval_outcome_issue
 from app.preview_scenarios import SCENARIO_GUIDANCE, unresolved_related_approvals
 from app.record_journey import journey_event
-from app.outcome import approval_outcome_issue
+from app.services import approval_freshness_differences, as_utc, prior_terminal_execution
 
 
 def build_scenario_view(db, scenario):
