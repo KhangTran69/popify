@@ -43,41 +43,65 @@ from app.services import (
     create_approval as service_create_approval,
 )
 
-engine = create_engine(
-    "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-)
+engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
 TestingSession = sessionmaker(bind=engine, expire_on_commit=False)
 Base.metadata.create_all(engine)
 
 
 def create_approval(db, kind, subject_type, subject_id, action, facts, revision=None):
     """Give legacy service tests coherent source rows for freshness validation."""
-    if subject_type == "order" and action == "review_delayed_order" and not db.get(Order, subject_id):
+    if (
+        subject_type == "order"
+        and action == "review_delayed_order"
+        and not db.get(Order, subject_id)
+    ):
         order = Order(
-            id=subject_id, shop_domain="test.myshopify.com", external_id=f"test-{subject_id}",
-            order_number=f"#{subject_id}", email="test@example.test", currency="USD",
-            total="12.00", fulfillment_status="unfulfilled", financial_status="paid",
-            created_at=utcnow() - timedelta(hours=72), source_updated_at=utcnow(), payload={},
+            id=subject_id,
+            shop_domain="test.myshopify.com",
+            external_id=f"test-{subject_id}",
+            order_number=f"#{subject_id}",
+            email="test@example.test",
+            currency="USD",
+            total="12.00",
+            fulfillment_status="unfulfilled",
+            financial_status="paid",
+            created_at=utcnow() - timedelta(hours=72),
+            source_updated_at=utcnow(),
+            payload={},
         )
         db.add(order)
         db.flush()
     if subject_type == "case" and not db.get(Case, subject_id):
         order = Order(
-            shop_domain="test.myshopify.com", external_id=f"case-order-{subject_id}",
-            order_number=f"#CASE-{subject_id}", email="test@example.test", currency="USD",
-            total="12.00", fulfillment_status="unfulfilled", financial_status="paid",
-            created_at=utcnow() - timedelta(hours=72), source_updated_at=utcnow(), payload={},
+            shop_domain="test.myshopify.com",
+            external_id=f"case-order-{subject_id}",
+            order_number=f"#CASE-{subject_id}",
+            email="test@example.test",
+            currency="USD",
+            total="12.00",
+            fulfillment_status="unfulfilled",
+            financial_status="paid",
+            created_at=utcnow() - timedelta(hours=72),
+            source_updated_at=utcnow(),
+            payload={},
         )
         db.add(order)
         db.flush()
         category = facts.get("category", "other")
-        db.add(Case(
-            id=subject_id, order_id=order.id, order_ref=order.order_number,
-            customer_email=order.email, message=facts.get("customer_message", "Synthetic inquiry"),
-            category=category, confidence=facts.get("confidence", 80),
-            draft=facts.get("draft", "Synthetic reviewed draft"), status="needs_review",
-            missing_info=facts.get("missing_info", ""),
-        ))
+        db.add(
+            Case(
+                id=subject_id,
+                order_id=order.id,
+                order_ref=order.order_number,
+                customer_email=order.email,
+                message=facts.get("customer_message", "Synthetic inquiry"),
+                category=category,
+                confidence=facts.get("confidence", 80),
+                draft=facts.get("draft", "Synthetic reviewed draft"),
+                status="needs_review",
+                missing_info=facts.get("missing_info", ""),
+            )
+        )
         db.flush()
     source_order = None
     if subject_type == "order":
@@ -95,7 +119,9 @@ def create_approval(db, kind, subject_type, subject_id, action, facts, revision=
         source_order.fulfillment_status = source_order.fulfillment_status or "unfulfilled"
         source_order.financial_status = source_order.financial_status or "paid"
         source_order.created_at = source_order.created_at or (utcnow() - timedelta(hours=72))
-        if action == "review_delayed_order" and source_order.created_at > utcnow() - timedelta(hours=settings.order_delay_hours + 1):
+        if action == "review_delayed_order" and source_order.created_at > utcnow() - timedelta(
+            hours=settings.order_delay_hours + 1
+        ):
             source_order.created_at = utcnow() - timedelta(hours=settings.order_delay_hours + 2)
         source_order.source_updated_at = source_order.source_updated_at or utcnow()
         source_order.payload = source_order.payload or {}
@@ -153,9 +179,7 @@ def run_due(db, approval):
 
 
 def sig(raw, secret="test-secret"):
-    return base64.b64encode(
-        hmac.new(secret.encode(), raw, hashlib.sha256).digest()
-    ).decode()
+    return base64.b64encode(hmac.new(secret.encode(), raw, hashlib.sha256).digest()).decode()
 
 
 def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
@@ -197,9 +221,7 @@ def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
         == 400
     )
     with TestingSession() as db:
-        delivery = db.scalar(
-            select(Delivery).where(Delivery.webhook_id == "delivery-1")
-        )
+        delivery = db.scalar(select(Delivery).where(Delivery.webhook_id == "delivery-1"))
         assert delivery.status == "received"
         assert db.scalar(select(Order).where(Order.external_id == "1")) is None
         process_delivery(db, delivery.id)
@@ -220,12 +242,21 @@ def test_isolated_preview_blocks_workflow_and_webhook_routes(monkeypatch):
 def test_delayed_order_scan_is_bounded_and_continues_without_starvation():
     with TestingSession() as db:
         for i in range(105):
-            db.add(Order(
-                shop_domain="scan.test", external_id=f"scan-{i}", order_number=f"#SCAN-{i}",
-                email="scan@example.test", currency="USD", total="1.00",
-                fulfillment_status="unfulfilled", financial_status="paid",
-                created_at=utcnow() - timedelta(days=3), source_updated_at=utcnow(), payload={},
-            ))
+            db.add(
+                Order(
+                    shop_domain="scan.test",
+                    external_id=f"scan-{i}",
+                    order_number=f"#SCAN-{i}",
+                    email="scan@example.test",
+                    currency="USD",
+                    total="1.00",
+                    fulfillment_status="unfulfilled",
+                    financial_status="paid",
+                    created_at=utcnow() - timedelta(days=3),
+                    source_updated_at=utcnow(),
+                    payload={},
+                )
+            )
         db.commit()
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
     first = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
@@ -233,11 +264,14 @@ def test_delayed_order_scan_is_bounded_and_continues_without_starvation():
     second = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
     assert second["open_delayed_orders"] == 5 and second["delayed_scan_has_more"] is False
     with TestingSession() as db:
-        assert db.scalar(
-            select(func.count()).select_from(Approval).where(
-                Approval.proposed_action == "review_delayed_order"
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Approval)
+                .where(Approval.proposed_action == "review_delayed_order")
             )
-        ) == 105
+            == 105
+        )
 
 
 def test_preview_settings_ignore_dotenv_and_integration_environment(monkeypatch):
@@ -340,9 +374,7 @@ def test_support_draft_uses_known_facts_and_policy():
 
 def test_approval_idempotence_and_retry():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 99, "send_reply", {"draft": "hello"}
-        )
+        approval = create_approval(db, "support", "case", 99, "send_reply", {"draft": "hello"})
         first = decide_approval(db, approval.id, "approved", "operator")
         assert first.execution_status == "queued"
         assert db.scalar(select(ActionExecution)) is None
@@ -413,7 +445,8 @@ def test_provider_neutral_adapter_receives_reviewed_action_and_stable_key():
         rows = db.scalars(select(ActionExecution)).all()
         assert len(rows) == 1 and rows[0].attempts == 2
         assert [request.idempotency_key for request in adapter.requests] == [
-            f"approval:{approval.id}", f"approval:{approval.id}"
+            f"approval:{approval.id}",
+            f"approval:{approval.id}",
         ]
         assert approval.execution_status == "succeeded"
 
@@ -469,9 +502,7 @@ def test_ineligible_approval_does_not_invoke_adapter(gate):
             return ActionResult("succeeded", "done")
 
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 124, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 124, "send_reply", {"draft": "Reviewed"})
         decision = "rejected" if gate == "rejected" else "approved"
         decide_approval(db, approval.id, decision, "operator")
         adapter = RecordingAdapter()
@@ -489,10 +520,15 @@ def test_ineligible_approval_does_not_invoke_adapter(gate):
         assert adapter.calls == 0
 
 
-@pytest.mark.parametrize("gate", [
-    "replaced-approval", "prior-terminal-execution", "duplicate-terminal-execution",
-    "unsupported-action",
-])
+@pytest.mark.parametrize(
+    "gate",
+    [
+        "replaced-approval",
+        "prior-terminal-execution",
+        "duplicate-terminal-execution",
+        "unsupported-action",
+    ],
+)
 def test_terminal_and_contract_gates_do_not_invoke_adapter(gate):
     class RecordingAdapter:
         calls = 0
@@ -502,9 +538,7 @@ def test_terminal_and_contract_gates_do_not_invoke_adapter(gate):
             return ActionResult("succeeded", "done")
 
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 125, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 125, "send_reply", {"draft": "Reviewed"})
         decide_approval(db, approval.id, "approved", "operator")
         adapter = RecordingAdapter()
 
@@ -523,9 +557,13 @@ def test_terminal_and_contract_gates_do_not_invoke_adapter(gate):
         elif gate == "prior-terminal-execution":
             execute_approved(db, approval, mock_outcome="ambiguous")
             alternate = Approval(
-                kind="exception", subject_type="case", subject_id=approval.subject_id,
-                proposed_action="review_refund_request", status="approved",
-                execution_status="queued", supporting_facts={},
+                kind="exception",
+                subject_type="case",
+                subject_id=approval.subject_id,
+                proposed_action="review_refund_request",
+                status="approved",
+                execution_status="queued",
+                supporting_facts={},
             )
             db.add(alternate)
             db.flush()
@@ -568,12 +606,8 @@ def test_mock_action_adapter_contract_does_not_call_outbound_http(monkeypatch):
 
 def test_unapproved_action_cannot_execute():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 777, "send_reply", {"draft": "hello"}
-        )
-        assert (
-            approval.status == "pending" and approval.execution_status == "not_started"
-        )
+        approval = create_approval(db, "support", "case", 777, "send_reply", {"draft": "hello"})
+        assert approval.status == "pending" and approval.execution_status == "not_started"
         assert (
             db.scalar(
                 select(ActionExecution).where(
@@ -645,9 +679,7 @@ def test_exhausted_failure_is_visible_and_manual_retry_is_idempotent(monkeypatch
 def test_ambiguous_action_outcome_blocks_blind_retry(monkeypatch):
     monkeypatch.setattr(settings, "mock_action_ambiguous", True)
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 987, "send_reply", {"draft": "hello"}
-        )
+        approval = create_approval(db, "support", "case", 987, "send_reply", {"draft": "hello"})
         decide_approval(db, approval.id, "approved", "operator")
         run_due(db, approval)
         assert approval.execution_status == "ambiguous" and approval.attempts == 1
@@ -661,7 +693,11 @@ def test_ambiguous_action_outcome_blocks_blind_retry(monkeypatch):
 def make_ambiguous_approval(subject_id):
     with TestingSession() as db:
         approval = create_approval(
-            db, "support", "case", subject_id, "send_reply",
+            db,
+            "support",
+            "case",
+            subject_id,
+            "send_reply",
             {"draft": "Reviewed synthetic reply", "category": "order_status", "confidence": 80},
         )
         decide_approval(db, approval.id, "approved", "operator")
@@ -683,12 +719,16 @@ def test_reconciliation_records_operator_assertion_without_rewriting_ambiguous_e
     assert response.status_code == 303
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
-        execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
-        reconciliation = db.scalar(select(ExecutionReconciliation).where(
-            ExecutionReconciliation.approval_id == approval_id
-        ))
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+        reconciliation = db.scalar(
+            select(ExecutionReconciliation).where(
+                ExecutionReconciliation.approval_id == approval_id
+            )
+        )
         assert approval.execution_status == "reconciled_completed"
         assert execution.state == "ambiguous" and execution.attempts == 1
         assert reconciliation.actor == "operator"
@@ -700,17 +740,27 @@ def test_reconciliation_records_operator_assertion_without_rewriting_ambiguous_e
     assert "Execution outcome reconciled" in detail.text
 
     # Repeating the same submission is idempotent; a different assertion cannot overwrite it.
-    duplicate = client.post(f"/approvals/{approval_id}/reconcile", data=form, follow_redirects=False)
+    duplicate = client.post(
+        f"/approvals/{approval_id}/reconcile", data=form, follow_redirects=False
+    )
     assert duplicate.status_code == 303
-    conflict = client.post(f"/approvals/{approval_id}/reconcile", data={
-        **form, "outcome": "confirmed_not_executed", "reference": "SYNTH-NO-EXEC-2101",
-    }, follow_redirects=False)
+    conflict = client.post(
+        f"/approvals/{approval_id}/reconcile",
+        data={
+            **form,
+            "outcome": "confirmed_not_executed",
+            "reference": "SYNTH-NO-EXEC-2101",
+        },
+        follow_redirects=False,
+    )
     assert conflict.status_code == 303
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
-        rows = db.scalars(select(ExecutionReconciliation).where(
-            ExecutionReconciliation.approval_id == approval_id
-        ).order_by(ExecutionReconciliation.revision)).all()
+        rows = db.scalars(
+            select(ExecutionReconciliation)
+            .where(ExecutionReconciliation.approval_id == approval_id)
+            .order_by(ExecutionReconciliation.revision)
+        ).all()
         assert len(rows) == 2 and rows[1].outcome == "conflicting_evidence"
         assert rows[1].asserted_outcome == "confirmed_not_executed"
         assert approval.execution_status == "disputed"
@@ -721,14 +771,20 @@ def test_confirmed_nonexecution_requires_fresh_pending_approval_and_never_retrie
     with TestingSession() as db:
         original = db.get(Approval, approval_id)
         reconcile_approval_execution(
-            db, approval_id, "confirmed_not_executed",
+            db,
+            approval_id,
+            "confirmed_not_executed",
             "Synthetic review confirms no mock action was recorded.",
-            "SYNTH-REVIEW-2102", "operator", synthetic=True,
+            "SYNTH-REVIEW-2102",
+            "operator",
+            synthetic=True,
         )
         assert original.execution_status == "reconciled_not_executed"
-        original_execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
+        original_execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
         assert original_execution.state == "ambiguous"
         replacement = refresh_approval(db, approval_id, "operator")
         replacement_id = replacement.id
@@ -742,9 +798,11 @@ def test_confirmed_nonexecution_requires_fresh_pending_approval_and_never_retrie
         execute_approved(db, replacement)
         db.commit()
         assert replacement.execution_status == "succeeded"
-        original_execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
+        original_execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
         assert original_execution.state == "ambiguous" and original_execution.attempts == 1
         rows, _, _, _ = __import__("app.recovery", fromlist=["recovery_page"]).recovery_page(db)
         assert all(row["record_id"] != approval_id for row in rows)
@@ -753,21 +811,29 @@ def test_confirmed_nonexecution_requires_fresh_pending_approval_and_never_retrie
 def test_unknown_reconciliation_keeps_approval_uncertain_and_blocks_recovery_actions():
     token = sign_in()
     approval_id = make_ambiguous_approval(2103)
-    response = client.post(f"/approvals/{approval_id}/reconcile", data={
-        "csrf_token": token,
-        "outcome": "still_unknown",
-        "explanation": "Available synthetic information cannot confirm either outcome.",
-        "reference": "",
-    }, follow_redirects=False)
+    response = client.post(
+        f"/approvals/{approval_id}/reconcile",
+        data={
+            "csrf_token": token,
+            "outcome": "still_unknown",
+            "explanation": "Available synthetic information cannot confirm either outcome.",
+            "reference": "",
+        },
+        follow_redirects=False,
+    )
     assert response.status_code == 303
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
         assert approval.execution_status == "ambiguous"
-        rows, _, _, _ = __import__("app.recovery", fromlist=["recovery_page"]).recovery_page(db, category="uncertain")
+        rows, _, _, _ = __import__("app.recovery", fromlist=["recovery_page"]).recovery_page(
+            db, category="uncertain"
+        )
         assert any(row["record_id"] == approval_id for row in rows)
         with pytest.raises(ValueError, match="Only a pending, stale"):
             refresh_approval(db, approval_id, "operator")
-    retry_response = client.post(f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False)
+    retry_response = client.post(
+        f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False
+    )
     assert retry_response.status_code == 409
     detail = client.get(f"/approvals/{approval_id}")
     assert "Current conclusion · still unknown" in detail.text
@@ -800,10 +866,13 @@ def test_preview_scenario_page_shows_correlated_journey_and_reconciliation_form(
     assert "Mock execution: ambiguous after 1 attempt." in page.text
     result = client.post(
         f"/approvals/{approval_id}/reconcile?from_scenario={approval_id}",
-        data={"csrf_token": token, "scenario_id": approval_id,
-              "outcome": "still_unknown",
-              "explanation": "Synthetic evidence leaves the outcome unknown.",
-              "reference": ""},
+        data={
+            "csrf_token": token,
+            "scenario_id": approval_id,
+            "outcome": "still_unknown",
+            "explanation": "Synthetic evidence leaves the outcome unknown.",
+            "reference": "",
+        },
         follow_redirects=False,
     )
     assert result.status_code == 303
@@ -820,10 +889,13 @@ def test_preview_scenario_page_shows_correlated_journey_and_reconciliation_form(
         confirmed_id = confirmed.id
     reconciled = client.post(
         f"/approvals/{confirmed_id}/reconcile?from_scenario={confirmed_id}",
-        data={"csrf_token": token, "scenario_id": confirmed_id,
-              "outcome": "confirmed_not_executed",
-              "explanation": "Synthetic review confirms no mock execution was saved.",
-              "reference": "SYNTH-FRESH-APPROVAL"},
+        data={
+            "csrf_token": token,
+            "scenario_id": confirmed_id,
+            "outcome": "confirmed_not_executed",
+            "explanation": "Synthetic review confirms no mock execution was saved.",
+            "reference": "SYNTH-FRESH-APPROVAL",
+        },
         follow_redirects=False,
     )
     assert reconciled.headers["location"] == f"/demo/scenarios/{confirmed_id}"
@@ -833,16 +905,20 @@ def test_preview_scenario_page_shows_correlated_journey_and_reconciliation_form(
     assert 'id="approval-actions"' in reconciled_detail
     replacement = client.post(
         f"/approvals/{confirmed_id}/refresh?from_scenario={confirmed_id}",
-        data={"csrf_token": token}, follow_redirects=False,
+        data={"csrf_token": token},
+        follow_redirects=False,
     )
     assert replacement.status_code == 303
     assert replacement.headers["location"].startswith("/demo/scenarios/")
     replacement_page = client.get(replacement.headers["location"])
-    assert "Review the evidence and approve or reject the pending decision." in replacement_page.text
+    assert (
+        "Review the evidence and approve or reject the pending decision." in replacement_page.text
+    )
     replacement_id = int(replacement.headers["location"].rsplit("/", 1)[1])
     completed = client.post(
         f"/approvals/{replacement_id}/decision?from_scenario={replacement_id}",
-        data={"csrf_token": token, "decision": "approved"}, follow_redirects=False,
+        data={"csrf_token": token, "decision": "approved"},
+        follow_redirects=False,
     )
     assert completed.status_code == 303
     result_page = client.get(completed.headers["location"])
@@ -850,7 +926,9 @@ def test_preview_scenario_page_shows_correlated_journey_and_reconciliation_form(
     assert f"Approval #{confirmed_id} has a persisted ambiguous execution" in result_page.text
     assert f"Approval #{replacement_id} then captured fresh evidence" in result_page.text
     assert "No provider or live workflow was called" not in result_page.text
-    assert f"Original ambiguous execution and assertion · approval #{confirmed_id}" in result_page.text
+    assert (
+        f"Original ambiguous execution and assertion · approval #{confirmed_id}" in result_page.text
+    )
     assert f"Fresh decision and saved result · approval #{replacement_id}" in result_page.text
 
     # New contradictory evidence on the original attempt supersedes the earlier
@@ -858,10 +936,13 @@ def test_preview_scenario_page_shows_correlated_journey_and_reconciliation_form(
     # reviewer must no longer see the overall recovery as cleanly complete.
     disputed = client.post(
         f"/approvals/{confirmed_id}/reconcile?from_scenario={replacement_id}",
-        data={"csrf_token": token, "scenario_id": replacement_id,
-              "outcome": "confirmed_completed",
-              "explanation": "Later synthetic evidence contradicts the earlier assertion.",
-              "reference": "SYNTH-CONFLICT"},
+        data={
+            "csrf_token": token,
+            "scenario_id": replacement_id,
+            "outcome": "confirmed_completed",
+            "explanation": "Later synthetic evidence contradicts the earlier assertion.",
+            "reference": "SYNTH-CONFLICT",
+        },
         follow_redirects=False,
     )
     assert disputed.status_code == 303
@@ -946,8 +1027,14 @@ def test_preview_scenario_approval_revision_pager_labels_match_direction(monkeyp
 
     first_page = client.get(f"/demo/scenarios/{original_id}?revision_page=1")
     older_page = client.get(f"/demo/scenarios/{original_id}?revision_page=2")
-    assert 'href="?revision_page=2&amp;reconciliation_page=1&amp;audit_page=1">Older revisions</a>' in first_page.text
-    assert 'href="?revision_page=1&amp;reconciliation_page=1&amp;audit_page=1">Newer revisions</a>' in older_page.text
+    assert (
+        'href="?revision_page=2&amp;reconciliation_page=1&amp;audit_page=1">Older revisions</a>'
+        in first_page.text
+    )
+    assert (
+        'href="?revision_page=1&amp;reconciliation_page=1&amp;audit_page=1">Newer revisions</a>'
+        in older_page.text
+    )
     assert f"Current approval #{previous.id}" in older_page.text
 
 
@@ -972,9 +1059,7 @@ def test_execution_is_bound_to_reviewed_action_and_evidence():
 
 def test_terminal_execution_contract_mismatch_is_not_reported_as_success():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 441, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 441, "send_reply", {"draft": "Reviewed"})
         decide_approval(db, approval.id, "approved", "operator")
         run_due(db, approval)
         execution = db.scalar(select(ActionExecution))
@@ -1032,9 +1117,7 @@ def test_changed_evidence_is_reported_as_a_worker_failure():
 def test_changed_pending_evidence_requires_fresh_approval():
     token = sign_in()
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 46, "send_reply", {"draft": "Original"}
-        )
+        approval = create_approval(db, "support", "case", 46, "send_reply", {"draft": "Original"})
         approval.supporting_facts = {"draft": "Changed"}
         db.commit()
         approval_id = approval.id
@@ -1052,9 +1135,7 @@ def test_changed_pending_evidence_requires_fresh_approval():
 
 def test_order_financial_state_change_invalidates_support_approval():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 462, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 462, "send_reply", {"draft": "Reviewed"})
         case = db.get(Case, 462)
         db.get(Order, case.order_id).financial_status = "refunded"
         db.flush()
@@ -1113,9 +1194,7 @@ def test_replacement_revision_increments_when_reviewed_action_changes():
 def test_approved_stale_evidence_is_blocked_and_preserves_attempt_history(monkeypatch):
     monkeypatch.setattr(settings, "mock_action_failures", 1)
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 461, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 461, "send_reply", {"draft": "Reviewed"})
         decide_approval(db, approval.id, "approved", "operator")
         decision_at = approval.decision_at
         actor = approval.actor
@@ -1137,25 +1216,44 @@ def test_approved_stale_evidence_is_blocked_and_preserves_attempt_history(monkey
 def test_legacy_approval_can_be_replaced_without_rewriting_its_decision():
     with TestingSession() as db:
         order = Order(
-            shop_domain="legacy.test", external_id="legacy-approval-order",
-            order_number="#LEGACY", email="legacy@example.test", currency="USD",
-            total="20.00", fulfillment_status="unfulfilled", financial_status="paid",
-            created_at=utcnow() - timedelta(days=2), source_updated_at=utcnow(), payload={},
+            shop_domain="legacy.test",
+            external_id="legacy-approval-order",
+            order_number="#LEGACY",
+            email="legacy@example.test",
+            currency="USD",
+            total="20.00",
+            fulfillment_status="unfulfilled",
+            financial_status="paid",
+            created_at=utcnow() - timedelta(days=2),
+            source_updated_at=utcnow(),
+            payload={},
         )
         db.add(order)
         db.flush()
         case = Case(
-            order_id=order.id, order_ref=order.order_number, customer_email=order.email,
-            message="Legacy historical request", category="order_status", confidence=80,
-            draft="Legacy historical draft", status="needs_review",
+            order_id=order.id,
+            order_ref=order.order_number,
+            customer_email=order.email,
+            message="Legacy historical request",
+            category="order_status",
+            confidence=80,
+            draft="Legacy historical draft",
+            status="needs_review",
         )
         db.add(case)
         db.flush()
         legacy = Approval(
-            kind="support", subject_type="case", subject_id=case.id,
-            proposed_action="send_reply", supporting_facts={"draft":"Legacy historical draft"},
-            evidence_hash=None, status="approved", actor="legacy-operator",
-            decision_at=utcnow(), execution_status="evidence_changed", attempts=2,
+            kind="support",
+            subject_type="case",
+            subject_id=case.id,
+            proposed_action="send_reply",
+            supporting_facts={"draft": "Legacy historical draft"},
+            evidence_hash=None,
+            status="approved",
+            actor="legacy-operator",
+            decision_at=utcnow(),
+            execution_status="evidence_changed",
+            attempts=2,
         )
         db.add(legacy)
         db.flush()
@@ -1171,9 +1269,7 @@ def test_legacy_approval_can_be_replaced_without_rewriting_its_decision():
 
 def test_approval_freshness_detects_subsecond_source_timestamp_change():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 466, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 466, "send_reply", {"draft": "Reviewed"})
         case = db.get(Case, 466)
         order = db.get(Order, case.order_id)
         order.source_updated_at = order.source_updated_at + timedelta(microseconds=1)
@@ -1187,9 +1283,7 @@ def test_approval_freshness_detects_subsecond_source_timestamp_change():
 def test_replaced_stale_revision_leaves_actionable_recovery_queue_and_counts():
     sign_in()
     with TestingSession() as db:
-        original = create_approval(
-            db, "support", "case", 467, "send_reply", {"draft": "Old draft"}
-        )
+        original = create_approval(db, "support", "case", 467, "send_reply", {"draft": "Old draft"})
         original.status = "approved"
         original.execution_status = "evidence_changed"
         db.get(Case, 467).draft = "Updated grounded draft"
@@ -1237,7 +1331,11 @@ def test_action_recovery_filters_separate_scheduled_stale_and_uncertain_states()
         response = client.get(f"/queues/failures?status={filter_name}")
         assert response.status_code == 200
         assert f"#{ids[expected]} · exception" in response.text
-        assert all(f"#{record_id} · exception" not in response.text for state, record_id in ids.items() if state != expected)
+        assert all(
+            f"#{record_id} · exception" not in response.text
+            for state, record_id in ids.items()
+            if state != expected
+        )
 
 
 def test_preview_approval_persists_local_mock_result_without_workflow(monkeypatch):
@@ -1272,9 +1370,7 @@ def test_preview_approval_persists_local_mock_result_without_workflow(monkeypatc
 
 def test_unregistered_action_contract_is_blocked():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 47, "delete_order", {"reason": "invalid"}
-        )
+        approval = create_approval(db, "support", "case", 47, "delete_order", {"reason": "invalid"})
         decide_approval(db, approval.id, "approved", "operator")
         run_due(db, approval)
         assert approval.execution_status == "invalid_action"
@@ -1356,18 +1452,13 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
         )
         assert case.order_id is not None
         approvals = db.scalars(
-            select(Approval).where(
-                Approval.subject_type == "case", Approval.subject_id == case.id
-            )
+            select(Approval).where(Approval.subject_type == "case", Approval.subject_id == case.id)
         ).all()
         assert {a.proposed_action for a in approvals} == {
             "send_reply",
             "review_refund_request",
         }
-        assert all(
-            a.status == "pending" and a.execution_status == "not_started"
-            for a in approvals
-        )
+        assert all(a.status == "pending" and a.execution_status == "not_started" for a in approvals)
 
 
 def test_exhausted_delivery_visible_and_manual_retry(monkeypatch):
@@ -1403,10 +1494,7 @@ def test_exhausted_delivery_visible_and_manual_retry(monkeypatch):
             and delivery.status == "processed"
             and delivery.attempts == 4
         )
-        assert (
-            db.scalar(select(Order).where(Order.external_id == "recovered-1"))
-            is not None
-        )
+        assert db.scalar(select(Order).where(Order.external_id == "recovered-1")) is not None
 
 
 def test_delivery_retry_requires_operator():
@@ -1459,9 +1547,7 @@ def test_authenticated_dashboard_and_failed_delivery_detail_render():
 def sign_in():
     import re
 
-    token = re.search(
-        r'name="csrf_token" value="([^"]+)', client.get("/login").text
-    ).group(1)
+    token = re.search(r'name="csrf_token" value="([^"]+)', client.get("/login").text).group(1)
     result = client.post(
         "/login",
         data={
@@ -1623,9 +1709,7 @@ def test_guided_demo_requires_auth_and_csrf_and_runs_n8n(monkeypatch):
         return SimpleNamespace(raise_for_status=lambda: None)
 
     monkeypatch.setattr(main.httpx, "post", fake_post)
-    result = client.post(
-        f"{run_url}/run/order", data={"csrf_token": token}, follow_redirects=False
-    )
+    result = client.post(f"{run_url}/run/order", data={"csrf_token": token}, follow_redirects=False)
     assert result.status_code == 303
     assert calls == [(f"{settings.n8n_base_url}/webhook/commerceops/orders/process", 15)]
     with TestingSession() as db:
@@ -1635,26 +1719,18 @@ def test_guided_demo_requires_auth_and_csrf_and_runs_n8n(monkeypatch):
             select(Audit).where(Audit.event == "guided_demo_triggered").order_by(Audit.id.desc())
         )
         assert event.correlation_id == correlation_id
-    assert client.post(
-        f"{run_url}/run/order", data={"csrf_token": "wrong"}
-    ).status_code == 403
+    assert client.post(f"{run_url}/run/order", data={"csrf_token": "wrong"}).status_code == 403
 
 
 def test_support_request_key_conflict_in_service():
     from app.services import queue_support
 
     with TestingSession() as db:
-        first = queue_support(
-            db, "Where is my order?", "#X", "a@example.test", "request-1"
-        )
-        again = queue_support(
-            db, "Where is my order?", "#X", "A@example.test", "request-1"
-        )
+        first = queue_support(db, "Where is my order?", "#X", "a@example.test", "request-1")
+        again = queue_support(db, "Where is my order?", "#X", "A@example.test", "request-1")
         assert first.id == again.id
         with pytest.raises(SupportRequestKeyConflict):
-            queue_support(
-                db, "Refund me", "#X", "a@example.test", "request-1"
-            )
+            queue_support(db, "Refund me", "#X", "a@example.test", "request-1")
 
 
 def test_configuration_rejects_invalid_mock_and_retry_limits():
@@ -1675,10 +1751,7 @@ def test_csrf_rejects_approval_and_retry_and_demo_mutation():
         ("/approvals/1/retry", {}),
         ("/api/demo/order", {}),
     ]:
-        assert (
-            client.post(endpoint, data={**data, "csrf_token": "wrong"}).status_code
-            == 403
-        )
+        assert client.post(endpoint, data={**data, "csrf_token": "wrong"}).status_code == 403
 
 
 def test_llm_cannot_erase_required_missing_information(monkeypatch):
@@ -1726,9 +1799,7 @@ def test_search_filter_pagination_and_unknown_page():
 def test_queue_context_survives_detail_navigation_and_approval_facts_are_grouped():
     sign_in()
     with TestingSession() as db:
-        order = Order(
-            external_id="context-1", order_number="#CONTEXT-1", payload={}
-        )
+        order = Order(external_id="context-1", order_number="#CONTEXT-1", payload={})
         db.add(order)
         db.flush()
         approval = create_approval(
@@ -1749,7 +1820,10 @@ def test_queue_context_survives_detail_navigation_and_approval_facts_are_grouped
         order_id, approval_id = order.id, approval.id
 
     queue = client.get("/queues/orders?q=CONTEXT&status=unfulfilled&page=1")
-    assert f"/orders/{order_id}?from_queue=orders&amp;q=CONTEXT&amp;status=unfulfilled&amp;page=1" in queue.text
+    assert (
+        f"/orders/{order_id}?from_queue=orders&amp;q=CONTEXT&amp;status=unfulfilled&amp;page=1"
+        in queue.text
+    )
     detail = client.get(
         f"/approvals/{approval_id}?from_queue=approvals&q=send_reply&status=pending&page=2"
     )
@@ -1764,19 +1838,23 @@ def test_approval_snapshots_request_policy_and_delay_evidence():
     sign_in()
     with TestingSession() as db:
         order = Order(
-            external_id="snapshot-1", order_number="#SNAPSHOT-1",
-            email="buyer@example.test", fulfillment_status="unfulfilled",
-            created_at=utcnow() - timedelta(hours=72), payload={},
+            external_id="snapshot-1",
+            order_number="#SNAPSHOT-1",
+            email="buyer@example.test",
+            fulfillment_status="unfulfilled",
+            created_at=utcnow() - timedelta(hours=72),
+            payload={},
         )
         db.add(order)
         db.commit()
-        support = create_support_case(
-            db, "Where is my order?", order.order_number, order.email
+        support = create_support_case(db, "Where is my order?", order.order_number, order.email)
+        approval = db.scalar(
+            select(Approval).where(
+                Approval.subject_type == "case",
+                Approval.subject_id == support.id,
+                Approval.proposed_action == "send_reply",
+            )
         )
-        approval = db.scalar(select(Approval).where(
-            Approval.subject_type == "case", Approval.subject_id == support.id,
-            Approval.proposed_action == "send_reply",
-        ))
         assert approval.supporting_facts["customer_message"] == "Where is my order?"
         assert approval.supporting_facts["policy"] == settings.store_policies["order_status"]
         support_id = approval.id
@@ -1792,10 +1870,13 @@ def test_approval_snapshots_request_policy_and_delay_evidence():
     )
     assert response.status_code == 200
     with TestingSession() as db:
-        delayed = db.scalar(select(Approval).where(
-            Approval.subject_type == "order", Approval.subject_id == order_id,
-            Approval.proposed_action == "review_delayed_order",
-        ))
+        delayed = db.scalar(
+            select(Approval).where(
+                Approval.subject_type == "order",
+                Approval.subject_id == order_id,
+                Approval.proposed_action == "review_delayed_order",
+            )
+        )
         assert delayed.supporting_facts["hours_threshold"] == settings.order_delay_hours
         delay_id = delayed.id
     delay_page = client.get(f"/approvals/{delay_id}").text
@@ -1811,21 +1892,32 @@ def test_navigation_survives_decision_retry_and_related_links():
         db.add(order)
         db.flush()
         approval = create_approval(
-            db, "exception", "order", order.id, "review_delayed_order",
+            db,
+            "exception",
+            "order",
+            order.id,
+            "review_delayed_order",
             {"order_number": order.order_number, "hours_threshold": 48},
         )
         db.commit()
         approval_id, order_id = approval.id, order.id
     context = "?from_queue=approvals&q=review&status=pending&page=1"
     detail = client.get(f"/approvals/{approval_id}{context}").text
-    assert f"/orders/{order_id}?from_queue=approvals&amp;q=review&amp;status=pending&amp;page=1" in detail
+    assert (
+        f"/orders/{order_id}?from_queue=approvals&amp;q=review&amp;status=pending&amp;page=1"
+        in detail
+    )
     response = client.post(
         f"/approvals/{approval_id}/decision{context}",
-        data={"csrf_token": token, "decision": "approved"}, follow_redirects=False,
+        data={"csrf_token": token, "decision": "approved"},
+        follow_redirects=False,
     )
     assert response.status_code == 303
     assert response.headers["location"] == f"/approvals/{approval_id}{context}"
-    assert 'href="/queues/approvals?q=review&amp;status=pending&amp;page=1"' in client.get(response.headers["location"]).text
+    assert (
+        'href="/queues/approvals?q=review&amp;status=pending&amp;page=1"'
+        in client.get(response.headers["location"]).text
+    )
 
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
@@ -1837,13 +1929,16 @@ def test_navigation_survives_decision_retry_and_related_links():
     assert "Eligible on the next worker run after requeue" in failure_page
     retried = client.post(
         f"/approvals/{approval_id}/retry{failure_context}",
-        data={"csrf_token": token}, follow_redirects=False,
+        data={"csrf_token": token},
+        follow_redirects=False,
     )
     assert retried.headers["location"] == f"/approvals/{approval_id}{failure_context}"
     changed_context = "?from_queue=failures&q=review&status=evidence_changed&page=1"
     changed_page = client.get(f"/approvals/{approval_id}{changed_context}").text
     assert 'href="/queues/failures?q=review&amp;status=evidence_changed&amp;page=1"' in changed_page
-    invalid = client.get(f"/approvals/{approval_id}?from_queue=//evil.test&status=exhausted&page=-1").text
+    invalid = client.get(
+        f"/approvals/{approval_id}?from_queue=//evil.test&status=exhausted&page=-1"
+    ).text
     assert 'href="/queues/approvals"' in invalid
 
 
@@ -1854,11 +1949,16 @@ def test_record_journey_is_readable_paginated_and_preserves_queue_context():
         db.add(order)
         db.flush()
         for index in range(45):
-            db.add(Audit(
-                correlation_id="journey:1", entity_type="order", entity_id=order.id,
-                event="approval_requested" if index == 44 else "order_updated",
-                actor="worker", details={"sequence": index},
-            ))
+            db.add(
+                Audit(
+                    correlation_id="journey:1",
+                    entity_type="order",
+                    entity_id=order.id,
+                    event="approval_requested" if index == 44 else "order_updated",
+                    actor="worker",
+                    details={"sequence": index},
+                )
+            )
         db.commit()
         order_id = order.id
     context = "from_queue=orders&q=JOURNEY&status=unfulfilled&page=2"
@@ -1870,7 +1970,7 @@ def test_record_journey_is_readable_paginated_and_preserves_queue_context():
     assert f"?{context.replace('&', '&amp;')}&amp;journey_page=2" in first.text
     older = client.get(f"/orders/{order_id}?{context}&journey_page=2")
     assert "Page 2 of 2" in older.text
-    assert f'/orders/{order_id}?{context.replace("&", "&amp;")}' in older.text
+    assert f"/orders/{order_id}?{context.replace('&', '&amp;')}" in older.text
 
 
 def test_order_journey_reaches_cases_and_approvals_beyond_old_caps():
@@ -1881,24 +1981,41 @@ def test_order_journey_reaches_cases_and_approvals_beyond_old_caps():
         db.flush()
         first_approval_id = None
         for index in range(105):
-            support = Case(order_id=order.id, message=f"Synthetic request {index}", status="needs_review")
+            support = Case(
+                order_id=order.id, message=f"Synthetic request {index}", status="needs_review"
+            )
             db.add(support)
             db.flush()
-            approval = Approval(kind="support", subject_type="case", subject_id=support.id,
-                                proposed_action="send_reply", status="pending")
+            approval = Approval(
+                kind="support",
+                subject_type="case",
+                subject_id=support.id,
+                proposed_action="send_reply",
+                status="pending",
+            )
             db.add(approval)
             db.flush()
             if index == 0:
                 first_approval_id = approval.id
-            db.add(Audit(correlation_id=f"large-journey:{index}", entity_type="case",
-                         entity_id=support.id, event="inquiry_queued", actor="system", details={}))
+            db.add(
+                Audit(
+                    correlation_id=f"large-journey:{index}",
+                    entity_type="case",
+                    entity_id=support.id,
+                    event="inquiry_queued",
+                    actor="system",
+                    details={},
+                )
+            )
         db.commit()
         order_id = order.id
 
     first = client.get(f"/orders/{order_id}?from_queue=orders&q=LARGE&page=2")
     assert "Related approvals · 105 total" in first.text
     assert "Page 1 of 6" in first.text
-    oldest = client.get(f"/orders/{order_id}?from_queue=orders&q=LARGE&page=2&related_page=6&journey_page=3")
+    oldest = client.get(
+        f"/orders/{order_id}?from_queue=orders&q=LARGE&page=2&related_page=6&journey_page=3"
+    )
     assert f"/approvals/{first_approval_id}?from_queue=orders&amp;q=LARGE&amp;page=2" in oldest.text
     assert "Page 6 of 6" in oldest.text
     assert "Page 3 of 3" in oldest.text
@@ -1908,9 +2025,7 @@ def test_guided_rejection_stops_outcome_and_links_back_to_run():
     from app.models import Case
 
     token = sign_in()
-    started = client.post(
-        "/demo/start", data={"csrf_token": token}, follow_redirects=False
-    )
+    started = client.post("/demo/start", data={"csrf_token": token}, follow_redirects=False)
     delivery_id = int(started.headers["location"].rsplit("/", 1)[1])
     with TestingSession() as db:
         delivery = db.get(Delivery, delivery_id)
@@ -1918,24 +2033,34 @@ def test_guided_rejection_stops_outcome_and_links_back_to_run():
         order = Order(
             shop_domain=delivery.shop_domain,
             external_id=str(delivery.payload["id"]),
-            order_number=delivery.payload["name"], payload={},
+            order_number=delivery.payload["name"],
+            payload={},
         )
         db.add(order)
         db.flush()
         create_approval(
-            db, "exception", "order", order.id, "review_delayed_order",
+            db,
+            "exception",
+            "order",
+            order.id,
+            "review_delayed_order",
             {"order_number": order.order_number},
         )
         case = Case(
-            message="Where is my order?", status="needs_review",
-            request_key=f"guided-support:{delivery_id}", order_id=order.id,
+            message="Where is my order?",
+            status="needs_review",
+            request_key=f"guided-support:{delivery_id}",
+            order_id=order.id,
         )
         db.add(case)
         db.flush()
         reply = create_approval(
-            db, "support", "case", case.id, "send_reply",
-            {"order_number": order.order_number,
-             "correlation_id": f"guided-support:{delivery_id}"},
+            db,
+            "support",
+            "case",
+            case.id,
+            "send_reply",
+            {"order_number": order.order_number, "correlation_id": f"guided-support:{delivery_id}"},
         )
         db.commit()
         reply_id = reply.id
@@ -1978,10 +2103,7 @@ def test_failed_delivery_waits_until_due(monkeypatch):
 
 
 def test_no_public_support_facts_or_demo_mutations():
-    assert (
-        client.post("/api/support", json={"message": "Where is my order?"}).status_code
-        == 401
-    )
+    assert client.post("/api/support", json={"message": "Where is my order?"}).status_code == 401
     assert client.post("/api/demo/order", data={"csrf_token": "x"}).status_code == 401
 
 
@@ -2077,16 +2199,10 @@ def test_manual_requeue_preserves_backoff_and_repeated_click_is_safe(kind):
         model = type(row)
     endpoint = f"/{prefix}/{record_id}/retry"
     assert (
-        client.post(
-            endpoint, data={"csrf_token": token}, follow_redirects=False
-        ).status_code
-        == 303
+        client.post(endpoint, data={"csrf_token": token}, follow_redirects=False).status_code == 303
     )
     assert (
-        client.post(
-            endpoint, data={"csrf_token": token}, follow_redirects=False
-        ).status_code
-        == 409
+        client.post(endpoint, data={"csrf_token": token}, follow_redirects=False).status_code == 409
     )
     with TestingSession() as db:
         row = db.get(model, record_id)
@@ -2112,11 +2228,7 @@ def test_exhausted_action_recovers_through_authenticated_route_and_worker():
         a.status = "approved"
         a.execution_status = "exhausted"
         a.attempts = 3
-        db.add(
-            ActionExecution(
-                idempotency_key=f"approval:{a.id}", state="exhausted", attempts=3
-            )
-        )
+        db.add(ActionExecution(idempotency_key=f"approval:{a.id}", state="exhausted", attempts=3))
         db.commit()
         aid = a.id
     response = client.post(
@@ -2125,10 +2237,7 @@ def test_exhausted_action_recovers_through_authenticated_route_and_worker():
     assert response.status_code == 303
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
     for _ in range(2):
-        assert (
-            client.post("/api/n8n/delayed-exceptions", headers=headers).status_code
-            == 200
-        )
+        assert client.post("/api/n8n/delayed-exceptions", headers=headers).status_code == 200
     with TestingSession() as db:
         a = db.get(Approval, aid)
         executions = db.scalars(select(ActionExecution)).all()
@@ -2158,8 +2267,24 @@ def test_dashboard_distinguishes_worker_failure_from_business_completion():
 
     sign_in()
     with TestingSession() as db:
-        db.add(Case(message="retry me", status="failed", attempts=1, next_attempt_at=utcnow() - timedelta(minutes=1)))
-        db.add(Delivery(webhook_id="waiting", topic="orders/create", shop_domain="demo.myshopify.com", payload={}, status="received", received_at=utcnow() - timedelta(minutes=7)))
+        db.add(
+            Case(
+                message="retry me",
+                status="failed",
+                attempts=1,
+                next_attempt_at=utcnow() - timedelta(minutes=1),
+            )
+        )
+        db.add(
+            Delivery(
+                webhook_id="waiting",
+                topic="orders/create",
+                shop_domain="demo.myshopify.com",
+                payload={},
+                status="received",
+                received_at=utcnow() - timedelta(minutes=7),
+            )
+        )
         db.commit()
         main.audit(db, "workflow", 2, "guided_demo_triggered")
         db.commit()
@@ -2226,19 +2351,43 @@ def test_inconsistent_terminal_outcomes_are_visible_and_not_counted_as_success()
         order = Order(external_id="inconsistent-outcomes", order_number="#INCONSISTENT", payload={})
         db.add(order)
         db.flush()
-        missing = Approval(kind="support", subject_type="order", subject_id=order.id,
-                           proposed_action="missing_execution", status="approved", execution_status="succeeded")
-        rejected = Approval(kind="support", subject_type="order", subject_id=order.id,
-                            proposed_action="rejected_execution", status="rejected", execution_status="not_started")
-        completed = Approval(kind="support", subject_type="order", subject_id=order.id,
-                             proposed_action="confirmed_execution", status="approved", execution_status="succeeded")
+        missing = Approval(
+            kind="support",
+            subject_type="order",
+            subject_id=order.id,
+            proposed_action="missing_execution",
+            status="approved",
+            execution_status="succeeded",
+        )
+        rejected = Approval(
+            kind="support",
+            subject_type="order",
+            subject_id=order.id,
+            proposed_action="rejected_execution",
+            status="rejected",
+            execution_status="not_started",
+        )
+        completed = Approval(
+            kind="support",
+            subject_type="order",
+            subject_id=order.id,
+            proposed_action="confirmed_execution",
+            status="approved",
+            execution_status="succeeded",
+        )
         db.add_all([missing, rejected, completed])
         db.flush()
         missing.replacement_approval_id = completed.id
-        db.add_all([
-            ActionExecution(idempotency_key=f"approval:{rejected.id}", state="succeeded", attempts=1),
-            ActionExecution(idempotency_key=f"approval:{completed.id}", state="succeeded", attempts=1),
-        ])
+        db.add_all(
+            [
+                ActionExecution(
+                    idempotency_key=f"approval:{rejected.id}", state="succeeded", attempts=1
+                ),
+                ActionExecution(
+                    idempotency_key=f"approval:{completed.id}", state="succeeded", attempts=1
+                ),
+            ]
+        )
         db.commit()
         missing_id, rejected_id = missing.id, rejected.id
         assert recovery_counts(db)["blocked"] == 2
@@ -2258,8 +2407,14 @@ def test_inconsistent_terminal_outcomes_are_visible_and_not_counted_as_success()
 def test_recovery_workspace_preserves_category_search_and_page_context():
     sign_in()
     with TestingSession() as db:
-        db.add(Case(message="find me", status="failed", attempts=1,
-                    failure_detail="Distinct recovery reason"))
+        db.add(
+            Case(
+                message="find me",
+                status="failed",
+                attempts=1,
+                failure_detail="Distinct recovery reason",
+            )
+        )
         db.commit()
         case_id = db.scalar(select(Case.id))
     response = client.get("/recovery?category=eligible&q=Distinct&page=1")
@@ -2274,16 +2429,35 @@ def test_recovery_workspace_prioritizes_uncertain_pending_then_oldest_actionable
 
     now = utcnow()
     with TestingSession() as db:
-        db.add_all([
-            Approval(kind="support", subject_type="case", subject_id=701,
-                     proposed_action="send_reply", status="approved", execution_status="ambiguous",
-                     created_at=now - timedelta(days=1)),
-            Approval(kind="support", subject_type="case", subject_id=702,
-                     proposed_action="send_reply", status="pending", execution_status="not_started",
-                     created_at=now - timedelta(days=4)),
-            Case(message="waiting older", status="failed", attempts=1,
-                 next_attempt_at=now + timedelta(minutes=4), created_at=now - timedelta(days=10)),
-        ])
+        db.add_all(
+            [
+                Approval(
+                    kind="support",
+                    subject_type="case",
+                    subject_id=701,
+                    proposed_action="send_reply",
+                    status="approved",
+                    execution_status="ambiguous",
+                    created_at=now - timedelta(days=1),
+                ),
+                Approval(
+                    kind="support",
+                    subject_type="case",
+                    subject_id=702,
+                    proposed_action="send_reply",
+                    status="pending",
+                    execution_status="not_started",
+                    created_at=now - timedelta(days=4),
+                ),
+                Case(
+                    message="waiting older",
+                    status="failed",
+                    attempts=1,
+                    next_attempt_at=now + timedelta(minutes=4),
+                    created_at=now - timedelta(days=10),
+                ),
+            ]
+        )
         db.commit()
         rows, total, _, _ = recovery_page(db, now=now)
     assert total == 3
@@ -2295,14 +2469,30 @@ def test_recovery_marks_new_revision_blocked_when_prior_action_is_ambiguous():
     from app.recovery import recovery_page
 
     with TestingSession() as db:
-        prior = Approval(kind="support", subject_type="case", subject_id=704,
-                         proposed_action="send_reply", revision=1, status="approved",
-                         execution_status="ambiguous")
+        prior = Approval(
+            kind="support",
+            subject_type="case",
+            subject_id=704,
+            proposed_action="send_reply",
+            revision=1,
+            status="approved",
+            execution_status="ambiguous",
+        )
         db.add(prior)
         db.flush()
-        db.add(ActionExecution(idempotency_key=f"approval:{prior.id}", state="ambiguous", attempts=1))
-        db.add(Approval(kind="exception", subject_type="case", subject_id=704,
-                        proposed_action="review_refund_request", revision=2, status="pending"))
+        db.add(
+            ActionExecution(idempotency_key=f"approval:{prior.id}", state="ambiguous", attempts=1)
+        )
+        db.add(
+            Approval(
+                kind="exception",
+                subject_type="case",
+                subject_id=704,
+                proposed_action="review_refund_request",
+                revision=2,
+                status="pending",
+            )
+        )
         db.commit()
         rows, _, _, _ = recovery_page(db, category="blocked")
     blocked = next(row for row in rows if row["label"].startswith("Approval #"))
@@ -2315,11 +2505,19 @@ def test_preview_scenario_uses_request_scoped_outcome_without_mutating_settings(
     from app.preview_scenarios import create_preview_scenario
 
     monkeypatch.setattr(settings, "preview_mode", True)
-    before = (settings.mock_action_failures, settings.mock_action_ambiguous, settings.max_action_attempts)
+    before = (
+        settings.mock_action_failures,
+        settings.mock_action_ambiguous,
+        settings.max_action_attempts,
+    )
     with TestingSession() as db:
         approval = create_preview_scenario(db, "ambiguous")
         assert approval.execution_status == "ambiguous"
-    assert before == (settings.mock_action_failures, settings.mock_action_ambiguous, settings.max_action_attempts)
+    assert before == (
+        settings.mock_action_failures,
+        settings.mock_action_ambiguous,
+        settings.max_action_attempts,
+    )
 
 
 def test_preview_exhaustion_recovery_runs_one_explicit_attempt_and_persists_result(monkeypatch):
@@ -2334,28 +2532,44 @@ def test_preview_exhaustion_recovery_runs_one_explicit_attempt_and_persists_resu
         approval = create_preview_scenario(db, "exhausted")
         approval_id = approval.id
         budget = settings.max_action_attempts
-        execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
         assert approval.attempts == budget
         assert execution.state == "exhausted" and execution.attempts == budget
-        assert db.scalar(select(func.count()).select_from(main.Audit).where(
-            main.Audit.entity_type == "approval", main.Audit.entity_id == approval_id,
-            main.Audit.event == "action_execution_attempt_exhausted",
-        )) == budget
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(main.Audit)
+                .where(
+                    main.Audit.entity_type == "approval",
+                    main.Audit.entity_id == approval_id,
+                    main.Audit.event == "action_execution_attempt_exhausted",
+                )
+            )
+            == budget
+        )
     detail = client.get(f"/approvals/{approval_id}")
     assert "Queue action retry" in detail.text
-    queued = client.post(f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False)
+    queued = client.post(
+        f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False
+    )
     assert queued.status_code == 303
     detail = client.get(queued.headers["location"])
     assert "Run due local mock attempt" in detail.text
-    result = client.post(f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}, follow_redirects=False)
+    result = client.post(
+        f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}, follow_redirects=False
+    )
     assert result.status_code == 303
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
-        execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
         assert approval.execution_status == "succeeded"
         assert approval.attempts == budget + 1
         assert execution.state == "succeeded" and execution.attempts == budget + 1
@@ -2370,31 +2584,43 @@ def test_preview_retry_rejects_attempt_before_persisted_backoff_deadline(monkeyp
     with TestingSession() as db:
         approval = create_preview_scenario(db, "retryable")
         approval_id = approval.id
-        execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
         assert approval.next_attempt_at is not None
         before_attempts = execution.attempts
-    queued = client.post(f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False)
+    queued = client.post(
+        f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False
+    )
     assert queued.status_code == 303
-    early = client.post(f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}, follow_redirects=False)
+    early = client.post(
+        f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}, follow_redirects=False
+    )
     assert early.status_code == 409
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
-        execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
         assert approval.execution_status == "queued"
         assert execution.state == "retryable" and execution.attempts == before_attempts
 
 
 def test_freshness_comparison_shows_reviewed_and_current_draft_values():
     with TestingSession() as db:
-        approval = create_approval(db, "support", "case", 991, "send_reply", {"draft": "Original reply"})
+        approval = create_approval(
+            db, "support", "case", 991, "send_reply", {"draft": "Original reply"}
+        )
         case = db.get(Case, 991)
         case.draft = "Updated reply with current policy"
         db.flush()
-        comparison = next(item for item in approval_freshness_comparison(db, approval) if item["field"] == "Draft")
+        comparison = next(
+            item for item in approval_freshness_comparison(db, approval) if item["field"] == "Draft"
+        )
         assert comparison["reviewed"] == "Original reply"
         assert comparison["current"] == "Updated reply with current policy"
 
@@ -2416,32 +2642,54 @@ def test_replaced_approval_cannot_execute_even_if_original_evidence_returns():
         db.commit()
         assert original.replacement_approval_id == replacement.id
         assert original.execution_status == "superseded"
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{original.id}"
-        )) is None
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{original.id}"
+                )
+            )
+            is None
+        )
 
 
 def test_terminal_execution_blocks_different_approval_kind_for_same_case():
     with TestingSession() as db:
-        original = create_approval(db, "support", "case", 993, "send_reply", {
-            "draft": "first", "category": "refund",
-        })
+        original = create_approval(
+            db,
+            "support",
+            "case",
+            993,
+            "send_reply",
+            {
+                "draft": "first",
+                "category": "refund",
+            },
+        )
         decide_approval(db, original.id, "approved", "operator")
         execute_approved(db, original, mock_outcome="ambiguous")
         case = db.get(Case, original.subject_id)
         alternate = Approval(
-            kind="exception", subject_type="case", subject_id=case.id,
-            proposed_action="review_refund_request", status="approved",
-            execution_status="queued", supporting_facts={},
+            kind="exception",
+            subject_type="case",
+            subject_id=case.id,
+            proposed_action="review_refund_request",
+            status="approved",
+            execution_status="queued",
+            supporting_facts={},
         )
         db.add(alternate)
         db.flush()
         execute_approved(db, alternate)
         db.commit()
         assert alternate.execution_status == "blocked_prior_outcome"
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{alternate.id}"
-        )) is None
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{alternate.id}"
+                )
+            )
+            is None
+        )
 
 
 def test_completed_prior_execution_guidance_does_not_offer_impossible_reconciliation():
@@ -2452,9 +2700,15 @@ def test_completed_prior_execution_guidance_does_not_offer_impossible_reconcilia
         original = create_approval(db, "support", "case", 994, "send_reply", {"draft": "first"})
         decide_approval(db, original.id, "approved", "operator")
         run_due(db, original)
-        alternate = Approval(kind="exception", subject_type="case", subject_id=original.subject_id,
-                             proposed_action="review_refund_request", status="approved",
-                             execution_status="queued", supporting_facts={})
+        alternate = Approval(
+            kind="exception",
+            subject_type="case",
+            subject_id=original.subject_id,
+            proposed_action="review_refund_request",
+            status="approved",
+            execution_status="queued",
+            supporting_facts={},
+        )
         db.add(alternate)
         db.flush()
         execute_approved(db, alternate)
@@ -2474,12 +2728,24 @@ def test_operator_confirmed_completion_is_not_described_as_unresolved():
     sign_in()
     original_id = make_ambiguous_approval(995)
     with TestingSession() as db:
-        reconcile_approval_execution(db, original_id, "confirmed_completed",
-            "The operator reviewed evidence that the action completed.", "CONFIRMED-995", "operator")
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
+            "The operator reviewed evidence that the action completed.",
+            "CONFIRMED-995",
+            "operator",
+        )
         original = db.get(Approval, original_id)
-        alternate = Approval(kind="exception", subject_type="case", subject_id=original.subject_id,
-                             proposed_action="review_refund_request", status="approved",
-                             execution_status="queued", supporting_facts={})
+        alternate = Approval(
+            kind="exception",
+            subject_type="case",
+            subject_id=original.subject_id,
+            proposed_action="review_refund_request",
+            status="approved",
+            execution_status="queued",
+            supporting_facts={},
+        )
         db.add(alternate)
         db.flush()
         execute_approved(db, alternate)
@@ -2497,16 +2763,26 @@ def test_terminal_execution_on_prior_revision_blocks_new_revision():
         execute_approved(db, original, mock_outcome="ambiguous")
         db.commit()
         replacement = service_create_approval(
-            db, original.kind, original.subject_type, original.subject_id,
-            original.proposed_action, dict(original.supporting_facts), revision=2,
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
         )
         decide_approval(db, replacement.id, "approved", "operator")
         execute_approved(db, replacement)
         db.commit()
         assert replacement.execution_status == "blocked_prior_outcome"
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{replacement.id}"
-        )) is None
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{replacement.id}"
+                )
+            )
+            is None
+        )
 
 
 def test_guided_demo_does_not_present_failed_triage_as_complete():
@@ -2518,11 +2794,24 @@ def test_guided_demo_does_not_present_failed_triage_as_complete():
     with TestingSession() as db:
         delivery = db.get(Delivery, delivery_id)
         delivery.status = "processed"
-        order = Order(shop_domain="demo.myshopify.com", external_id=delivery.payload["id"], order_number=delivery.payload["name"], email=delivery.payload["email"], payload=delivery.payload)
+        order = Order(
+            shop_domain="demo.myshopify.com",
+            external_id=delivery.payload["id"],
+            order_number=delivery.payload["name"],
+            email=delivery.payload["email"],
+            payload=delivery.payload,
+        )
         db.add(order)
         db.flush()
         create_approval(db, "exception", "order", order.id, "review_delayed_order", {})
-        db.add(Case(message="Where is my order?", status="failed", request_key=f"guided-support:{delivery_id}", failure_detail="SimulatedFailure"))
+        db.add(
+            Case(
+                message="Where is my order?",
+                status="failed",
+                request_key=f"guided-support:{delivery_id}",
+                failure_detail="SimulatedFailure",
+            )
+        )
         db.commit()
     page = client.get(f"/demo/{delivery_id}")
     assert page.status_code == 200
@@ -2534,26 +2823,41 @@ def test_reconciliation_appends_unknown_then_definite_evidence_and_preserves_his
     approval_id = make_ambiguous_approval(2191)
     with TestingSession() as db:
         first = reconcile_approval_execution(
-            db, approval_id, "still_unknown",
-            "The first review cannot establish the provider outcome.", "", "operator", synthetic=True,
+            db,
+            approval_id,
+            "still_unknown",
+            "The first review cannot establish the provider outcome.",
+            "",
+            "operator",
+            synthetic=True,
         )
         first_id = first.id
         second = reconcile_approval_execution(
-            db, approval_id, "confirmed_not_executed",
-            "A later ledger review confirms no action was completed.", "SYNTH-LATER-2191", "operator2", synthetic=True,
+            db,
+            approval_id,
+            "confirmed_not_executed",
+            "A later ledger review confirms no action was completed.",
+            "SYNTH-LATER-2191",
+            "operator2",
+            synthetic=True,
         )
-        execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
         assert second.revision == 2 and second.previous_reconciliation_id == first_id
         assert second.outcome == "confirmed_not_executed"
         assert execution.state == "ambiguous" and execution.attempts == 1
         assert db.get(Approval, approval_id).execution_status == "reconciled_not_executed"
-        rows = db.scalars(select(ExecutionReconciliation).where(
-            ExecutionReconciliation.approval_id == approval_id
-        ).order_by(ExecutionReconciliation.revision)).all()
+        rows = db.scalars(
+            select(ExecutionReconciliation)
+            .where(ExecutionReconciliation.approval_id == approval_id)
+            .order_by(ExecutionReconciliation.revision)
+        ).all()
         assert [(r.revision, r.outcome, r.actor) for r in rows] == [
-            (1, "still_unknown", "operator"), (2, "confirmed_not_executed", "operator2")
+            (1, "still_unknown", "operator"),
+            (2, "confirmed_not_executed", "operator2"),
         ]
 
 
@@ -2561,31 +2865,52 @@ def test_conflicting_definite_reconciliation_is_visible_and_can_be_resolved():
     approval_id = make_ambiguous_approval(2192)
     with TestingSession() as db:
         first = reconcile_approval_execution(
-            db, approval_id, "confirmed_completed",
-            "First source indicates the action was completed.", "SYNTH-COMPLETE-2192", "operator", synthetic=True,
+            db,
+            approval_id,
+            "confirmed_completed",
+            "First source indicates the action was completed.",
+            "SYNTH-COMPLETE-2192",
+            "operator",
+            synthetic=True,
         )
         conflict = reconcile_approval_execution(
-            db, approval_id, "confirmed_not_executed",
-            "A second source contradicts the first conclusion.", "SYNTH-NOEXEC-2192", "operator2", synthetic=True,
+            db,
+            approval_id,
+            "confirmed_not_executed",
+            "A second source contradicts the first conclusion.",
+            "SYNTH-NOEXEC-2192",
+            "operator2",
+            synthetic=True,
         )
         assert conflict.revision == 2 and conflict.previous_reconciliation_id == first.id
         assert conflict.outcome == "conflicting_evidence"
         assert conflict.asserted_outcome == "confirmed_not_executed"
         assert db.get(Approval, approval_id).execution_status == "disputed"
         resolved = reconcile_approval_execution(
-            db, approval_id, "confirmed_not_executed",
-            "A final reviewed ledger supports the second conclusion.", "SYNTH-FINAL-2192", "operator3", synthetic=True,
+            db,
+            approval_id,
+            "confirmed_not_executed",
+            "A final reviewed ledger supports the second conclusion.",
+            "SYNTH-FINAL-2192",
+            "operator3",
+            synthetic=True,
         )
         assert resolved.revision == 3 and resolved.previous_reconciliation_id == conflict.id
         assert resolved.outcome == "confirmed_not_executed"
         assert db.get(Approval, approval_id).execution_status == "reconciled_not_executed"
-        assert db.scalar(select(func.count()).select_from(ExecutionReconciliation).where(
-            ExecutionReconciliation.approval_id == approval_id
-        )) == 3
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(ExecutionReconciliation)
+                .where(ExecutionReconciliation.approval_id == approval_id)
+            )
+            == 3
+        )
 
 
 def test_preview_scenario_creation_starts_pending_then_applies_named_mock_outcome(monkeypatch):
     from app.preview_scenarios import execute_preview_approval, start_preview_scenario
+
     monkeypatch.setattr(settings, "preview_mode", True)
     with TestingSession() as db:
         approval = start_preview_scenario(db, "retryable", "operator")
@@ -2596,9 +2921,14 @@ def test_preview_scenario_creation_starts_pending_then_applies_named_mock_outcom
         execute_preview_approval(db, approval, "operator")
         assert approval.execution_status == "retryable"
         assert approval.attempts == 1
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        )).state == "retryable"
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{approval_id}"
+                )
+            ).state
+            == "retryable"
+        )
 
 
 def test_preview_scenario_paginates_histories_without_hiding_current_state(monkeypatch):
@@ -2617,8 +2947,13 @@ def test_preview_scenario_paginates_histories_without_hiding_current_state(monke
         for revision in range(2, 22):
             previous.status = "superseded"
             replacement = create_approval(
-                db, previous.kind, previous.subject_type, previous.subject_id,
-                previous.proposed_action, previous.supporting_facts, revision=revision,
+                db,
+                previous.kind,
+                previous.subject_type,
+                previous.subject_id,
+                previous.proposed_action,
+                previous.supporting_facts,
+                revision=revision,
             )
             previous.replacement_approval_id = replacement.id
             previous = replacement
@@ -2628,14 +2963,25 @@ def test_preview_scenario_paginates_histories_without_hiding_current_state(monke
         db.commit()
         for index in range(21):
             reconcile_approval_execution(
-                db, current.id, "still_unknown",
+                db,
+                current.id,
+                "still_unknown",
                 f"Follow-up evidence review {index} leaves the result uncertain.",
-                "", f"operator-{index}", synthetic=True,
+                "",
+                f"operator-{index}",
+                synthetic=True,
             )
         correlation_id = current.supporting_facts["correlation_id"]
         for index in range(101):
-            audit(db, "case", current.subject_id, "preview_history_marker", "operator",
-                  details={"index": index}, correlation_id=correlation_id)
+            audit(
+                db,
+                "case",
+                current.subject_id,
+                "preview_history_marker",
+                "operator",
+                details={"index": index},
+                correlation_id=correlation_id,
+            )
         db.commit()
         loaded = load_preview_scenario(
             db, original_id, reconciliation_page=2, revision_page=2, audit_page=2
@@ -2654,6 +3000,7 @@ def test_preview_scenario_paginates_histories_without_hiding_current_state(monke
 
 def test_stale_preview_run_explains_comparison_then_creates_pending_replacement(monkeypatch):
     from app.preview_scenarios import start_preview_scenario
+
     monkeypatch.setattr(settings, "preview_mode", True)
     monkeypatch.setitem(main.templates.env.globals, "preview_mode", True)
     token = sign_in()
@@ -2665,10 +3012,14 @@ def test_stale_preview_run_explains_comparison_then_creates_pending_replacement(
     assert "Evidence changed after this approval was created." in scenario_page.text
     approval_page = client.get(f"/approvals/{approval_id}?from_scenario={approval_id}")
     assert "Create replacement for current facts" in approval_page.text
-    assert "New synthetic customer information arrived after the approval snapshot." in approval_page.text
+    assert (
+        "New synthetic customer information arrived after the approval snapshot."
+        in approval_page.text
+    )
     refreshed = client.post(
         f"/approvals/{approval_id}/refresh?from_scenario={approval_id}",
-        data={"csrf_token": token}, follow_redirects=False,
+        data={"csrf_token": token},
+        follow_redirects=False,
     )
     assert refreshed.status_code == 303
     assert refreshed.headers["location"].startswith("/demo/scenarios/")
@@ -2682,6 +3033,7 @@ def test_stale_preview_run_explains_comparison_then_creates_pending_replacement(
 
 def test_blocked_preview_scenario_requires_approval_and_never_executes(monkeypatch):
     from app.preview_scenarios import start_preview_scenario
+
     monkeypatch.setattr(settings, "preview_mode", True)
     monkeypatch.setitem(main.templates.env.globals, "preview_mode", True)
     token = sign_in()
@@ -2693,36 +3045,52 @@ def test_blocked_preview_scenario_requires_approval_and_never_executes(monkeypat
     approval_page = client.get(f"/approvals/{approval_id}?from_scenario={approval_id}")
     assert "Approve to demonstrate block" in approval_page.text
     assert "no action will run" in approval_page.text
-    decision = client.post(f"/approvals/{approval_id}/decision?from_scenario={approval_id}",
-                           data={"csrf_token": token, "decision": "approved"}, follow_redirects=False)
+    decision = client.post(
+        f"/approvals/{approval_id}/decision?from_scenario={approval_id}",
+        data={"csrf_token": token, "decision": "approved"},
+        follow_redirects=False,
+    )
     assert decision.status_code == 303
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
         assert approval.execution_status == "invalid_action"
-        execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval.id}"
-        ))
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval.id}"
+            )
+        )
         assert execution is None
     page = client.get(f"/demo/scenarios/{approval_id}")
     assert "Blocked · no mock adapter is registered" in page.text
-    assert "No execution was created because the action contract has no registered mock adapter." in page.text
+    assert (
+        "No execution was created because the action contract has no registered mock adapter."
+        in page.text
+    )
 
 
 def test_blocked_approval_links_blocker_and_requeues_after_confirmed_nonexecution():
     sign_in()
     with TestingSession() as db:
         facts = {
-            "draft": "Reviewed refund response", "category": "refund", "confidence": 92,
+            "draft": "Reviewed refund response",
+            "category": "refund",
+            "confidence": 92,
             "customer_message": "Please review this refund request.",
-            "policy": settings.store_policies["refund"], "missing_info": "",
+            "policy": settings.store_policies["refund"],
+            "missing_info": "",
         }
         blocker = create_approval(db, "support", "case", 2391, "send_reply", facts)
         decide_approval(db, blocker.id, "approved", "operator")
         execute_approved(db, blocker, mock_outcome="ambiguous")
         db.commit()
         alternate = service_create_approval(
-            db, "exception", "case", blocker.subject_id, "review_refund_request",
-            dict(blocker.supporting_facts), revision=2,
+            db,
+            "exception",
+            "case",
+            blocker.subject_id,
+            "review_refund_request",
+            dict(blocker.supporting_facts),
+            revision=2,
         )
         decide_approval(db, alternate.id, "approved", "operator")
         execute_approved(db, alternate)
@@ -2736,18 +3104,24 @@ def test_blocked_approval_links_blocker_and_requeues_after_confirmed_nonexecutio
 
     with TestingSession() as db:
         reconcile_approval_execution(
-            db, blocker_id, "confirmed_not_executed",
+            db,
+            blocker_id,
+            "confirmed_not_executed",
             "The synthetic ledger confirms the earlier mock did not complete.",
-            "SYNTH-PRIOR-2391", "operator", synthetic=True,
+            "SYNTH-PRIOR-2391",
+            "operator",
+            synthetic=True,
         )
         alternate = queue_approval_retry(db, alternate_id, "operator")
         assert alternate.execution_status == "queued"
         execute_approved(db, alternate)
         db.commit()
         assert alternate.execution_status == "succeeded"
-        original_execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{blocker_id}"
-        ))
+        original_execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{blocker_id}"
+            )
+        )
         assert original_execution.state == "ambiguous" and original_execution.attempts == 1
 
 
@@ -2757,13 +3131,25 @@ def test_new_evidence_on_replaced_execution_blocks_recovery_and_preserves_comple
     sign_in()
     original_id = make_ambiguous_approval(2401)
     with TestingSession() as db:
-        reconcile_approval_execution(db, original_id, "confirmed_not_executed",
-            "The first ledger review found no completed action.", "LEDGER-1", "operator")
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_not_executed",
+            "The first ledger review found no completed action.",
+            "LEDGER-1",
+            "operator",
+        )
         replacement = refresh_approval(db, original_id, "operator")
         replacement_id = replacement.id
         decide_approval(db, replacement_id, "approved", "operator")
-        conflict = reconcile_approval_execution(db, original_id, "confirmed_completed",
-            "New ledger evidence suggests the first action completed.", "LEDGER-2", "operator")
+        conflict = reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
+            "New ledger evidence suggests the first action completed.",
+            "LEDGER-2",
+            "operator",
+        )
         assert conflict.outcome == "conflicting_evidence"
         assert recovery_counts(db)["uncertain"] == 1
         rows, _, _, _ = recovery_page(db, category="uncertain")
@@ -2771,14 +3157,26 @@ def test_new_evidence_on_replaced_execution_blocks_recovery_and_preserves_comple
         execute_approved(db, replacement)
         db.commit()
         assert replacement.execution_status == "blocked_prior_outcome"
-        reconcile_approval_execution(db, original_id, "confirmed_not_executed",
-            "A further review supports the original non-execution conclusion.", "LEDGER-3", "operator")
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_not_executed",
+            "A further review supports the original non-execution conclusion.",
+            "LEDGER-3",
+            "operator",
+        )
         queue_approval_retry(db, replacement_id, "operator")
         execute_approved(db, replacement)
         db.commit()
         assert replacement.execution_status == "succeeded" and replacement.attempts == 1
-        reconcile_approval_execution(db, original_id, "confirmed_completed",
-            "A later independent record again indicates completion.", "LEDGER-4", "operator")
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
+            "A later independent record again indicates completion.",
+            "LEDGER-4",
+            "operator",
+        )
         assert db.get(Approval, original_id).execution_status == "disputed"
         assert db.get(Approval, replacement_id).execution_status == "succeeded"
         assert recovery_counts(db)["uncertain"] == 1
@@ -2802,18 +3200,37 @@ def test_preview_ambiguity_is_injected_once_across_replacement(monkeypatch):
     assert client.post(f"/approvals/{original_id}/decision", data=decision).status_code == 200
     with TestingSession() as db:
         assert db.get(Approval, original_id).execution_status == "ambiguous"
-        reconcile_approval_execution(db, original_id, "confirmed_not_executed",
-            "The synthetic ledger confirms no action was completed.", "PREVIEW-1", "operator", synthetic=True)
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_not_executed",
+            "The synthetic ledger confirms no action was completed.",
+            "PREVIEW-1",
+            "operator",
+            synthetic=True,
+        )
         replacement_id = refresh_approval(db, original_id, "operator").id
     assert client.post(f"/approvals/{replacement_id}/decision", data=decision).status_code == 200
     with TestingSession() as db:
         assert db.get(Approval, replacement_id).execution_status == "succeeded"
         assert db.get(Approval, replacement_id).attempts == 1
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{original_id}")).state == "ambiguous"
-        reconcile_approval_execution(db, original_id, "confirmed_completed",
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{original_id}"
+                )
+            ).state
+            == "ambiguous"
+        )
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
             "New synthetic evidence contradicts the earlier ledger review.",
-            "PREVIEW-2", "operator", synthetic=True)
+            "PREVIEW-2",
+            "operator",
+            synthetic=True,
+        )
     scenario_page = client.get(f"/demo/scenarios/{replacement_id}")
     assert "A related execution has unresolved evidence" in scenario_page.text
     assert f"/approvals/{original_id}?from_scenario={replacement_id}" in scenario_page.text
@@ -2821,17 +3238,23 @@ def test_preview_ambiguity_is_injected_once_across_replacement(monkeypatch):
     assert "Related approval #" in scenario_page.text
     assert 'class="scenario-stage attention"' in scenario_page.text
     assert "Scenario complete · local mock succeeded" not in scenario_page.text
-    listing = client.get('/demo')
+    listing = client.get("/demo")
     assert "A related approval has unresolved evidence" in listing.text
     assert f"review approval #{original_id}" in listing.text
     with TestingSession() as db:
-        reconcile_approval_execution(db, original_id, "confirmed_completed",
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
             "A final synthetic review supports the completed conclusion.",
-            "PREVIEW-3", "operator", synthetic=True)
+            "PREVIEW-3",
+            "operator",
+            synthetic=True,
+        )
     resolved = client.get(f"/demo/scenarios/{replacement_id}")
     assert "A related execution is recorded as completed or still in progress" in resolved.text
     assert "Related outcome needs review" in resolved.text
-    assert f"inspect approval #{original_id} before further action" in client.get('/demo').text
+    assert f"inspect approval #{original_id} before further action" in client.get("/demo").text
 
 
 def test_preview_workspace_pages_saved_scenarios_and_links_journey_events(monkeypatch):
@@ -2864,7 +3287,7 @@ def test_preview_workspace_pages_saved_scenarios_and_links_journey_events(monkey
     assert "Journey history" in journey.text
     assert "Customer request saved" in journey.text
     assert "Human review requested" in journey.text
-    assert f'/approvals/{ids[0]}?from_scenario={ids[0]}' in journey.text
+    assert f"/approvals/{ids[0]}?from_scenario={ids[0]}" in journey.text
     assert "Saved event evidence" in journey.text
 
 
@@ -2877,9 +3300,13 @@ def test_confirmed_nonexecution_keeps_guided_outcome_open_until_fresh_approval(m
     with TestingSession() as db:
         approval_id = create_preview_scenario(db, "ambiguous", "operator").id
         reconcile_approval_execution(
-            db, approval_id, "confirmed_not_executed",
+            db,
+            approval_id,
+            "confirmed_not_executed",
             "Synthetic ledger shows no completed action for this request.",
-            "LEDGER-1", "operator", synthetic=True,
+            "LEDGER-1",
+            "operator",
+            synthetic=True,
         )
     page = client.get(f"/demo/scenarios/{approval_id}")
     assert page.status_code == 200
@@ -2908,17 +3335,41 @@ def test_preview_exhaustion_requires_due_attempts_and_decision_replay_does_not_r
     with TestingSession() as db:
         assert db.get(Approval, approval_id).attempts == 1
     for expected_state, expected_attempts in (("retryable", 2), ("exhausted", 3)):
-        response = client.post(f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}, follow_redirects=False)
+        response = client.post(
+            f"/approvals/{approval_id}/preview-run",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
         assert response.status_code == 303
         with TestingSession() as db:
             approval = db.get(Approval, approval_id)
-            assert (approval.execution_status, approval.attempts) == (expected_state, expected_attempts)
+            assert (approval.execution_status, approval.attempts) == (
+                expected_state,
+                expected_attempts,
+            )
             if expected_state == "retryable":
-                assert client.post(f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}).status_code == 409
+                assert (
+                    client.post(
+                        f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}
+                    ).status_code
+                    == 409
+                )
                 approval.next_attempt_at = utcnow() - timedelta(seconds=1)
                 db.commit()
-    assert client.post(f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False).status_code == 303
-    assert client.post(f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}, follow_redirects=False).status_code == 303
+    assert (
+        client.post(
+            f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            f"/approvals/{approval_id}/preview-run",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
         assert (approval.execution_status, approval.attempts) == ("succeeded", 4)
@@ -2931,21 +3382,27 @@ def test_preview_exhaustion_retry_stops_when_source_evidence_changes(monkeypatch
     token = sign_in()
     with TestingSession() as db:
         approval_id = start_preview_scenario(db, "exhausted", "operator").id
-    client.post(f"/approvals/{approval_id}/decision", data={"csrf_token": token, "decision": "approved"})
+    client.post(
+        f"/approvals/{approval_id}/decision", data={"csrf_token": token, "decision": "approved"}
+    )
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
         assert approval.attempts == 1 and approval.execution_status == "retryable"
         db.get(Case, approval.subject_id).message = "The customer added new information."
         approval.next_attempt_at = utcnow() - timedelta(seconds=1)
         db.commit()
-    response = client.post(f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}, follow_redirects=False)
+    response = client.post(
+        f"/approvals/{approval_id}/preview-run", data={"csrf_token": token}, follow_redirects=False
+    )
     assert response.status_code == 303
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
         assert approval.execution_status == "evidence_changed" and approval.attempts == 1
-        execution = db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval_id}"
-        ))
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
         assert execution.attempts == 1 and execution.state == "retryable"
 
 
@@ -2957,8 +3414,10 @@ def test_preview_scenario_renders_waiting_and_due_backoff(monkeypatch):
     token = sign_in()
     with TestingSession() as db:
         approval_id = start_preview_scenario(db, "retryable", "operator").id
-    response = client.post(f"/approvals/{approval_id}/decision?from_scenario={approval_id}",
-                           data={"csrf_token": token, "decision": "approved"})
+    response = client.post(
+        f"/approvals/{approval_id}/decision?from_scenario={approval_id}",
+        data={"csrf_token": token, "decision": "approved"},
+    )
     assert response.status_code == 200 and "Waiting for backoff" in response.text
     assert "Run one due local mock attempt" not in response.text
     with TestingSession() as db:
@@ -2978,14 +3437,35 @@ def test_preview_scenario_list_uses_latest_reconciliation_after_long_history(mon
     with TestingSession() as db:
         approval_id = create_preview_scenario(db, "ambiguous", "operator").id
         for index in range(51):
-            reconcile_approval_execution(db, approval_id, "still_unknown",
-                f"Synthetic review number {index} remains uncertain.", "", "operator", synthetic=True)
-        reconcile_approval_execution(db, approval_id, "confirmed_completed",
-            "A later ledger review confirms the action completed.", "LATEST-1", "operator", synthetic=True)
-    page = client.get('/demo')
+            reconcile_approval_execution(
+                db,
+                approval_id,
+                "still_unknown",
+                f"Synthetic review number {index} remains uncertain.",
+                "",
+                "operator",
+                synthetic=True,
+            )
+        reconcile_approval_execution(
+            db,
+            approval_id,
+            "confirmed_completed",
+            "A later ledger review confirms the action completed.",
+            "LATEST-1",
+            "operator",
+            synthetic=True,
+        )
+    page = client.get("/demo")
     assert "The operator recorded completion. The original execution remains ambiguous" in page.text
     with TestingSession() as db:
-        reconcile_approval_execution(db, approval_id, "confirmed_not_executed",
-            "A further ledger review contradicts the previous conclusion.", "LATEST-2", "operator", synthetic=True)
-    page = client.get('/demo')
+        reconcile_approval_execution(
+            db,
+            approval_id,
+            "confirmed_not_executed",
+            "A further ledger review contradicts the previous conclusion.",
+            "LATEST-2",
+            "operator",
+            synthetic=True,
+        )
+    page = client.get("/demo")
     assert "Conflicting evidence must be reviewed" in page.text

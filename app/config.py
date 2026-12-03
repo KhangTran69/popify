@@ -38,11 +38,14 @@ class Settings(BaseSettings):
     retry_base_seconds: int = Field(default=30, ge=1, le=3600)
     mock_retry_after_seconds: int = Field(default=0, ge=0, le=86400)
     store_policies: dict[str, str] = DEFAULT_STORE_POLICIES.copy()
+
     @model_validator(mode="after")
     def validate_store_policies(self):
         expected = {"refund", "cancellation", "damaged_item", "order_status", "other"}
         if set(self.store_policies) != expected:
-            raise ValueError("STORE_POLICIES must define refund, cancellation, damaged_item, order_status, and other")
+            raise ValueError(
+                "STORE_POLICIES must define refund, cancellation, damaged_item, order_status, and other"
+            )
         if any(not value.strip() or len(value) > 2000 for value in self.store_policies.values()):
             raise ValueError("Each STORE_POLICIES entry must contain 1 to 2000 characters")
         return self

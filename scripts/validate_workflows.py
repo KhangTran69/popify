@@ -21,7 +21,7 @@ for path in paths:
         for outputs in branches.values():
             for output in outputs:
                 for connection in output:
-                    assert (
-                        connection["node"] in names
-                    ), f"{path}: unknown target {connection['node']}"
+                    assert connection["node"] in names, (
+                        f"{path}: unknown target {connection['node']}"
+                    )
     print(f"{path}: valid JSON; {len(names)} nodes; connections resolve")

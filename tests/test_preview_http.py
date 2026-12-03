@@ -29,7 +29,9 @@ def test_isolated_preview_starts_and_saves_scenario():
         text=True,
     )
     base = f"http://127.0.0.1:{port}"
-    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar())
+    )
 
     def page(path):
         with opener.open(base + path, timeout=2) as response:
@@ -42,7 +44,9 @@ def test_isolated_preview_starts_and_saves_scenario():
 
     def post(path, fields):
         fields = {**fields, "csrf_token": csrf(page("/demo"))}
-        with opener.open(base + path, data=urllib.parse.urlencode(fields).encode(), timeout=3) as response:
+        with opener.open(
+            base + path, data=urllib.parse.urlencode(fields).encode(), timeout=3
+        ) as response:
             return response.url, response.read().decode()
 
     try:
@@ -56,15 +60,21 @@ def test_isolated_preview_starts_and_saves_scenario():
                     raise AssertionError("isolated preview did not start") from None
                 time.sleep(0.1)
 
-        credentials = urllib.parse.urlencode({
-            "username": "preview", "password": "preview-only", "csrf_token": csrf(login),
-        }).encode()
+        credentials = urllib.parse.urlencode(
+            {
+                "username": "preview",
+                "password": "preview-only",
+                "csrf_token": csrf(login),
+            }
+        ).encode()
         with opener.open(base + "/login", data=credentials, timeout=2) as response:
             assert response.url == base + "/"
 
         demo = page("/demo")
         assert "Start success run" in demo
-        scenario = urllib.parse.urlencode({"scenario": "success", "csrf_token": csrf(demo)}).encode()
+        scenario = urllib.parse.urlencode(
+            {"scenario": "success", "csrf_token": csrf(demo)}
+        ).encode()
         with opener.open(base + "/demo/preview/scenarios", data=scenario, timeout=2) as response:
             assert re.fullmatch(base + r"/demo/scenarios/\d+", response.url)
             assert "Synthetic" in response.read().decode()
@@ -79,9 +89,12 @@ def test_isolated_preview_starts_and_saves_scenario():
         assert "Journey still requires attention" in recovery_html
         recovery_url, recovery_html = post(
             f"/approvals/{original_id}/reconcile?from_scenario={original_id}",
-            {"scenario_id": original_id, "outcome": "confirmed_not_executed",
-             "explanation": "Synthetic ledger confirms the first action did not execute.",
-             "reference": "PREVIEW-LEDGER-001"},
+            {
+                "scenario_id": original_id,
+                "outcome": "confirmed_not_executed",
+                "explanation": "Synthetic ledger confirms the first action did not execute.",
+                "reference": "PREVIEW-LEDGER-001",
+            },
         )
         assert "Create a fresh pending approval" in recovery_html
         replacement_url, replacement_html = post(
@@ -98,9 +111,12 @@ def test_isolated_preview_starts_and_saves_scenario():
         assert f"approval #{replacement_id}" in completed_html
         _, disputed_html = post(
             f"/approvals/{original_id}/reconcile?from_scenario={replacement_id}",
-            {"scenario_id": replacement_id, "outcome": "confirmed_completed",
-             "explanation": "Later synthetic evidence conflicts with the first assertion.",
-             "reference": "PREVIEW-LEDGER-002"},
+            {
+                "scenario_id": replacement_id,
+                "outcome": "confirmed_completed",
+                "explanation": "Later synthetic evidence conflicts with the first assertion.",
+                "reference": "PREVIEW-LEDGER-002",
+            },
         )
         assert "Recovery blocked by unresolved earlier evidence" in disputed_html
         assert "separately persisted as succeeded" in disputed_html

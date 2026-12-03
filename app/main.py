@@ -153,22 +153,18 @@ async def lifespan(app):
         }
         missing = [name for name, value in required.items() if not value or value in placeholders]
         if missing:
-            raise RuntimeError("Production requires non-placeholder values for: " + ", ".join(missing))
+            raise RuntimeError(
+                "Production requires non-placeholder values for: " + ", ".join(missing)
+            )
         minimum_lengths = {
             "APP_SECRET": (settings.app_secret, 32),
             "OPERATOR_PASSWORD": (settings.operator_password, 12),
             "N8N_WEBHOOK_SECRET": (settings.n8n_webhook_secret, 32),
             "N8N_ENCRYPTION_KEY": (os.environ.get("N8N_ENCRYPTION_KEY", ""), 32),
         }
-        weak = [
-            name
-            for name, (value, minimum) in minimum_lengths.items()
-            if len(value) < minimum
-        ]
+        weak = [name for name, (value, minimum) in minimum_lengths.items() if len(value) < minimum]
         if weak:
-            raise RuntimeError(
-                "Production values are too short for: " + ", ".join(weak)
-            )
+            raise RuntimeError("Production values are too short for: " + ", ".join(weak))
         if os.environ.get("COOKIE_SECURE", "false").lower() != "true":
             raise RuntimeError("COOKIE_SECURE=true is required in production.")
     with engine.connect() as connection:
@@ -188,8 +184,7 @@ app.add_middleware(
 @app.middleware("http")
 async def block_live_integrations_in_preview(request: Request, call_next):
     if settings.preview_mode and (
-        request.url.path.startswith("/api/n8n/")
-        or request.url.path.startswith("/webhooks/")
+        request.url.path.startswith("/api/n8n/") or request.url.path.startswith("/webhooks/")
     ):
         return JSONResponse(
             {"detail": "Live integrations are disabled in the isolated preview."},
@@ -228,12 +223,7 @@ def health(db: Annotated[Session, Depends(get_db)]):
         "status": "ok",
         "mode": "isolated_preview" if settings.preview_mode else "mock_actions",
         "llm": (
-            "openai"
-            if (
-                settings.llm_mode == "openai"
-                and settings.openai_api_key
-            )
-            else "mock"
+            "openai" if (settings.llm_mode == "openai" and settings.openai_api_key) else "mock"
         ),
     }
 
@@ -291,7 +281,11 @@ def login(
 
 
 @app.post("/logout")
-def logout(request: Request, csrf_token: Annotated[str, Form(...)], actor: Annotated[str, Depends(operator)]):
+def logout(
+    request: Request,
+    csrf_token: Annotated[str, Form(...)],
+    actor: Annotated[str, Depends(operator)],
+):
     verify_csrf(request, csrf_token)
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
@@ -334,9 +328,7 @@ def workflow_activity(db):
             .order_by(Audit.id.desc())
             .limit(1)
         )
-        recent = bool(
-            last and (utcnow() - as_utc(last.created_at)).total_seconds() < 180
-        )
+        recent = bool(last and (utcnow() - as_utc(last.created_at)).total_seconds() < 180)
         result.append(
             {
                 "number": number,
@@ -363,31 +355,35 @@ def heartbeat(db, number, result, completed=False, failed=False):
 
 
 @app.get("/", response_class=HTMLResponse)
-def dashboard(request: Request, actor: Annotated[str, Depends(operator)], db: Annotated[Session, Depends(get_db)]):
+def dashboard(
+    request: Request,
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
+):
     def count(model, *conditions):
-        return (db.scalar(
-                select(func.count()).select_from(model).where(*conditions)
-            )
-            or 0)
+        return db.scalar(select(func.count()).select_from(model).where(*conditions)) or 0
+
     now = utcnow()
     recovery = recovery_counts(db, now)
     counts = {
         "orders": count(Order),
         "duplicates": count(Audit, Audit.event == "duplicate_delivery_ignored"),
-        "exceptions": count(
-            Approval, Approval.kind == "exception", Approval.status == "pending"
-        ),
+        "exceptions": count(Approval, Approval.kind == "exception", Approval.status == "pending"),
         "approvals": count(Approval, Approval.status == "pending"),
         "success": db.scalar(
-            select(func.count()).select_from(ActionExecution).join(
+            select(func.count())
+            .select_from(ActionExecution)
+            .join(
                 Approval,
                 ActionExecution.idempotency_key == literal("approval:") + cast(Approval.id, String),
-            ).where(
+            )
+            .where(
                 ActionExecution.state == "succeeded",
                 Approval.status == "approved",
                 Approval.execution_status == "succeeded",
             )
-        ) or 0,
+        )
+        or 0,
         "failures": recovery["total"] - recovery["pending"],
         "queued": count(Delivery, Delivery.status == "received")
         + count(Case, Case.status == "queued")
@@ -419,7 +415,8 @@ def dashboard(request: Request, actor: Annotated[str, Depends(operator)], db: An
         + count(Approval, Approval.execution_status == "exhausted")
     )
     counts["exhausted_actions"] = count(
-        Approval, Approval.replacement_approval_id.is_(None),
+        Approval,
+        Approval.replacement_approval_id.is_(None),
         Approval.execution_status == "exhausted",
     )
     counts["needs_operator"] = (
@@ -441,9 +438,7 @@ def dashboard(request: Request, actor: Annotated[str, Depends(operator)], db: An
         ),
     )
     counts["case_recovery"] = count(Case, Case.status.in_(["failed", "exhausted"]))
-    counts["delivery_recovery"] = count(
-        Delivery, Delivery.status.in_(["failed", "exhausted"])
-    )
+    counts["delivery_recovery"] = count(Delivery, Delivery.status.in_(["failed", "exhausted"]))
     counts["pending_decisions"] = recovery["pending"]
     counts["scheduled_actions"] = recovery["waiting"]
     counts["eligible_actions"] = recovery["eligible"]
@@ -454,14 +449,18 @@ def dashboard(request: Request, actor: Annotated[str, Depends(operator)], db: An
         (
             as_utc(value)
             for value in (
-                db.scalar(select(func.min(Delivery.received_at)).where(Delivery.status == "received")),
+                db.scalar(
+                    select(func.min(Delivery.received_at)).where(Delivery.status == "received")
+                ),
                 db.scalar(select(func.min(Case.created_at)).where(Case.status == "queued")),
             )
             if value is not None
         ),
         default=None,
     )
-    counts["oldest_queue_minutes"] = max(0, int((now - oldest).total_seconds() // 60)) if oldest else None
+    counts["oldest_queue_minutes"] = (
+        max(0, int((now - oldest).total_seconds() // 60)) if oldest else None
+    )
     done = db.execute(
         select(Delivery.received_at, Delivery.processed_at)
         .where(Delivery.processed_at.is_not(None))
@@ -470,8 +469,7 @@ def dashboard(request: Request, actor: Annotated[str, Depends(operator)], db: An
     ).all()
     counts["avg_seconds"] = (
         round(
-            sum((as_utc(end) - as_utc(start)).total_seconds() for start, end in done)
-            / len(done),
+            sum((as_utc(end) - as_utc(start)).total_seconds() for start, end in done) / len(done),
             2,
         )
         if done
@@ -486,9 +484,7 @@ def dashboard(request: Request, actor: Annotated[str, Depends(operator)], db: An
             "actor": actor,
             "csrf": csrf(request),
             "counts": counts,
-            "orders": db.scalars(
-                select(Order).order_by(Order.id.desc()).limit(5)
-            ).all(),
+            "orders": db.scalars(select(Order).order_by(Order.id.desc()).limit(5)).all(),
             "approvals": db.scalars(
                 select(Approval)
                 .where(Approval.status == "pending")
@@ -507,7 +503,8 @@ def recovery_workspace(
     category: Annotated[str, Query(max_length=30)] = "",
     q: Annotated[str, Query(max_length=150)] = "",
     page: Annotated[int, Query(ge=1)] = 1,
-    *, actor: Annotated[str, Depends(operator)],
+    *,
+    actor: Annotated[str, Depends(operator)],
     db: Annotated[Session, Depends(get_db)],
 ):
     if category and category not in RECOVERY_CATEGORIES:
@@ -533,15 +530,20 @@ def recovery_workspace(
             "total": total,
             "previous": "?" + urlencode({**params, "page": page - 1}),
             "next": "?" + urlencode({**params, "page": page + 1}),
-            "record_query": urlencode({"from_queue": "recovery", "q": q, "status": category, "page": page}),
+            "record_query": urlencode(
+                {"from_queue": "recovery", "q": q, "status": category, "page": page}
+            ),
         },
     )
 
 
 @app.get("/demo", response_class=HTMLResponse)
 def guided_demo_home(
-    request: Request, page: Annotated[int, Query(ge=1)] = 1,
-    *, actor: Annotated[str, Depends(operator)], db: Annotated[Session, Depends(get_db)]
+    request: Request,
+    page: Annotated[int, Query(ge=1)] = 1,
+    *,
+    actor: Annotated[str, Depends(operator)],
+    db: Annotated[Session, Depends(get_db)],
 ):
     preview_scenarios_query = (
         select(Approval)
@@ -549,22 +551,23 @@ def guided_demo_home(
         .where(Approval.replacement_approval_id.is_(None), Case.correlation_id.like("preview:%"))
     )
     preview_total = (
-        db.scalar(select(func.count()).select_from(preview_scenarios_query.subquery())) or 0
-    ) if settings.preview_mode else 0
+        (db.scalar(select(func.count()).select_from(preview_scenarios_query.subquery())) or 0)
+        if settings.preview_mode
+        else 0
+    )
     preview_pages = max(1, ceil(preview_total / 12))
     page = min(page, preview_pages)
     preview_examples = (
         db.scalars(
-            preview_scenarios_query
-            .order_by(Approval.id.desc())
-            .offset((page - 1) * 12)
-            .limit(12)
+            preview_scenarios_query.order_by(Approval.id.desc()).offset((page - 1) * 12).limit(12)
         ).all()
         if settings.preview_mode
         else []
     )
     preview_reconciliations = latest_reconciliations(db, [item.id for item in preview_examples])
-    preview_related_uncertain = unresolved_related_approvals(db, [item.id for item in preview_examples])
+    preview_related_uncertain = unresolved_related_approvals(
+        db, [item.id for item in preview_examples]
+    )
     preview_related_completed = related_approval_ids(
         db, [item.id for item in preview_examples], ("succeeded", "reconciled_completed")
     )
@@ -631,11 +634,18 @@ def preview_scenario_detail(
         raise HTTPException(404, "Synthetic scenario not found")
     view = build_scenario_view(db, scenario)
     return templates.TemplateResponse(
-        request, "demo_scenario.html",
-        {"request": request, "actor": actor, "csrf": csrf(request),
-         "title": f"Scenario · {scenario['name'].title()}", "scenario": scenario,
-         **view},
+        request,
+        "demo_scenario.html",
+        {
+            "request": request,
+            "actor": actor,
+            "csrf": csrf(request),
+            "title": f"Scenario · {scenario['name'].title()}",
+            "scenario": scenario,
+            **view,
+        },
     )
+
 
 @app.post("/demo/start")
 def guided_demo_start(
@@ -699,9 +709,7 @@ def guided_demo_records(delivery, db):
                 Approval.proposed_action == "review_delayed_order",
             )
         )
-        case = db.scalar(
-            select(Case).where(Case.request_key == f"guided-support:{delivery.id}")
-        )
+        case = db.scalar(select(Case).where(Case.request_key == f"guided-support:{delivery.id}"))
         if case:
             reply = db.scalar(
                 select(Approval).where(
@@ -735,9 +743,7 @@ def guided_demo(
     delivery = db.get(Delivery, delivery_id)
     if not delivery or not delivery.webhook_id.startswith("guided-"):
         raise HTTPException(404, "Guided demo run not found")
-    order, exception, case, reply, automatic_work_pending = guided_demo_records(
-        delivery, db
-    )
+    order, exception, case, reply, automatic_work_pending = guided_demo_records(delivery, db)
     source_created = order.created_at if order else parse_dt(delivery.payload.get("created_at"))
     order_age_hours = max(0, int((utcnow() - as_utc(source_created)).total_seconds() // 3600))
     return templates.TemplateResponse(
@@ -789,7 +795,9 @@ def guided_demo_support(
             request_key=f"guided-support:{delivery.id}",
         )
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "This guided run already has a different support inquiry.") from None
+        raise HTTPException(
+            409, "This guided run already has a different support inquiry."
+        ) from None
     return RedirectResponse(f"/demo/{delivery.id}", status_code=303)
 
 
@@ -845,7 +853,9 @@ def guided_demo_run_workflow(
                 }
             )
         )
-        raise HTTPException(503, "n8n did not respond. Check its health, then retry this step.") from None
+        raise HTTPException(
+            503, "n8n did not respond. Check its health, then retry this step."
+        ) from None
     return RedirectResponse(f"/demo/{delivery.id}", status_code=303)
 
 
@@ -856,7 +866,8 @@ def queue_page(
     q: Annotated[str, Query(max_length=150)] = "",
     status: Annotated[str, Query(max_length=40)] = "",
     page: Annotated[int, Query(ge=1)] = 1,
-    *, actor: Annotated[str, Depends(operator)],
+    *,
+    actor: Annotated[str, Depends(operator)],
     db: Annotated[Session, Depends(get_db)],
 ):
     configs = {
@@ -870,7 +881,16 @@ def queue_page(
             Case,
             Case.status,
             [cast(Case.id, String), Case.customer_email, Case.category, Case.order_ref],
-            ["queued", "needs_review", "resolved_mock", "failed", "exhausted", "recovery", "scheduled", "eligible"],
+            [
+                "queued",
+                "needs_review",
+                "resolved_mock",
+                "failed",
+                "exhausted",
+                "recovery",
+                "scheduled",
+                "eligible",
+            ],
         ),
         "approvals": (
             Approval,
@@ -911,20 +931,27 @@ def queue_page(
     model, state, fields, options = configs[section]
     conditions = []
     if section == "failures":
-        conditions.extend([
-            state.in_(["failed", "retryable", "exhausted", "ambiguous", "evidence_changed", "invalid_action"]),
-            Approval.replacement_approval_id.is_(None),
-        ])
+        conditions.extend(
+            [
+                state.in_(
+                    [
+                        "failed",
+                        "retryable",
+                        "exhausted",
+                        "ambiguous",
+                        "evidence_changed",
+                        "invalid_action",
+                    ]
+                ),
+                Approval.replacement_approval_id.is_(None),
+            ]
+        )
     if q:
         conditions.append(
             or_(
                 *[
                     field.ilike(
-                        "%"
-                        + q.replace("\\", "\\\\")
-                        .replace("%", "\\%")
-                        .replace("_", "\\_")
-                        + "%",
+                        "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
                         escape="\\",
                     )
                     for field in fields
@@ -936,7 +963,12 @@ def queue_page(
         if status == "scheduled":
             conditions.extend([state.in_(["retryable", "queued"]), Approval.next_attempt_at > now])
         elif status == "eligible":
-            conditions.extend([state.in_(["retryable", "queued"]), or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= now)])
+            conditions.extend(
+                [
+                    state.in_(["retryable", "queued"]),
+                    or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= now),
+                ]
+            )
         elif status == "stale":
             conditions.append(state == "evidence_changed")
         elif status == "uncertain":
@@ -948,7 +980,12 @@ def queue_page(
     elif status == "scheduled" and section in ("cases", "deliveries"):
         conditions.extend([state == "failed", model.next_attempt_at > now])
     elif status == "eligible" and section in ("cases", "deliveries"):
-        conditions.extend([state.in_(["failed", "queued", "received"]), or_(model.next_attempt_at.is_(None), model.next_attempt_at <= now)])
+        conditions.extend(
+            [
+                state.in_(["failed", "queued", "received"]),
+                or_(model.next_attempt_at.is_(None), model.next_attempt_at <= now),
+            ]
+        )
     elif status:
         conditions.append(state == status)
     total = db.scalar(select(func.count()).select_from(model).where(*conditions)) or 0
@@ -958,11 +995,7 @@ def queue_page(
     if section == "cases":
         query = query.options(selectinload(Case.order))
     rows = db.scalars(
-        query
-        .where(*conditions)
-        .order_by(model.id.desc())
-        .offset((page - 1) * 12)
-        .limit(12)
+        query.where(*conditions).order_by(model.id.desc()).offset((page - 1) * 12).limit(12)
     ).all()
     return templates.TemplateResponse(
         request,
@@ -994,17 +1027,11 @@ def queue_page(
 
 
 def detail_response(kind, record_id, request, actor, db, status_code=200):
-    model = {"order": Order, "case": Case, "approval": Approval, "delivery": Delivery}[
-        kind
-    ]
+    model = {"order": Order, "case": Case, "approval": Approval, "delivery": Delivery}[kind]
     entity = db.get(model, record_id)
     if not entity:
         raise HTTPException(404, "Record not found")
-    title = (
-        f"Order {entity.order_number}"
-        if kind == "order"
-        else f"{kind.title()} #{entity.id}"
-    )
+    title = f"Order {entity.order_number}" if kind == "order" else f"{kind.title()} #{entity.id}"
     detail_query, back_url = record_navigation(request.query_params, kind)
     scenario_context = request.query_params.get("from_scenario", "")
     scenario_id = None
@@ -1013,7 +1040,11 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             scenario_id = int(scenario_context)
         else:
             detail_query, back_url = record_navigation(
-                {key: value for key, value in request.query_params.items() if key != "from_scenario"},
+                {
+                    key: value
+                    for key, value in request.query_params.items()
+                    if key != "from_scenario"
+                },
                 kind,
             )
     try:
@@ -1025,7 +1056,11 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
     except ValueError:
         related_page = 1
     journey = load_record_journey(
-        db, kind, entity, query=detail_query, page=journey_page,
+        db,
+        kind,
+        entity,
+        query=detail_query,
+        page=journey_page,
         related_page=related_page,
     )
     related = journey["related"]
@@ -1053,7 +1088,9 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
     own_action_execution = None
     if kind == "approval":
         subject = db.get(Order if entity.subject_type == "order" else Case, entity.subject_id)
-        current_order = subject if entity.subject_type == "order" else subject.order if subject else None
+        current_order = (
+            subject if entity.subject_type == "order" else subject.order if subject else None
+        )
         freshness_differences = approval_freshness_differences(db, entity)
         prior_execution = db.scalar(
             select(ActionExecution).where(
@@ -1064,17 +1101,25 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
         if prior_execution and prior_execution.state == "ambiguous":
             ambiguous_execution = prior_execution
             try:
-                reconciliation_history_page = int(request.query_params.get("reconciliation_page", "1"))
+                reconciliation_history_page = int(
+                    request.query_params.get("reconciliation_page", "1")
+                )
             except ValueError:
                 reconciliation_history_page = 1
-            (reconciliation_history, reconciliation_history_total,
-             reconciliation_history_page, reconciliation_history_pages) = execution_reconciliation_history(
+            (
+                reconciliation_history,
+                reconciliation_history_total,
+                reconciliation_history_page,
+                reconciliation_history_pages,
+            ) = execution_reconciliation_history(
                 db, prior_execution.id, reconciliation_history_page
             )
             reconciliation = db.scalar(
                 select(ExecutionReconciliation)
                 .where(ExecutionReconciliation.action_execution_id == prior_execution.id)
-                .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
+                .order_by(
+                    ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc()
+                )
                 .limit(1)
             )
             if reconciliation_history_pages > 1:
@@ -1088,22 +1133,33 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
         prior_blocking_execution = prior_terminal_execution(db, entity)
         if prior_blocking_execution:
             blocker_key = prior_blocking_execution.idempotency_key
-            if blocker_key.startswith("approval:") and blocker_key.removeprefix("approval:").isdigit():
+            if (
+                blocker_key.startswith("approval:")
+                and blocker_key.removeprefix("approval:").isdigit()
+            ):
                 prior_blocking_approval = db.get(
                     Approval, int(blocker_key.removeprefix("approval:"))
                 )
         refresh_blocked_by_execution = bool(
-            prior_execution and prior_execution.state in ("started", "succeeded", "ambiguous")
+            prior_execution
+            and prior_execution.state in ("started", "succeeded", "ambiguous")
             and not (reconciliation and reconciliation.outcome == "confirmed_not_executed")
         )
-        refresh_blocked_by_execution = refresh_blocked_by_execution or bool(prior_blocking_execution)
-        approval_history_total = db.scalar(
-            select(func.count()).select_from(Approval).where(
-                Approval.subject_type == entity.subject_type,
-                Approval.subject_id == entity.subject_id,
-                Approval.id != entity.id,
+        refresh_blocked_by_execution = refresh_blocked_by_execution or bool(
+            prior_blocking_execution
+        )
+        approval_history_total = (
+            db.scalar(
+                select(func.count())
+                .select_from(Approval)
+                .where(
+                    Approval.subject_type == entity.subject_type,
+                    Approval.subject_id == entity.subject_id,
+                    Approval.id != entity.id,
+                )
             )
-        ) or 0
+            or 0
+        )
         approval_history_pages = max(1, (approval_history_total + 19) // 20)
         try:
             approval_history_page = max(1, int(request.query_params.get("revision_page", "1")))
@@ -1122,30 +1178,40 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             .limit(20)
         ).all()
         latest_approval = db.scalar(
-            select(Approval).where(
+            select(Approval)
+            .where(
                 Approval.subject_type == entity.subject_type,
                 Approval.subject_id == entity.subject_id,
                 Approval.replacement_approval_id.is_(None),
-            ).order_by(Approval.revision.desc(), Approval.id.desc()).limit(1)
+            )
+            .order_by(Approval.revision.desc(), Approval.id.desc())
+            .limit(1)
         )
-        if latest_approval and latest_approval.id not in {entity.id, *(item.id for item in approval_history)}:
+        if latest_approval and latest_approval.id not in {
+            entity.id,
+            *(item.id for item in approval_history),
+        }:
             approval_history.append(latest_approval)
         prior_approval = db.scalar(
             select(Approval).where(Approval.replacement_approval_id == entity.id)
         )
         revisions = sorted([entity, *approval_history], key=lambda item: (item.revision, item.id))
         replacement_events = db.scalars(
-            select(Audit).where(
+            select(Audit)
+            .where(
                 Audit.entity_type == "approval",
                 Audit.entity_id.in_([item.id for item in revisions]),
                 Audit.event == "approval_replaced_with_fresh_evidence",
-            ).order_by(Audit.id.desc())
+            )
+            .order_by(Audit.id.desc())
         ).all()
         events_by_approval = {}
         for event in replacement_events:
             events_by_approval.setdefault(event.entity_id, event)
         prior_revisions = db.scalars(
-            select(Approval).where(Approval.replacement_approval_id.in_([item.id for item in revisions]))
+            select(Approval).where(
+                Approval.replacement_approval_id.in_([item.id for item in revisions])
+            )
         ).all()
         prior_by_new_revision = {item.replacement_approval_id: item.id for item in prior_revisions}
         approval_revision_rows = [
@@ -1208,7 +1274,9 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "subject": subject,
             "current_order": current_order,
             "freshness_differences": freshness_differences,
-            "freshness_comparison": approval_freshness_comparison(db, entity) if kind == "approval" else [],
+            "freshness_comparison": approval_freshness_comparison(db, entity)
+            if kind == "approval"
+            else [],
             "approval_history": approval_history,
             "approval_history_total": approval_history_total,
             "approval_history_page": approval_history_page,
@@ -1219,9 +1287,12 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "prior_blocking_approval": prior_blocking_approval,
             "prior_outcome_pending": bool(prior_blocking_execution),
             "prior_blocking_state": (
-                "reconciled_completed" if prior_blocking_approval
+                "reconciled_completed"
+                if prior_blocking_approval
                 and prior_blocking_approval.execution_status == "reconciled_completed"
-                else prior_blocking_execution.state if prior_blocking_execution else None
+                else prior_blocking_execution.state
+                if prior_blocking_execution
+                else None
             ),
             "refresh_blocked_by_execution": refresh_blocked_by_execution,
             "reconciliation": reconciliation,
@@ -1237,9 +1308,11 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "scenario_id": scenario_id,
             "refresh_supported": refresh_supported,
             "preview_can_demonstrate_blocked": settings.preview_mode
-            and kind == "approval" and entity.status == "pending"
+            and kind == "approval"
+            and entity.status == "pending"
             and (entity.kind, entity.subject_type, entity.proposed_action) not in ACTION_CONTRACTS
-            and not entity.replacement_approval_id and not refresh_blocked_by_execution,
+            and not entity.replacement_approval_id
+            and not refresh_blocked_by_execution,
         },
         status_code=status_code,
     )
@@ -1294,9 +1367,7 @@ def retry_delivery(
     db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
-    delivery = db.scalar(
-        select(Delivery).where(Delivery.id == delivery_id).with_for_update()
-    )
+    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if not delivery:
         raise HTTPException(404)
     if delivery.status not in ("failed", "exhausted"):
@@ -1330,7 +1401,10 @@ def approval_decision(
         raise HTTPException(422, "invalid decision")
     try:
         decide_approval(
-            db, approval_id, decision, actor,
+            db,
+            approval_id,
+            decision,
+            actor,
             on_approved=execute_preview_approval if settings.preview_mode else None,
         )
     except LookupError:
@@ -1340,7 +1414,11 @@ def approval_decision(
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     scenario_id = request.query_params.get("from_scenario")
-    if settings.preview_mode and scenario_id and preview_scenario_contains(db, scenario_id, "approval", approval_id):
+    if (
+        settings.preview_mode
+        and scenario_id
+        and preview_scenario_contains(db, scenario_id, "approval", approval_id)
+    ):
         scenario = load_preview_scenario(db, scenario_id)
         return RedirectResponse(f"/demo/scenarios/{scenario['scenario_id']}", status_code=303)
     suffix, _ = record_navigation(request.query_params, "approval")
@@ -1364,7 +1442,8 @@ def refresh_approval_route(
         raise HTTPException(409, str(exc)) from exc
     candidate = request.query_params.get("from_scenario")
     if (
-        settings.preview_mode and candidate
+        settings.preview_mode
+        and candidate
         and preview_scenario_contains(db, candidate, "approval", replacement.id)
     ):
         scenario = load_preview_scenario(db, candidate)
@@ -1381,14 +1460,20 @@ def reconcile_approval_route(
     explanation: Annotated[str, Form(...)],
     reference: Annotated[str, Form()] = "",
     scenario_id: Annotated[int | None, Form()] = None,
-    *, csrf_token: Annotated[str, Form(...)],
+    *,
+    csrf_token: Annotated[str, Form(...)],
     actor: Annotated[str, Depends(operator)],
     db: Annotated[Session, Depends(get_db)],
 ):
     verify_csrf(request, csrf_token)
     try:
         reconcile_approval_execution(
-            db, approval_id, outcome, explanation, reference, actor,
+            db,
+            approval_id,
+            outcome,
+            explanation,
+            reference,
+            actor,
             synthetic=settings.preview_mode,
         )
     except LookupError:
@@ -1397,7 +1482,8 @@ def reconcile_approval_route(
         raise HTTPException(409, str(exc)) from exc
     candidate = request.query_params.get("from_scenario") or scenario_id
     if (
-        settings.preview_mode and candidate
+        settings.preview_mode
+        and candidate
         and preview_scenario_contains(db, candidate, "approval", approval_id)
     ):
         scenario = load_preview_scenario(db, candidate)
@@ -1488,10 +1574,7 @@ async def shopify_order(request: Request, db: Annotated[Session, Depends(get_db)
         raise HTTPException(400, "missing Shopify delivery ID")
     if not shop or not shop.lower().endswith(".myshopify.com"):
         raise HTTPException(400, "missing or invalid Shopify shop domain")
-    if (
-        settings.shopify_store_domain
-        and shop.lower() != settings.shopify_store_domain.lower()
-    ):
+    if settings.shopify_store_domain and shop.lower() != settings.shopify_store_domain.lower():
         raise HTTPException(403, "unexpected Shopify shop")
     if topic not in ("orders/create", "orders/updated"):
         raise HTTPException(422, "unsupported Shopify topic")
@@ -1553,7 +1636,8 @@ async def shopify_order(request: Request, db: Annotated[Session, Depends(get_db)
 def n8n_process(
     delivery_id: int,
     x_n8n_secret: Annotated[str | None, Header()] = None,
-    *, db: Annotated[Session, Depends(get_db)],
+    *,
+    db: Annotated[Session, Depends(get_db)],
 ):
     if not secrets.compare_digest(x_n8n_secret or "", settings.n8n_webhook_secret):
         raise HTTPException(401)
@@ -1569,13 +1653,10 @@ def n8n_next(
     pending = db.scalar(
         select(Delivery)
         .where(
-            or_(
-                Delivery.next_attempt_at.is_(None), Delivery.next_attempt_at <= utcnow()
-            ),
+            or_(Delivery.next_attempt_at.is_(None), Delivery.next_attempt_at <= utcnow()),
             (Delivery.status == "received")
             | (
-                (Delivery.status == "failed")
-                & (Delivery.attempts < settings.max_delivery_attempts)
+                (Delivery.status == "failed") & (Delivery.attempts < settings.max_delivery_attempts)
             ),
         )
         .order_by(Delivery.id)
@@ -1584,7 +1665,9 @@ def n8n_next(
     )
     result = process_delivery(db, pending.id) if pending else {"status": "idle"}
     return heartbeat(
-        db, 1, result,
+        db,
+        1,
+        result,
         completed=result["status"] == "processed",
         failed=result["status"] in ("failed", "exhausted"),
     )
@@ -1601,7 +1684,8 @@ class Inquiry(BaseModel):
 def support_api(
     data: Inquiry,
     x_n8n_secret: Annotated[str | None, Header()] = None,
-    *, db: Annotated[Session, Depends(get_db)],
+    *,
+    db: Annotated[Session, Depends(get_db)],
 ):
     if not secrets.compare_digest(x_n8n_secret or "", settings.n8n_webhook_secret):
         raise HTTPException(401)
@@ -1610,7 +1694,9 @@ def support_api(
     try:
         case = queue_support(db, data.message, data.order_ref, data.email, data.request_key)
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "request_key is already associated with different inquiry details") from None
+        raise HTTPException(
+            409, "request_key is already associated with different inquiry details"
+        ) from None
     return {"case_id": case.id, "status": case.status}
 
 
@@ -1694,7 +1780,8 @@ def support_submit(
     message: Annotated[str, Form(...)],
     order_ref: Annotated[str, Form()] = "",
     email: Annotated[str, Form()] = "",
-    *, request_key: Annotated[str, Form(...)],
+    *,
+    request_key: Annotated[str, Form(...)],
     csrf_token: Annotated[str, Form(...)],
     actor: Annotated[str, Depends(operator)],
     db: Annotated[Session, Depends(get_db)],
@@ -1709,11 +1796,11 @@ def support_submit(
     ):
         raise HTTPException(422, "Check the inquiry fields")
     try:
-        case = queue_support(
-            db, message, order_ref or None, email or None, request_key=request_key
-        )
+        case = queue_support(db, message, order_ref or None, email or None, request_key=request_key)
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "This request key is already associated with different inquiry details.") from None
+        raise HTTPException(
+            409, "This request key is already associated with different inquiry details."
+        ) from None
     return RedirectResponse(f"/cases/{case.id}", status_code=303)
 
 
@@ -1773,10 +1860,7 @@ def scan_delayed(
         & ~already_approved
     )
     rows = db.scalars(
-        select(Order)
-        .where(delayed_condition)
-        .order_by(Order.created_at, Order.id)
-        .limit(100)
+        select(Order).where(delayed_condition).order_by(Order.created_at, Order.id).limit(100)
     ).all()
     created = []
     before = db.scalar(select(func.count(Approval.id)))
@@ -1810,9 +1894,7 @@ def scan_delayed(
         .where(
             Approval.status == "approved",
             Approval.execution_status.in_(["queued", "retryable"]),
-            or_(
-                Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= utcnow()
-            ),
+            or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= utcnow()),
         )
         .order_by(Approval.id)
         .limit(20)

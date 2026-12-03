@@ -32,12 +32,8 @@ class Order(Base):
     total: Mapped[str] = mapped_column(String(32), default="0.00")
     fulfillment_status: Mapped[str] = mapped_column(String(40), default="unfulfilled")
     financial_status: Mapped[str] = mapped_column(String(40), default="unknown")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
-    )
-    source_updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    source_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     __table_args__ = (
         UniqueConstraint("shop_domain", "external_id", name="uq_order_external"),
@@ -52,18 +48,12 @@ class Delivery(Base):
     event_id: Mapped[str | None] = mapped_column(String(150), nullable=True)
     topic: Mapped[str] = mapped_column(String(80))
     shop_domain: Mapped[str] = mapped_column(String(255))
-    received_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
-    )
-    processed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="received")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    next_attempt_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
@@ -72,16 +62,12 @@ class Case(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"), nullable=True)
     order: Mapped[Order | None] = relationship()
-    request_key: Mapped[str | None] = mapped_column(
-        String(150), unique=True, nullable=True
-    )
+    request_key: Mapped[str | None] = mapped_column(String(150), unique=True, nullable=True)
     order_ref: Mapped[str | None] = mapped_column(String(100), nullable=True)
     correlation_id: Mapped[str | None] = mapped_column(String(150), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     failure_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
-    next_attempt_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     customer_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     message: Mapped[str] = mapped_column(Text)
     category: Mapped[str] = mapped_column(String(40), default="other")
@@ -89,9 +75,7 @@ class Case(Base):
     draft: Mapped[str | None] = mapped_column(Text, nullable=True)
     missing_info: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="needs_review")
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class Approval(Base):
@@ -109,18 +93,12 @@ class Approval(Base):
     evidence_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(30), default="pending")
     actor: Mapped[str | None] = mapped_column(String(120), nullable=True)
-    decision_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    next_attempt_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    decision_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     execution_status: Mapped[str] = mapped_column(String(30), default="not_started")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     failure_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     __table_args__ = (
         UniqueConstraint(
             "kind",
@@ -142,9 +120,7 @@ class Audit(Base):
     event: Mapped[str] = mapped_column(String(80))
     actor: Mapped[str] = mapped_column(String(120), default="system")
     details: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
 class ActionExecution(Base):
@@ -156,9 +132,7 @@ class ActionExecution(Base):
     state: Mapped[str] = mapped_column(String(30), default="started")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     detail: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
@@ -180,7 +154,9 @@ class ExecutionReconciliation(Base):
             "(outcome = 'conflicting_evidence' AND asserted_outcome IN ('confirmed_completed', 'confirmed_not_executed', 'still_unknown')) OR (outcome != 'conflicting_evidence' AND asserted_outcome IS NULL)",
             name="ck_reconciliation_asserted_outcome",
         ),
-        UniqueConstraint("action_execution_id", "revision", name="uq_reconciliation_execution_revision"),
+        UniqueConstraint(
+            "action_execution_id", "revision", name="uq_reconciliation_execution_revision"
+        ),
         UniqueConstraint("previous_reconciliation_id", name="uq_reconciliation_previous"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
