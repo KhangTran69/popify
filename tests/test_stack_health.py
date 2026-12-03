@@ -1,0 +1,136 @@
+"""Full-stack health must stay fail-closed and survive monitor/replay cycles."""
+import json
+import subprocess
+
+import pytest
+
+from scripts import check_operations, relay_alerts, stack_health
+
+
+def store(path, data):
+    path.write_text(json.dumps(data))
+    path.chmod(0o600)
+
+
+def make_env(tmp_path):
+    primary, second, status, keyring = [tmp_path / x for x in ("primary", "second", "health", "keyring")]
+    for path in (primary, second, status, keyring):
+        path.mkdir(mode=0o700)
+    digest = "a" * 64
+    rehearsal = status / "rehearsal.json"
+    store(rehearsal, {"version": 1, "catalog_sha256": digest, "completed_at_epoch": 1000,
+                      "status": "passed", "duration_seconds": 5})
+    return primary, second, status, keyring, digest, rehearsal
+
+
+def test_full_stack_custody_receipt_and_monitor_durable_transitions(tmp_path, monkeypatch):
+    primary, second, directory, keyring, digest, rehearsal = make_env(tmp_path)
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    monkeypatch.setattr(stack_health, "verify_stack", lambda *args: {"version": 1, "synthetic": True})
+    monkeypatch.setattr(stack_health, "verify_stack_keys", lambda *args, **kwargs: {"status": "verified"})
+    path = directory / "status.json"
+    outbox = directory / "outbox.json"
+    result = stack_health.publish(path, primary, second, digest, rehearsal,
+                                  maximum_rehearsal_age=3600, now=1000,
+                                  keyring=keyring, require_distinct_device=False)
+    assert result == {"version": 1, "checked_at_epoch": 1000, "integrity": "verified",
+                      "redundancy": "verified", "rehearsal": "passed", "key_usability": "verified"}
+    assert not any(text in path.read_text() for text in (digest, str(keyring), str(primary)))
+    assert stack_health.read_status(path, 1000, 3600)["redundancy"] == "verified"
+
+    monkeypatch.setattr(stack_health, "verify_stack_keys",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(
+                            subprocess.CalledProcessError(2, "gpg private key")))
+    failure = stack_health.publish(path, primary, second, digest, rehearsal,
+                                   maximum_rehearsal_age=3600, now=1001,
+                                   keyring=keyring, require_distinct_device=False)
+    assert failure["key_usability"] == "failed"
+    assert "gpg private" not in path.read_text()
+    alert = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(alert, path, 60, 1001)
+    pending = check_operations.update_outbox(outbox, alert)
+    assert [e["code"] for e in pending] == ["stack_key_unusable"]
+    assert check_operations.update_outbox(outbox, alert) == pending
+    assert set(json.loads(relay_alerts.remote_event_bytes(pending[0]))) == {
+        "event_id", "code", "severity", "transition", "observed_at_epoch"}
+    assert relay_alerts.relay_with_retry(outbox, lambda e: None, now=lambda: 1001)["delivered"] == 1
+
+    # A missing, future, or stale receipt retains previous open conditions.
+    for i, seen in enumerate((1000, 1100)):
+        check = {"status": "healthy", "alerts": []}
+        check_operations.add_stack_health(check, path, 60, seen)
+        stale_events = check_operations.update_outbox(outbox, check)
+        if i == 0:
+            assert [event["code"] for event in stale_events] == ["stack_health_stale"]
+            check_operations.update_outbox(outbox, acknowledge=stale_events[0]["event_id"])
+        else:
+            assert stale_events == []
+        assert "stack_key_unusable" in check["preserve_codes"]
+    monkeypatch.setattr(stack_health, "verify_stack_keys",
+                        lambda *args, **kwargs: {"status": "verified"})
+    stack_health.publish(path, primary, second, digest, rehearsal,
+                         maximum_rehearsal_age=3600, now=1100,
+                         keyring=keyring, require_distinct_device=False)
+    recovery = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(recovery, path, 60, 1100)
+    resolved = check_operations.update_outbox(outbox, recovery)
+    assert {e["transition"] for e in resolved} == {"resolved"}
+    assert {e["code"] for e in resolved} == {"stack_health_stale", "stack_key_unusable"}
+
+
+def test_full_stack_missing_copy_and_integrity_are_distinct(tmp_path, monkeypatch):
+    primary, second, directory, keyring, digest, rehearsal = make_env(tmp_path)
+    def verify(path, _digest):
+        if path == second:
+            raise ValueError("sensitive custody path")
+        return {"synthetic": "catalog"}
+    monkeypatch.setattr(stack_health, "verify_stack", verify)
+    result = stack_health.assess(primary, second, digest, rehearsal, now=1000,
+                                 maximum_rehearsal_age=60, keyring=None,
+                                 require_distinct_device=False)
+    assert result["integrity"] == "verified"
+    assert result["redundancy"] == "failed"
+    assert result["key_usability"] == "unavailable"
+    assert "sensitive" not in json.dumps(result)
+    snapshot = {"status": "healthy", "alerts": []}
+    path = directory / "receipt.json"
+    store(path, result)
+    check_operations.add_stack_health(snapshot, path, 60, 1000)
+    assert [a["code"] for a in snapshot["alerts"]] == ["stack_redundancy_failed"]
+    monkeypatch.setattr(stack_health, "verify_stack",
+                        lambda *args: (_ for _ in ()).throw(ValueError("private keyring")))
+    bad = stack_health.assess(primary, second, digest, rehearsal, now=1000,
+                              maximum_rehearsal_age=60, keyring=keyring,
+                              require_distinct_device=False)
+    assert (bad["integrity"], bad["redundancy"], bad["key_usability"]) == (
+        "failed", "failed", "unavailable")
+    assert "private" not in json.dumps(bad)
+    for invalid in (
+            {**bad, "key_usability": "verified"},
+            {**bad, "redundancy": "verified"},
+            {**bad, "checked_at_epoch": True},
+            {**bad, "version": True}):
+        with pytest.raises(ValueError):
+            stack_health.validate_receipt(invalid)
+
+
+def test_full_stack_health_clock_rollback_and_corruption_preserve_last_receipt(tmp_path, monkeypatch):
+    primary, second, directory, _keyring, digest, rehearsal = make_env(tmp_path)
+    monkeypatch.setattr(stack_health, "verify_stack", lambda *args: {"synthetic": True})
+    path = directory / "status.json"
+    result = stack_health.publish(path, primary, second, digest, rehearsal,
+                                  maximum_rehearsal_age=100, now=1100,
+                                  require_distinct_device=False)
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="clock rollback"):
+        stack_health.publish(path, primary, second, digest, rehearsal,
+                             maximum_rehearsal_age=100, now=1099,
+                             require_distinct_device=False)
+    assert path.read_bytes() == original and stack_health.read_status(path, 1099, 100) is None
+    assert result["key_usability"] == "unavailable"
+    store(path, {**result, "unexpected": "malformed"})
+    assert stack_health.read_status(path, 1100, 100) is None
+    with pytest.raises(ValueError, match="Invalid full-stack"):
+        stack_health.publish(path, primary, second, digest, rehearsal,
+                             maximum_rehearsal_age=100, now=1101,
+                             require_distinct_device=False)

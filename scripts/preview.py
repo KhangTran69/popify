@@ -25,7 +25,12 @@ def run():
         from app.db import Base, SessionLocal, engine
         from app.main import app
         from app.models import ActionExecution, Case, Delivery, Order, utcnow
-        from app.services import audit, create_approval, decide_approval, execute_approved
+        from app.services import (
+            audit,
+            create_approval,
+            decide_approval,
+            execute_approved,
+        )
 
         Base.metadata.create_all(engine)
         now = utcnow()

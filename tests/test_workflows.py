@@ -5,12 +5,15 @@ import json
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from app import main
 from app.action_provider import ActionResult
 from app.config import settings
-from app.integrations import verify_shopify
+from app.db import Base, get_db
 from app.models import (
     ActionExecution,
     Approval,
@@ -34,10 +37,12 @@ from app.services import (
     queue_approval_retry,
     reconcile_approval_execution,
     refresh_approval,
+    verify_shopify,
 )
 from app.services import (
     create_approval as service_create_approval,
 )
+
 from tests.conftest import TestingSession, client, engine
 
 
@@ -174,6 +179,12 @@ def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
     assert r.status_code == 202
     r = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
     assert r.status_code == 200 and r.json()["duplicate"] is True
+    changed = json.dumps({**json.loads(raw), "name": "#DIFFERENT"}).encode()
+    conflict = client.post("/webhooks/shopify/orders", content=changed,
+                           headers={**headers, "X-Shopify-Hmac-SHA256": sig(changed)})
+    assert conflict.status_code == 409 and "#DIFFERENT" not in conflict.text
+    assert client.post("/webhooks/shopify/orders", content=raw,
+                       headers={**headers, "X-Shopify-Topic": "orders/updated"}).status_code == 409
     assert (
         client.post(
             "/webhooks/shopify/orders",
@@ -194,8 +205,13 @@ def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
         == 400
     )
     with TestingSession() as db:
-        delivery = db.scalar(select(Delivery).where(Delivery.webhook_id == "delivery-1"))
-        assert delivery.status == "received"
+        delivery = db.scalar(
+            select(Delivery).where(Delivery.webhook_id == "delivery-1")
+        )
+        assert delivery.status == "received" and delivery.payload["name"] == "#1"
+        conflicts = list(db.scalars(select(Audit).where(Audit.entity_id == delivery.id,
+            Audit.entity_type == "delivery", Audit.event == "delivery_id_conflict")))
+        assert len(conflicts) == 2 and all("#DIFFERENT" not in str(event.details) for event in conflicts)
         assert db.scalar(select(Order).where(Order.external_id == "1")) is None
         process_delivery(db, delivery.id)
         process_delivery(db, delivery.id)
@@ -233,9 +249,11 @@ def test_delayed_order_scan_is_bounded_and_continues_without_starvation():
         db.commit()
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
     first = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
-    assert first["open_delayed_orders"] == 100 and first["delayed_scan_has_more"] is True
+    assert first["open_delayed_orders"] == 100 and first["new_exceptions"] == 100 and first["delayed_scan_has_more"] is True
     second = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
-    assert second["open_delayed_orders"] == 5 and second["delayed_scan_has_more"] is False
+    assert second["open_delayed_orders"] == 5 and second["new_exceptions"] == 5 and second["delayed_scan_has_more"] is False
+    third = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
+    assert third["new_exceptions"] == 0 and third["open_delayed_orders"] == 0
     with TestingSession() as db:
         assert (
             db.scalar(

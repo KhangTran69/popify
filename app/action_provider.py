@@ -62,7 +62,7 @@ def normalize_adapter_result(adapter, request):
     """Convert adapter uncertainty into a safe, non-retryable outcome."""
     try:
         result = adapter.execute(request)
-    except Exception:
+    except Exception:  # noqa: BLE001 - unknown provider outcome must remain ambiguous
         return ActionResult(
             "ambiguous",
             "Adapter execution outcome is uncertain. Confirm state before resolving; automatic retry is blocked.",

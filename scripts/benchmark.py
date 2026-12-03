@@ -39,29 +39,13 @@ def configure_environment(database_url: str) -> tuple[str, str]:
     shopify_secret = secrets.token_urlsafe(32)
     n8n_secret = secrets.token_urlsafe(32)
     app_settings = (
-        "DATABASE_URL",
-        "POPIFY_ENV",
-        "APP_SECRET",
-        "SHOPIFY_WEBHOOK_SECRET",
-        "SHOPIFY_STORE_DOMAIN",
-        "SHOPIFY_ADMIN_TOKEN",
-        "SHOPIFY_API_VERSION",
-        "OPERATOR_USERNAME",
-        "OPERATOR_PASSWORD",
-        "LLM_MODE",
-        "OPENAI_API_KEY",
-        "OPENAI_MODEL",
-        "N8N_BASE_URL",
-        "N8N_WEBHOOK_SECRET",
-        "ORDER_DELAY_HOURS",
-        "MOCK_ACTION_FAILURES",
-        "MOCK_ACTION_AMBIGUOUS",
-        "MAX_ACTION_ATTEMPTS",
-        "MAX_DELIVERY_ATTEMPTS",
-        "RETRY_BASE_SECONDS",
-        "MOCK_RETRY_AFTER_SECONDS",
-        "STORE_POLICIES",
-        "COOKIE_SECURE",
+        "DATABASE_URL", "POPIFY_ENV", "APP_SECRET", "SHOPIFY_WEBHOOK_SECRET",
+        "SHOPIFY_STORE_DOMAIN", "SHOPIFY_ADMIN_TOKEN", "SHOPIFY_API_VERSION",
+        "OPERATOR_USERNAME", "OPERATOR_PASSWORD", "LLM_MODE", "OPENAI_API_KEY",
+        "OPENAI_MODEL", "N8N_BASE_URL", "N8N_WEBHOOK_SECRET", "ORDER_DELAY_HOURS",
+        "MOCK_ACTION_FAILURES", "MOCK_ACTION_AMBIGUOUS", "MAX_ACTION_ATTEMPTS",
+        "MAX_DELIVERY_ATTEMPTS", "RETRY_BASE_SECONDS", "MOCK_RETRY_AFTER_SECONDS",
+        "STORE_POLICIES", "COOKIE_SECURE",
     )
     for name in app_settings:
         os.environ.pop(name, None)
@@ -165,9 +149,7 @@ def run_benchmark(count: int, database_url: str, temporary_database: bool) -> di
         worker_elapsed = time.perf_counter() - worker_started
 
     with SessionLocal() as db:
-        version_query = (
-            "SELECT version()" if engine.dialect.name == "postgresql" else "SELECT sqlite_version()"
-        )
+        version_query = "SELECT version()" if engine.dialect.name == "postgresql" else "SELECT sqlite_version()"
         database_version = db.execute(text(version_query)).scalar_one()
         persisted = db.scalar(
             select(Delivery.id)
@@ -205,7 +187,9 @@ def run_benchmark(count: int, database_url: str, temporary_database: bool) -> di
         "queue_processing": {
             "processed": processed_count,
             "elapsed_seconds": round(worker_elapsed, 6),
-            "items_per_second": round(count / worker_elapsed, 2) if worker_elapsed else None,
+            "items_per_second": round(count / worker_elapsed, 2)
+            if worker_elapsed
+            else None,
         },
         "measurement_scope": (
             "In-process FastAPI TestClient with signed webhook intake and authenticated "
@@ -221,14 +205,16 @@ def _commit() -> str:
     configured_commit = os.environ.get("POPIFY_BENCHMARK_COMMIT")
     if configured_commit:
         return configured_commit
-    result = subprocess.run(["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
+    result = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=False
+    )
     if result.returncode:
         return "unavailable"
     commit = result.stdout.strip()
     changed = subprocess.run(
         ["git", "status", "--porcelain", "--untracked-files=no"],
         capture_output=True,
-        text=True,
+        text=True, check=False,
     )
     if changed.returncode == 0 and changed.stdout.strip():
         commit += " + working tree changes"
@@ -270,8 +256,8 @@ def main(argv: list[str] | None = None) -> int:
 def _run_and_print(count: int, database_url: str, temporary_database: bool) -> int:
     try:
         print(json.dumps(run_benchmark(count, database_url, temporary_database), indent=2))
-    except Exception as exc:
-        print(f"BENCHMARK FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+    except Exception as exc:  # noqa: BLE001 - command boundary reports nonzero status
+        print(f"BENCHMARK FAILED: {type(exc).__name__}", file=sys.stderr)
         return 1
     return 0
 

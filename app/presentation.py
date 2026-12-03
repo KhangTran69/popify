@@ -104,7 +104,7 @@ def snapshot_utc(value):
     if not value:
         return "Not recorded"
     try:
-        return as_utc(datetime.fromisoformat(str(value).replace("Z", "+00:00"))).strftime(
+        return as_utc(datetime.fromisoformat(str(value))).strftime(
             "%d %b %Y · %H:%M UTC"
         )
     except ValueError:

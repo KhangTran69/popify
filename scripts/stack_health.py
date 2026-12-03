@@ -1,0 +1,149 @@
+"""Secret-free full-stack recovery health, verified on the independent custodian.
+
+The receipt is a fresh observation, not proof of independent offsite custody
+or an independently audited restore. Only an actual rehearsal supports the
+optional matching rehearsal evidence. Never publish paths, digests, key IDs.
+"""
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+from scripts.archive_custody import private_dir, sync_dir
+from scripts.archive_lifecycle import custody_lock
+from scripts.recovery_chain import load_private, write_private
+from scripts.recovery_health import valid_epoch, verify_rehearsal
+from scripts.stack_recovery import verify_stack, verify_stack_keys
+
+RECEIPT_LIMIT = 4096
+
+
+def validate_receipt(data):
+    if (not isinstance(data, dict) or set(data) != {
+            "version", "checked_at_epoch", "integrity", "redundancy",
+            "rehearsal", "key_usability"}
+            or type(data["version"]) is not int or data["version"] != 1
+            or not valid_epoch(data["checked_at_epoch"])
+            or data["integrity"] not in ("verified", "failed")
+            or data["redundancy"] not in ("verified", "failed")
+            or data["rehearsal"] not in ("passed", "failed", "unavailable")
+            or data["key_usability"] not in ("verified", "failed", "unavailable")
+            or (data["integrity"] == "failed" and (
+                data["redundancy"] != "failed" or data["key_usability"] != "unavailable"))):
+        raise ValueError("Invalid full-stack recovery health receipt")
+    return data
+
+
+def assess(primary, secondary, digest, rehearsal, *, maximum_rehearsal_age,
+           now=None, require_distinct_device=True, keyring=None, key_check_budget=900):
+    now = int(time.time()) if now is None else now
+    if (not valid_epoch(now) or type(maximum_rehearsal_age) is not int
+            or not 60 <= maximum_rehearsal_age <= 366 * 86400):
+        raise ValueError("Invalid full-stack health check time or age")
+    primary, secondary = Path(primary), Path(secondary)
+    status = {"version": 1, "checked_at_epoch": now, "integrity": "failed",
+              "redundancy": "failed", "rehearsal": "unavailable", "key_usability": "unavailable"}
+    try:
+        catalog = verify_stack(primary, digest)
+    except (OSError, ValueError):
+        pass
+    else:
+        status["integrity"] = "verified"
+        try:
+            first = private_dir(primary)
+            second = private_dir(secondary)
+            if ((first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
+                    or (require_distinct_device and first.st_dev == second.st_dev)
+                    or verify_stack(secondary, digest) != catalog):
+                raise ValueError("Full-stack survivor is not independently verified")
+        except (OSError, ValueError):
+            pass
+        else:
+            status["redundancy"] = "verified"
+        if keyring is not None:
+            try:
+                verify_stack_keys(primary, digest, keyring, budget_seconds=key_check_budget)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                status["key_usability"] = "failed"
+            else:
+                status["key_usability"] = "verified"
+    status["rehearsal"] = verify_rehearsal(rehearsal, digest, now, maximum_rehearsal_age)
+    return validate_receipt(status)
+
+
+def publish(path, primary, secondary, digest, rehearsal, *, maximum_rehearsal_age,
+            now=None, require_distinct_device=True, keyring=None, key_check_budget=900):
+    path, primary, secondary = Path(path), Path(primary), Path(secondary)
+    private_dir(path.parent)
+    # Same ordered custody locks as rotation/quarantine/replication. Monitoring
+    # never observes a partially published or concurrently replaced generation.
+    parents = {path.parent.resolve(), primary.parent.resolve(), secondary.parent.resolve()}
+    with ExitStack() as locks:
+        for directory in sorted(parents):
+            locks.enter_context(custody_lock(directory))
+        if path.exists() or path.is_symlink():
+            previous = validate_receipt(load_private(path, RECEIPT_LIMIT))
+        else:
+            previous = None
+        result = assess(primary, secondary, digest, rehearsal,
+                        maximum_rehearsal_age=maximum_rehearsal_age, now=now,
+                        require_distinct_device=require_distinct_device,
+                        keyring=keyring, key_check_budget=key_check_budget)
+        if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
+            raise ValueError("Full-stack health clock rollback")
+        with tempfile.TemporaryDirectory(prefix=".stack-health-", dir=path.parent) as temporary:
+            candidate = Path(temporary) / "status.json"
+            write_private(candidate, result)
+            os.replace(candidate, path)
+            sync_dir(path.parent)
+        return result
+
+
+def read_status(path, now, maximum_age):
+    try:
+        path = Path(path)
+        private_dir(path.parent)
+        data = validate_receipt(load_private(path, RECEIPT_LIMIT))
+        age = now - data["checked_at_epoch"]
+        if not 0 <= age <= maximum_age:
+            raise ValueError("Full-stack health receipt is stale")
+    except (OSError, ValueError):
+        return None
+    return {**data, "age_seconds": age}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("primary")
+    parser.add_argument("secondary")
+    parser.add_argument("--expected-sha256", required=True)
+    parser.add_argument("--rehearsal-file", required=True)
+    parser.add_argument("--status-file", required=True)
+    parser.add_argument("--max-rehearsal-age-seconds", type=int, required=True)
+    parser.add_argument("--recovery-keyring", help="isolated custodian only, never on API/n8n hosts")
+    parser.add_argument("--key-check-budget-seconds", type=int, default=900)
+    parser.add_argument("--confirm-disposable", action="store_true",
+                        help="allow same-device copies only inside explicitly disposable CI")
+    args = parser.parse_args(argv)
+    if args.confirm_disposable and not (os.environ.get("CI") == "true"
+                                       and os.environ.get("POPIFY_CONFIRM_DISPOSABLE") == "1"):
+        parser.error("Same-device copy check is disposable CI only")
+    try:
+        result = publish(args.status_file, args.primary, args.secondary, args.expected_sha256,
+                         args.rehearsal_file, maximum_rehearsal_age=args.max_rehearsal_age_seconds,
+                         keyring=args.recovery_keyring, key_check_budget=args.key_check_budget_seconds,
+                         require_distinct_device=not args.confirm_disposable)
+    except (OSError, ValueError):
+        print(json.dumps({"status": "unavailable", "detail": "No full-stack health receipt published."}))
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0 if all(result[k] == "verified" for k in (
+        "integrity", "redundancy", "key_usability")) and result["rehearsal"] == "passed" else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

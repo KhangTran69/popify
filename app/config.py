@@ -1,8 +1,10 @@
 import os
+import re
 import secrets
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_STORE_POLICIES = {
@@ -14,6 +16,14 @@ DEFAULT_STORE_POLICIES = {
 }
 
 
+def canonical_shop_domain(value: str) -> str:
+    """One DNS label under the Shopify store domain, not a URL or suffix match."""
+    domain = value.strip().lower()
+    if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com", domain):
+        raise ValueError("Expected a single myshopify.com store hostname")
+    return domain
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     database_url: str = "sqlite:///./commerceops.db"
@@ -23,6 +33,11 @@ class Settings(BaseSettings):
     shopify_store_domain: str = ""
     shopify_admin_token: str = ""
     shopify_api_version: str = "2026-10"
+    managed_identity: bool = False
+    operator_session_minutes: int = Field(default=480, ge=15, le=480)
+    operator_max_sessions: int = Field(default=5, ge=1, le=5)
+    operator_origin: str = ""
+    allow_external_ai: bool = False
     operator_username: str = "operator"
     operator_password: str = "demo-change-me"
     llm_mode: Literal["mock", "openai"] = "mock"
@@ -31,6 +46,7 @@ class Settings(BaseSettings):
     n8n_base_url: str = "http://n8n:5678"
     n8n_webhook_secret: str = "local-demo-secret"
     order_delay_hours: int = Field(default=48, ge=1, le=8760)
+    human_review_alert_seconds: int = Field(default=86400, ge=60, le=604800)
     mock_action_failures: int = Field(default=0, ge=0, le=10)
     mock_action_ambiguous: bool = False
     max_action_attempts: int = Field(default=3, ge=1, le=10)
@@ -38,6 +54,27 @@ class Settings(BaseSettings):
     retry_base_seconds: int = Field(default=30, ge=1, le=3600)
     mock_retry_after_seconds: int = Field(default=0, ge=0, le=86400)
     store_policies: dict[str, str] = DEFAULT_STORE_POLICIES.copy()
+    @field_validator("operator_origin")
+    @classmethod
+    def validate_operator_origin(cls, value):
+        if not value:
+            return ""
+        parsed = urlsplit(value)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.path or parsed.query or parsed.fragment
+                or any(ch.isspace() for ch in value) or value != "https://" + parsed.netloc):
+            raise ValueError("OPERATOR_ORIGIN must be an HTTPS origin without a path")
+        # Accessing port also rejects malformed or out-of-range port numbers.
+        port = parsed.port
+        host = parsed.hostname
+        if ":" in host:
+            host = "[" + host + "]"
+        return "https://" + host + (f":{port}" if port and port != 443 else "")
+
+    @field_validator("shopify_store_domain")
+    @classmethod
+    def validate_shop_domain(cls, value):
+        return canonical_shop_domain(value) if value else ""
 
     @model_validator(mode="after")
     def validate_store_policies(self):
@@ -59,6 +96,8 @@ def load_settings():
             _env_file=None,
             database_url=os.environ["DATABASE_URL"],
             preview_mode=True,
+            managed_identity=False,
+            allow_external_ai=False,
             app_secret=secrets.token_urlsafe(32),
             shopify_webhook_secret="",
             shopify_store_domain="",

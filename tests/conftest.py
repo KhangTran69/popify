@@ -1,5 +1,9 @@
 """Shared test infrastructure for the isolated in-memory database."""
 
+import shutil
+import tempfile
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -32,3 +36,19 @@ def clean_database():
     Base.metadata.create_all(engine)
     client.cookies.clear()
     yield
+
+
+@pytest.fixture
+def gpg_home_factory():
+    """GPG keyrings under a short path; macOS caps UNIX socket paths at ~104 bytes."""
+
+    created = []
+
+    def make(prefix="popify-gpg-"):
+        home = Path(tempfile.mkdtemp(prefix=prefix))
+        created.append(home)
+        return home
+
+    yield make
+    for home in created:
+        shutil.rmtree(home, ignore_errors=True)

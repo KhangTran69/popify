@@ -10,14 +10,14 @@ from datetime import timedelta
 from threading import Event
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-import app.services as services
-from app import main
+from app import main, services
 from app.config import settings
 from app.db import Base, engine, get_db
+from app.identity import manage_account, managed_login, session_account
 from app.models import (
     ActionExecution,
     Approval,
@@ -45,6 +45,29 @@ from app.services import (
     reconcile_approval_execution,
     refresh_approval,
 )
+from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
+
+
+def measure_workflow_index(isolated):
+    """Compare actual plans on synthetic rows in the verifier-owned schema only."""
+    query = "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT id FROM audit_events WHERE entity_type='workflow' AND entity_id=999 AND event='work_completed' ORDER BY id DESC LIMIT 1"
+    with isolated.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO audit_events (correlation_id, entity_type, entity_id, event, actor, details, created_at) VALUES ('synthetic-index-check','workflow',999,'work_completed','system','{}',now())")
+        conn.exec_driver_sql("INSERT INTO audit_events (correlation_id, entity_type, entity_id, event, actor, details, created_at) SELECT 'synthetic-index-check','case',i,'inquiry_queued','system','{}',now() FROM generate_series(1, 30000) AS i")
+        conn.exec_driver_sql("ANALYZE audit_events")
+        conn.exec_driver_sql("DROP INDEX ix_audit_workflow_recent")
+        def sample():
+            conn.exec_driver_sql(query).scalar_one()
+            rows = [conn.exec_driver_sql(query).scalar_one()[0] for _ in range(3)]
+            return {"execution_ms": [row["Execution Time"] for row in rows],
+                    "plan": rows[-1]["Plan"]}
+        before = sample()
+        conn.exec_driver_sql("CREATE INDEX ix_audit_workflow_recent ON audit_events(entity_type, entity_id, event, id)")
+        conn.exec_driver_sql("ANALYZE audit_events")
+        after = sample()
+        print("WORKFLOW INDEX BENCHMARK " + json.dumps({"synthetic_rows": 30000,
+             "without_index_ms": before["execution_ms"], "with_index_ms": after["execution_ms"],
+             "without_index_plan": before["plan"], "with_index_plan": after["plan"]}))
 
 
 def run():
@@ -60,6 +83,67 @@ def run():
     old_secret = settings.shopify_webhook_secret
     try:
         Base.metadata.create_all(isolated)
+        # Actual PostgreSQL snapshot sees a consistent committed version even
+        # when another session commits during a poll.
+        from sqlalchemy.exc import DBAPIError
+        with sessions() as monitor:
+            configure_monitor_transaction(monitor)
+            assert monitor.scalar(text("SHOW transaction_isolation")) == "repeatable read"
+            assert monitor.scalar(text("SHOW transaction_read_only")) == "on"
+            assert monitor.scalar(text("SHOW statement_timeout")) == "5s"
+            assert monitor.scalar(text("SHOW lock_timeout")) == "2s"
+            archive_status = {"status": "healthy", "alerts": []}
+            check_wal_archiver(monitor, archive_status, 900)
+            # This verifier uses a dedicated PostgreSQL service with archiving off.
+            if monitor.scalar(text("SHOW archive_mode")) == "off":
+                assert archive_status["alerts"][0]["code"] == "wal_archive_unavailable"
+            print("PASS: actual read-only PostgreSQL WAL archive status query")
+            assert monitor.scalar(select(func.count(Delivery.id))) == 0
+            with sessions() as writer:
+                writer.add(Delivery(webhook_id="monitor-snapshot-probe", topic="orders/create",
+                                    shop_domain="demo.myshopify.com", payload={}))
+                writer.commit()
+            assert monitor.scalar(select(func.count(Delivery.id))) == 0
+            try:
+                monitor.execute(text("DELETE FROM deliveries"))
+                raise AssertionError("Read-only monitor transaction allowed a mutation")
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "25006"
+                monitor.rollback()
+        with sessions() as monitor:
+            configure_monitor_transaction(monitor)
+            assert monitor.scalar(select(func.count(Delivery.id))) == 1
+        # Test real relation lock contention against the monitor's bounded wait.
+        with sessions() as holder, sessions() as monitor:
+            holder.execute(text("LOCK TABLE deliveries IN ACCESS EXCLUSIVE MODE"))
+            configure_monitor_transaction(monitor)
+            try:
+                monitor.scalar(select(func.count(Delivery.id)))
+                raise AssertionError("Monitor unexpectedly acquired held table lock")
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "55P03"
+                monitor.rollback()
+            holder.rollback()
+        with sessions() as cleanup:
+            cleanup.execute(text("DELETE FROM deliveries WHERE webhook_id='monitor-snapshot-probe'"))
+            cleanup.commit()
+        print("PASS: read-only repeatable monitor snapshot and bounded PostgreSQL relation lock timeout")
+        with sessions() as db:
+            manage_account(db, "concurrency-user", "create", role="reviewer", password="synthetic-test-password")
+        def fail_login(index):
+            with sessions() as db:
+                return managed_login(db, "concurrency-user", "wrong", f"synthetic-{index}")[2]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            waits = list(pool.map(fail_login, range(6)))
+        assert sum(wait > 0 for wait in waits) == 1, waits
+        with sessions() as db:
+            manage_account(db, "revocable-user", "create", role="support", password="synthetic-test-password")
+            _, token, _ = managed_login(db, "revocable-user", "synthetic-test-password", "synthetic-valid")
+            assert session_account(db, token) is not None
+            manage_account(db, "revocable-user", "revoke")
+        with sessions() as db:
+            assert session_account(db, token) is None
+        print("PASS: concurrent managed login budget and cross-session revocation")
 
         def session_override():
             with sessions() as db:
@@ -76,10 +160,13 @@ def run():
         ).encode()
         headers = {
             "X-Shopify-Hmac-SHA256": base64.b64encode(
-                hmac.new(settings.shopify_webhook_secret.encode(), raw, hashlib.sha256).digest()
+                hmac.new(
+                    settings.shopify_webhook_secret.encode(), raw, hashlib.sha256
+                ).digest()
             ).decode(),
             "X-Shopify-Webhook-Id": "same-delivery",
-            "X-Shopify-Shop-Domain": settings.shopify_store_domain or "demo.myshopify.com",
+            "X-Shopify-Shop-Domain": settings.shopify_store_domain
+            or "demo.myshopify.com",
         }
 
         def receive(_):
@@ -94,6 +181,15 @@ def run():
         with sessions() as db:
             assert db.scalar(select(func.count(Delivery.id))) == 1
             delivery_id = db.scalar(select(Delivery.id))
+
+        changed = json.dumps({**json.loads(raw), "name": "#CONFLICT"}).encode()
+        changed_headers = {**headers, "X-Shopify-Hmac-SHA256": base64.b64encode(hmac.new(
+            settings.shopify_webhook_secret.encode(), changed, hashlib.sha256).digest()).decode()}
+        with TestClient(main.app) as client:
+            assert client.post("/webhooks/shopify/orders", content=changed, headers=changed_headers).status_code == 409
+        with sessions() as db:
+            assert db.get(Delivery, delivery_id).payload["name"] == "#CONCURRENT"
+        print("PASS: conflicting signed delivery ID rejected without replacing original evidence")
 
         def process(_):
             with sessions() as db:
@@ -129,7 +225,9 @@ def run():
         with ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(process_id, ids[::-1]))
         with sessions() as db:
-            row = db.scalar(select(Order).where(Order.external_id == "first-insert-race"))
+            row = db.scalar(
+                select(Order).where(Order.external_id == "first-insert-race")
+            )
             assert row.total == "5"
 
         def submit_support(message):
@@ -155,10 +253,11 @@ def run():
             "queued",
         ], support_results
         with sessions() as db:
-            assert (
-                db.scalar(select(func.count(Case.id)).where(Case.request_key == "same-support-key"))
-                == 1
-            )
+            assert db.scalar(
+                select(func.count(Case.id)).where(
+                    Case.request_key == "same-support-key"
+                )
+            ) == 1
             # Approval decisions validate current order state and delay eligibility.
             delayed_order = db.get(Order, row.id)
             delayed_order.created_at = utcnow() - timedelta(hours=settings.order_delay_hours + 1)
@@ -199,29 +298,19 @@ def run():
         # the first committed decision is authoritative.
         with sessions() as db:
             conflict_order = Order(
-                shop_domain="demo.myshopify.com",
-                external_id="decision-conflict",
-                order_number="#DECISION-RACE",
-                email="race@example.test",
-                currency="USD",
-                total="20.00",
-                fulfillment_status="unfulfilled",
+                shop_domain="demo.myshopify.com", external_id="decision-conflict",
+                order_number="#DECISION-RACE", email="race@example.test",
+                currency="USD", total="20.00", fulfillment_status="unfulfilled",
                 financial_status="paid",
                 created_at=utcnow() - timedelta(hours=settings.order_delay_hours + 2),
-                source_updated_at=utcnow(),
-                payload={},
+                source_updated_at=utcnow(), payload={},
             )
             db.add(conflict_order)
             db.flush()
             conflict = create_approval(
-                db,
-                "exception",
-                "order",
-                conflict_order.id,
-                "review_delayed_order",
+                db, "exception", "order", conflict_order.id, "review_delayed_order",
                 {
-                    "order_number": conflict_order.order_number,
-                    "order_id": conflict_order.id,
+                    "order_number": conflict_order.order_number, "order_id": conflict_order.id,
                     "hours_threshold": settings.order_delay_hours,
                     "created_at": conflict_order.created_at.isoformat(),
                     "order_fulfillment_status": conflict_order.fulfillment_status,
@@ -248,33 +337,22 @@ def run():
         # candidate runs. Both operations acquire the subject lock first.
         with sessions() as db:
             case = Case(
-                message="Please check my order",
-                category="order_status",
-                confidence=82,
-                draft="Reviewed support draft",
-                status="needs_review",
+                message="Please check my order", category="order_status", confidence=82,
+                draft="Reviewed support draft", status="needs_review",
                 correlation_id="refresh-execute-race",
             )
             db.add(case)
             db.flush()
             facts = {
-                "order_number": None,
-                "order_id": None,
-                "customer_email": None,
-                "case_order_ref": None,
-                "order_email": None,
+                "order_number": None, "order_id": None, "customer_email": None,
+                "case_order_ref": None, "order_email": None,
                 "customer_message": case.message,
                 "policy": settings.store_policies[case.category],
-                "order_fulfillment_status": None,
-                "order_financial_status": None,
-                "order_total": None,
-                "order_source_updated_at": None,
-                "category": case.category,
-                "confidence": case.confidence,
-                "draft": case.draft,
-                "missing_info": "Verified order reference",
-                "case_status": case.status,
-                "correlation_id": case.correlation_id,
+                "order_fulfillment_status": None, "order_financial_status": None,
+                "order_total": None, "order_source_updated_at": None,
+                "category": case.category, "confidence": case.confidence,
+                "draft": case.draft, "missing_info": "Verified order reference",
+                "case_status": case.status, "correlation_id": case.correlation_id,
             }
             stale = create_approval(db, "support", "case", case.id, "send_reply", facts)
             stale.status = "approved"
@@ -300,14 +378,9 @@ def run():
             execute_future.result(timeout=10)
         with sessions() as db:
             assert db.get(Approval, stale_id).replacement_approval_id == replacement_id
-            assert (
-                db.scalar(
-                    select(ActionExecution).where(
-                        ActionExecution.idempotency_key == f"approval:{stale_id}"
-                    )
-                )
-                is None
-            )
+            assert db.scalar(select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{stale_id}"
+            )) is None
 
         # Competing manual requeue and worker execution must produce at most one
         # additional persisted attempt, with the existing backoff still applied.
@@ -317,49 +390,35 @@ def run():
         settings.mock_action_ambiguous = False
         with sessions() as db:
             case = Case(
-                message="Please check my order",
-                category="order_status",
-                confidence=82,
-                draft="Retryable support draft",
-                status="needs_review",
+                message="Please check my order", category="order_status", confidence=82,
+                draft="Retryable support draft", status="needs_review",
                 missing_info="Verified order reference",
                 correlation_id="retry-execute-race",
             )
             db.add(case)
             db.flush()
             facts = {
-                "order_number": None,
-                "order_id": None,
-                "customer_email": None,
-                "case_order_ref": None,
-                "order_email": None,
+                "order_number": None, "order_id": None, "customer_email": None,
+                "case_order_ref": None, "order_email": None,
                 "customer_message": case.message,
                 "policy": settings.store_policies[case.category],
-                "order_fulfillment_status": None,
-                "order_financial_status": None,
-                "order_total": None,
-                "order_source_updated_at": None,
-                "category": case.category,
-                "confidence": case.confidence,
-                "draft": case.draft,
-                "missing_info": "Verified order reference",
-                "case_status": case.status,
-                "correlation_id": case.correlation_id,
+                "order_fulfillment_status": None, "order_financial_status": None,
+                "order_total": None, "order_source_updated_at": None,
+                "category": case.category, "confidence": case.confidence,
+                "draft": case.draft, "missing_info": "Verified order reference",
+                "case_status": case.status, "correlation_id": case.correlation_id,
             }
             retryable = create_approval(db, "support", "case", case.id, "send_reply", facts)
             retryable.status = "approved"
             retryable.execution_status = "retryable"
             retryable.attempts = 1
             retryable.next_attempt_at = utcnow() - timedelta(seconds=1)
-            db.add(
-                ActionExecution(
-                    idempotency_key=f"approval:{retryable.id}",
-                    proposed_action=retryable.proposed_action,
-                    evidence_hash=retryable.evidence_hash,
-                    state="retryable",
-                    attempts=1,
-                )
-            )
+            db.add(ActionExecution(
+                idempotency_key=f"approval:{retryable.id}",
+                proposed_action=retryable.proposed_action,
+                evidence_hash=retryable.evidence_hash,
+                state="retryable", attempts=1,
+            ))
             db.commit()
             retry_id = retryable.id
 
@@ -382,20 +441,16 @@ def run():
         settings.mock_action_failures = prior_failures
         settings.mock_action_ambiguous = prior_ambiguous
         with sessions() as db:
-            retry_execution = db.scalar(
-                select(ActionExecution).where(
-                    ActionExecution.idempotency_key == f"approval:{retry_id}"
-                )
-            )
+            retry_execution = db.scalar(select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{retry_id}"
+            ))
             assert retry_execution.state == "succeeded" and retry_execution.attempts == 2, {
                 "execution_state": retry_execution.state,
                 "execution_attempts": retry_execution.attempts,
                 "approval_state": db.get(Approval, retry_id).execution_status,
                 "approval_attempts": db.get(Approval, retry_id).attempts,
                 "retry_deadline": db.get(Approval, retry_id).next_attempt_at,
-                "freshness_differences": approval_freshness_differences(
-                    db, db.get(Approval, retry_id)
-                ),
+                "freshness_differences": approval_freshness_differences(db, db.get(Approval, retry_id)),
             }
 
         # Hold the execution transaction immediately after it reads its locked
@@ -412,9 +467,7 @@ def run():
             if approval.id == aid:
                 freshness_checked.set()
                 if not release_execution.wait(10):
-                    raise TimeoutError(
-                        "concurrency verifier timed out waiting to release execution"
-                    )
+                    raise TimeoutError("concurrency verifier timed out waiting to release execution")
             return result
 
         services.approval_freshness_differences = pause_after_freshness
@@ -427,7 +480,9 @@ def run():
         def update_order():
             source_update_started.set()
             with sessions() as db:
-                locked_order = db.scalar(select(Order).where(Order.id == row.id).with_for_update())
+                locked_order = db.scalar(
+                    select(Order).where(Order.id == row.id).with_for_update()
+                )
                 locked_order.fulfillment_status = "fulfilled"
                 locked_order.source_updated_at = utcnow() + timedelta(seconds=20)
                 db.commit()
@@ -452,11 +507,8 @@ def run():
         # Competing refresh clicks on one stale approval return one revision.
         with sessions() as db:
             case = Case(
-                message="Where is my order?",
-                category="order_status",
-                confidence=80,
-                draft="Old snapshot draft",
-                status="needs_review",
+                message="Where is my order?", category="order_status", confidence=80,
+                draft="Old snapshot draft", status="needs_review",
                 correlation_id="concurrent-refresh",
             )
             db.add(case)
@@ -500,15 +552,12 @@ def run():
             replacement_ids = list(pool.map(refresh_once, range(6)))
         assert len(set(replacement_ids)) == 1, replacement_ids
         with sessions() as db:
-            assert (
-                db.scalar(
-                    select(func.count(Approval.id)).where(
-                        Approval.subject_id == refresh_source.id,
-                        Approval.subject_type == "case",
-                    )
+            assert db.scalar(
+                select(func.count(Approval.id)).where(
+                    Approval.subject_id == refresh_source.id,
+                    Approval.subject_type == "case",
                 )
-                == 2
-            )
+            ) == 2
 
         def execute(_):
             with sessions() as db:
@@ -518,62 +567,36 @@ def run():
         with ThreadPoolExecutor(max_workers=6) as pool:
             list(pool.map(execute, range(6)))
         with sessions() as db:
-            assert (
-                db.scalar(
-                    select(func.count(ActionExecution.id)).where(
-                        ActionExecution.idempotency_key == f"approval:{aid}"
-                    )
-                )
-                == 1
-            )
-            assert (
-                db.scalar(
-                    select(ActionExecution.attempts).where(
-                        ActionExecution.idempotency_key == f"approval:{aid}"
-                    )
-                )
-                == 1
-            )
-
+            assert db.scalar(select(func.count(ActionExecution.id)).where(
+                ActionExecution.idempotency_key == f"approval:{aid}"
+            )) == 1
+            assert db.scalar(select(ActionExecution.attempts).where(
+                ActionExecution.idempotency_key == f"approval:{aid}"
+            )) == 1
         # Concurrent duplicate assertions are idempotent; conflicting claims
         # serialize and leave exactly one immutable operator record.
         def ambiguous_case(correlation):
             with sessions() as db:
                 case = Case(
-                    message="Synthetic ambiguous outcome",
-                    category="order_status",
-                    confidence=80,
-                    draft="Reviewed draft",
-                    status="needs_review",
+                    message="Synthetic ambiguous outcome", category="order_status",
+                    confidence=80, draft="Reviewed draft", status="needs_review",
                     missing_info="Verified order reference",
                     correlation_id=correlation,
                 )
                 db.add(case)
                 db.flush()
                 approval = create_approval(
-                    db,
-                    "support",
-                    "case",
-                    case.id,
-                    "send_reply",
+                    db, "support", "case", case.id, "send_reply",
                     {
-                        "order_number": None,
-                        "order_id": None,
-                        "customer_email": None,
-                        "case_order_ref": None,
-                        "order_email": None,
-                        "customer_message": case.message,
-                        "category": case.category,
-                        "confidence": case.confidence,
-                        "draft": case.draft,
+                        "order_number": None, "order_id": None, "customer_email": None,
+                        "case_order_ref": None, "order_email": None,
+                        "customer_message": case.message, "category": case.category,
+                        "confidence": case.confidence, "draft": case.draft,
                         "policy": settings.store_policies[case.category],
-                        "order_fulfillment_status": None,
-                        "order_financial_status": None,
-                        "order_total": None,
-                        "order_source_updated_at": None,
+                        "order_fulfillment_status": None, "order_financial_status": None,
+                        "order_total": None, "order_source_updated_at": None,
                         "missing_info": "Verified order reference",
-                        "case_status": case.status,
-                        "correlation_id": case.correlation_id,
+                        "case_status": case.status, "correlation_id": case.correlation_id,
                     },
                 )
                 decide_approval(db, approval.id, "approved", "test-operator")
@@ -585,13 +608,8 @@ def run():
             with sessions() as db:
                 try:
                     result = reconcile_approval_execution(
-                        db,
-                        approval_id,
-                        outcome,
-                        explanation,
-                        reference,
-                        "test-operator",
-                        synthetic=True,
+                        db, approval_id, outcome, explanation, reference,
+                        "test-operator", synthetic=True,
                     )
                     return ("ok", result.outcome)
                 except ValueError:
@@ -600,8 +618,7 @@ def run():
 
         identical_id = ambiguous_case("concurrent-identical-reconciliation")
         identical = (
-            identical_id,
-            "confirmed_not_executed",
+            identical_id, "confirmed_not_executed",
             "Concurrent review confirms the synthetic action did not execute.",
             "SYNTH-CONCURRENT-IDENTICAL",
         )
@@ -609,63 +626,44 @@ def run():
             outcomes = list(pool.map(lambda _: reconciliation_request(*identical), range(6)))
         assert outcomes == [("ok", "confirmed_not_executed")] * 6, outcomes
         with sessions() as db:
-            original = db.scalar(
-                select(ActionExecution).where(
-                    ActionExecution.idempotency_key == f"approval:{identical_id}"
-                )
-            )
+            original = db.scalar(select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{identical_id}"
+            ))
             assert original.state == "ambiguous" and original.attempts == 1
-            assert (
-                db.scalar(
-                    select(func.count(ExecutionReconciliation.id)).where(
-                        ExecutionReconciliation.approval_id == identical_id
-                    )
-                )
-                == 1
-            )
+            assert db.scalar(select(func.count(ExecutionReconciliation.id)).where(
+                ExecutionReconciliation.approval_id == identical_id
+            )) == 1
 
         conflicting_id = ambiguous_case("concurrent-conflicting-reconciliation")
-
         def conflicting_request(outcome):
             return reconciliation_request(
-                conflicting_id,
-                outcome,
+                conflicting_id, outcome,
                 "Concurrent review records one supported operator conclusion.",
                 f"SYNTH-CONCURRENT-{conflicting_id}",
             )
-
         with ThreadPoolExecutor(max_workers=2) as pool:
-            outcomes = list(
-                pool.map(conflicting_request, ["confirmed_completed", "confirmed_not_executed"])
-            )
+            outcomes = list(pool.map(conflicting_request,
+                                     ["confirmed_completed", "confirmed_not_executed"]))
         assert all(result[0] == "ok" for result in outcomes), outcomes
         assert "conflicting_evidence" in [result[1] for result in outcomes], outcomes
         with sessions() as db:
-            rows = db.scalars(
-                select(ExecutionReconciliation)
-                .where(ExecutionReconciliation.approval_id == conflicting_id)
-                .order_by(ExecutionReconciliation.revision)
-            ).all()
+            rows = db.scalars(select(ExecutionReconciliation).where(
+                ExecutionReconciliation.approval_id == conflicting_id
+            ).order_by(ExecutionReconciliation.revision)).all()
             assert len(rows) == 2 and rows[1].outcome == "conflicting_evidence", rows
             assert rows[1].previous_reconciliation_id == rows[0].id
             disputed = db.get(Approval, conflicting_id)
             assert disputed.execution_status == "disputed"
             resolved = reconcile_approval_execution(
-                db,
-                conflicting_id,
-                "confirmed_not_executed",
+                db, conflicting_id, "confirmed_not_executed",
                 "A later locked review confirms the action did not execute.",
-                f"SYNTH-CONCURRENT-RESOLVED-{conflicting_id}",
-                "test-operator-2",
-                synthetic=True,
+                f"SYNTH-CONCURRENT-RESOLVED-{conflicting_id}", "test-operator-2", synthetic=True,
             )
             assert resolved.revision == 3 and resolved.outcome == "confirmed_not_executed"
             assert resolved.previous_reconciliation_id == rows[1].id
-            original = db.scalar(
-                select(ActionExecution).where(
-                    ActionExecution.idempotency_key == f"approval:{conflicting_id}"
-                )
-            )
+            original = db.scalar(select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{conflicting_id}"
+            ))
             assert original.state == "ambiguous" and original.attempts == 1
             assert disputed.execution_status == "reconciled_not_executed"
 
@@ -675,13 +673,9 @@ def run():
         later_evidence_id = ambiguous_case("concurrent-replaced-evidence")
         with sessions() as db:
             reconcile_approval_execution(
-                db,
-                later_evidence_id,
-                "confirmed_not_executed",
+                db, later_evidence_id, "confirmed_not_executed",
                 "The first isolated review found no completed action.",
-                "SYNTH-INITIAL-NO-ACTION",
-                "test-operator",
-                synthetic=True,
+                "SYNTH-INITIAL-NO-ACTION", "test-operator", synthetic=True,
             )
             replacement = refresh_approval(db, later_evidence_id, "test-operator")
             later_replacement_id = replacement.id
@@ -690,13 +684,9 @@ def run():
         def append_later_evidence():
             with sessions() as db:
                 return reconcile_approval_execution(
-                    db,
-                    later_evidence_id,
-                    "confirmed_completed",
+                    db, later_evidence_id, "confirmed_completed",
                     "Later independent evidence suggests the first action completed.",
-                    "SYNTH-LATER-COMPLETION",
-                    "test-operator",
-                    synthetic=True,
+                    "SYNTH-LATER-COMPLETION", "test-operator", synthetic=True,
                 ).outcome
 
         def run_replacement():
@@ -713,74 +703,44 @@ def run():
             original = db.get(Approval, later_evidence_id)
             replacement = db.get(Approval, later_replacement_id)
             assert original.execution_status == "disputed"
-            assert (
-                latest_reconciliations(db, [later_evidence_id])[later_evidence_id].outcome
-                == "conflicting_evidence"
-            )
-            assert (
-                unresolved_related_approvals(db, [later_replacement_id])[later_replacement_id]
-                == later_evidence_id
-            )
-            rows, _, _, _ = recovery_page(
-                db, category="uncertain", q=f"Approval #{later_evidence_id}"
-            )
+            assert latest_reconciliations(db, [later_evidence_id])[later_evidence_id].outcome == "conflicting_evidence"
+            assert unresolved_related_approvals(db, [later_replacement_id])[later_replacement_id] == later_evidence_id
+            rows, _, _, _ = recovery_page(db, category="uncertain", q=f"Approval #{later_evidence_id}")
             assert recovery_counts(db)["uncertain"] >= 1
             assert any(item["record_id"] == later_evidence_id for item in rows)
-            recorded = db.scalar(
-                select(ActionExecution).where(
-                    ActionExecution.idempotency_key == f"approval:{later_replacement_id}"
-                )
-            )
-            assert (
-                replacement.execution_status == "succeeded" and recorded and recorded.attempts == 1
-            ) or (replacement.execution_status == "blocked_prior_outcome" and recorded is None)
-            original_execution = db.scalar(
-                select(ActionExecution).where(
-                    ActionExecution.idempotency_key == f"approval:{later_evidence_id}"
-                )
-            )
+            recorded = db.scalar(select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{later_replacement_id}"
+            ))
+            assert ((replacement.execution_status == "succeeded" and recorded and recorded.attempts == 1)
+                    or (replacement.execution_status == "blocked_prior_outcome" and recorded is None))
+            original_execution = db.scalar(select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{later_evidence_id}"
+            ))
             assert original_execution.state == "ambiguous" and original_execution.attempts == 1
             reconcile_approval_execution(
-                db,
-                later_evidence_id,
-                "confirmed_completed",
+                db, later_evidence_id, "confirmed_completed",
                 "A final independent review supports the completion conclusion.",
-                "SYNTH-FINAL-COMPLETION",
-                "test-operator",
-                synthetic=True,
+                "SYNTH-FINAL-COMPLETION", "test-operator", synthetic=True,
             )
-            assert (
-                related_approval_ids(
-                    db, [later_replacement_id], ("succeeded", "reconciled_completed")
-                )[later_replacement_id]
-                == later_evidence_id
-            )
+            assert related_approval_ids(db, [later_replacement_id], ("succeeded", "reconciled_completed"))[later_replacement_id] == later_evidence_id
             execute_approved(db, replacement)
             db.commit()
-            assert (
-                replacement.execution_status == "succeeded" and recorded and recorded.attempts == 1
-            ) or (replacement.execution_status == "blocked_prior_outcome" and recorded is None)
+            assert ((replacement.execution_status == "succeeded" and recorded and recorded.attempts == 1)
+                    or (replacement.execution_status == "blocked_prior_outcome" and recorded is None))
 
         decision_replay_id = ambiguous_case("concurrent-preview-decision-replay")
         with sessions() as db:
             reconcile_approval_execution(
-                db,
-                decision_replay_id,
-                "confirmed_not_executed",
+                db, decision_replay_id, "confirmed_not_executed",
                 "The earlier action was not completed according to the isolated ledger.",
-                "SYNTH-DECISION-REPLAY",
-                "test-operator",
-                synthetic=True,
+                "SYNTH-DECISION-REPLAY", "test-operator", synthetic=True,
             )
             replay_replacement_id = refresh_approval(db, decision_replay_id, "test-operator").id
 
         def decide_with_attempt(_):
             with sessions() as db:
                 return decide_approval(
-                    db,
-                    replay_replacement_id,
-                    "approved",
-                    "test-operator",
+                    db, replay_replacement_id, "approved", "test-operator",
                     on_approved=lambda session, approval, actor: execute_approved(
                         session, approval, mock_outcome="retryable"
                     ),
@@ -790,24 +750,17 @@ def run():
             replay_states = list(pool.map(decide_with_attempt, range(6)))
         assert replay_states == ["retryable"] * 6, replay_states
         with sessions() as db:
-            replay_execution = db.scalar(
-                select(ActionExecution).where(
-                    ActionExecution.idempotency_key == f"approval:{replay_replacement_id}"
-                )
-            )
+            replay_execution = db.scalar(select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{replay_replacement_id}"
+            ))
             assert replay_execution.state == "retryable" and replay_execution.attempts == 1
 
         blocked_id = ambiguous_case("concurrent-blocker-release")
         with sessions() as db:
             blocker = db.get(Approval, blocked_id)
             queued_approval = create_approval(
-                db,
-                blocker.kind,
-                blocker.subject_type,
-                blocker.subject_id,
-                blocker.proposed_action,
-                dict(blocker.supporting_facts),
-                revision=2,
+                db, blocker.kind, blocker.subject_type, blocker.subject_id,
+                blocker.proposed_action, dict(blocker.supporting_facts), revision=2,
             )
             decide_approval(db, queued_approval.id, "approved", "test-operator")
             execute_approved(db, queued_approval)
@@ -818,13 +771,9 @@ def run():
         def resolve_blocker():
             with sessions() as db:
                 return reconcile_approval_execution(
-                    db,
-                    blocked_id,
-                    "confirmed_not_executed",
+                    db, blocked_id, "confirmed_not_executed",
                     "The isolated ledger confirms the earlier mock did not execute.",
-                    f"SYNTH-RELEASE-{blocked_id}",
-                    "test-operator",
-                    synthetic=True,
+                    f"SYNTH-RELEASE-{blocked_id}", "test-operator", synthetic=True,
                 ).outcome
 
         def release_new_approval():
@@ -836,9 +785,7 @@ def run():
                     return "still_blocked"
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            release_results = list(
-                pool.map(lambda fn: fn(), (resolve_blocker, release_new_approval))
-            )
+            release_results = list(pool.map(lambda fn: fn(), (resolve_blocker, release_new_approval)))
         assert release_results[0] == "confirmed_not_executed", release_results
         with sessions() as db:
             queued_approval = db.get(Approval, queued_id)
@@ -848,13 +795,12 @@ def run():
             execute_approved(db, queued_approval)
             db.commit()
             assert queued_approval.execution_status == "succeeded"
-            original = db.scalar(
-                select(ActionExecution).where(
-                    ActionExecution.idempotency_key == f"approval:{blocked_id}"
-                )
-            )
+            original = db.scalar(select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{blocked_id}"
+            ))
             assert original.state == "ambiguous" and original.attempts == 1
 
+        measure_workflow_index(isolated)
         print(
             "PASS: concurrent webhook duplicates, duplicate workers, first-insert/out-of-order races, conflicting support request-key reuse, repeated and conflicting approval decisions, source freshness locking, refresh/execution and retry/execution races, concurrent replacement requests, immutable reconciliation follow-ups, later evidence racing replacement execution, duplicate decision callbacks, concurrent blocker resolution/requeue, and repeated execution."
         )

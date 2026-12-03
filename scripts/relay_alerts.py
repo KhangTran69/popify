@@ -1,0 +1,364 @@
+"""Relay ordered durable monitor events to a local or explicitly approved HTTPS receiver.
+
+A receiver must durably accept immutable event IDs before acknowledging them.
+No external receiver is contacted unless explicitly configured and confirmed.
+"""
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import re
+import signal
+import ssl
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from threading import current_thread, main_thread
+from urllib.parse import urlsplit
+
+from scripts.check_operations import (
+    atomic_write,
+    exclusive_file_lock,
+    handoff_summary,
+    locked_state,
+    private_directory,
+    private_regular,
+    strict_json_loads,
+    update_outbox,
+)
+
+
+class TemporaryDeliveryError(Exception):
+    """Retry the same immutable event ID after durable backoff."""
+
+
+class BlockedDeliveryError(Exception):
+    """Require an operator to correct the receiver before resuming."""
+
+
+def event_bytes(event):
+    return (json.dumps(event, sort_keys=True, ensure_ascii=True) + "\n").encode()
+
+
+# External delivery is a deliberately smaller, static schema. Never send
+# message/action text or arbitrary fields from a durable local state file.
+REMOTE_SEVERITIES = {
+    **{f"worker_{number}_{state}": "warning" for number in (1, 2, 3) for state in ("stale", "failed")},
+    **{f"{queue}_{state}": "warning" for queue in ("orders", "support", "actions") for state in ("overdue", "exhausted")},
+    "human_review_overdue": "warning", "started_execution_unresolved": "critical",
+    "uncertain_actions": "critical", "database_unavailable": "critical",
+    "wal_archive_unavailable": "critical", "wal_archive_failed": "critical", "wal_archive_stale": "warning",
+    "recovery_health_stale": "critical", "recovery_chain_failed": "critical",
+    "recovery_redundancy_failed": "critical", "recovery_rehearsal_failed": "critical",
+    "recovery_key_unusable": "critical",
+    "stack_health_stale": "critical", "stack_chain_failed": "critical",
+    "stack_redundancy_failed": "critical", "stack_rehearsal_failed": "critical",
+    "stack_key_unusable": "critical",
+    "retention_health_stale": "critical", "retention_inventory_failed": "critical",
+    "retention_redundancy_failed": "critical", "retention_key_referenced": "critical",
+}
+
+
+def remote_event_bytes(event):
+    event_id, code = event.get("event_id"), event.get("code")
+    transition, observed = event.get("transition"), event.get("observed_at_epoch")
+    if (not isinstance(event_id, str) or not re.fullmatch(r"[0-9a-f]{32}", event_id)
+            or not isinstance(code, str) or code not in REMOTE_SEVERITIES
+            or transition not in ("opened", "reminder", "resolved")
+            or type(observed) is not int or not 0 <= observed <= 2**53 - 1):
+        raise BlockedDeliveryError("Invalid external alert metadata")
+    return event_bytes({"event_id": event_id, "code": code, "severity": REMOTE_SEVERITIES[code],
+                        "transition": transition, "observed_at_epoch": observed})
+
+
+@contextmanager
+def receipt_deadline(seconds):
+    """Bound a synchronous CLI delivery, including a trickling TLS receipt.
+
+    Refuse to replace an unrelated process timer or run outside the main
+    thread. Host supervisor timeouts remain necessary for uninterruptible
+    OS calls and whole-process termination.
+    """
+    if current_thread() is not main_thread() or not hasattr(signal, "setitimer"):
+        raise BlockedDeliveryError("Receiver deadline requires a supported main-thread host")
+    if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
+        raise BlockedDeliveryError("Receiver deadline conflicts with existing host timer")
+    previous = signal.getsignal(signal.SIGALRM)
+
+    def expired(_signum, _frame):
+        raise TemporaryDeliveryError("Receiver acknowledgement deadline exceeded")
+
+    signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+class HTTPSReceiptSink:
+    """Direct verified TLS; no redirects, ambient proxy or response-body logging."""
+
+    def __init__(self, url, token, *, ca_file=None, deadline_seconds=15):
+        if not 1 <= deadline_seconds <= 60:
+            raise ValueError("Invalid acknowledgement deadline")
+        self.deadline_seconds = deadline_seconds
+        parsed = urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.query or parsed.fragment
+                or not parsed.path.startswith("/") or parsed.path.startswith("//")
+                or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)
+                or not url.isascii() or parsed.port == 0):
+            raise ValueError("Require an approved HTTPS receiver URL without credentials or query")
+        self.host, self.port, self.path = parsed.hostname, parsed.port or 443, parsed.path
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]{16,512}={0,2}", token):
+            raise ValueError("Invalid receiver credential")
+        self.token = token
+        self.context = ssl.create_default_context(cafile=ca_file)
+
+    def __call__(self, event):
+        with receipt_deadline(self.deadline_seconds):
+            self.deliver(event)
+
+    def deliver(self, event):
+        data = remote_event_bytes(event)
+        event_id = event["event_id"]
+        digest = hashlib.sha256(data).hexdigest()
+        if len(data) > 16384 or not re.fullmatch(r"[0-9a-f]{32}", event_id):
+            raise BlockedDeliveryError("Invalid alert event")
+        connection = http.client.HTTPSConnection(self.host, self.port, timeout=5, context=self.context)
+        try:
+            connection.request("POST", self.path, body=data, headers={
+                "Content-Type": "application/json", "Authorization": "Bearer " + self.token,
+                "Idempotency-Key": event_id, "Accept": "application/json",
+            })
+            response = connection.getresponse()
+            if response.status in (408, 425, 429) or 500 <= response.status <= 599:
+                raise TemporaryDeliveryError("Receiver temporarily unavailable")
+            if response.status not in (200, 201):
+                raise BlockedDeliveryError("Receiver rejected delivery")
+            if response.getheader("Transfer-Encoding") is not None:
+                raise BlockedDeliveryError("Unexpected receipt framing")
+            if len([value for name, value in response.getheaders() if name.lower() == "content-length"]) != 1:
+                raise BlockedDeliveryError("Ambiguous receipt framing")
+            length = response.getheader("Content-Length", "")
+            if not length.isascii() or not length.isdecimal() or len(length) > 4 or not 1 <= int(length) <= 4096:
+                raise BlockedDeliveryError("Invalid receipt size")
+            try:
+                receipt = strict_json_loads(response.read(int(length)))
+            except (UnicodeError, ValueError):
+                raise BlockedDeliveryError("Invalid receipt") from None
+            if receipt != {"event_id": event_id, "sha256": digest}:
+                raise BlockedDeliveryError("Receipt does not match event")
+        except ssl.SSLCertVerificationError:
+            raise BlockedDeliveryError("Receiver TLS verification failed") from None
+        except (OSError, http.client.HTTPException):
+            raise TemporaryDeliveryError("Receiver connection failed") from None
+        finally:
+            connection.close()
+
+
+def read_receiver_token(path):
+    path = Path(path)
+    private_directory(path.parent)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = private_regular(fd)
+        if not 1 <= info.st_size <= 1024:
+            raise ValueError("Invalid credential file size")
+        with os.fdopen(fd, "r", encoding="ascii", closefd=False) as source:
+            return source.read(1025).rstrip("\r\n")
+    finally:
+        os.close(fd)
+
+
+class LocalReceiptSink:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        private_directory(self.directory)
+
+    def __call__(self, event):
+        event_id = event.get("event_id", "")
+        if not isinstance(event_id, str) or not re.fullmatch(r"[0-9a-f]{32}", event_id):
+            raise ValueError("Invalid event ID")
+        data = event_bytes(event)
+        if len(data) > 16384:
+            raise ValueError("Invalid receipt size")
+        destination = self.directory / (event_id + ".json")
+        temp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.directory, prefix=".receipt-", delete=False) as handle:
+                temp = handle.name
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            try:
+                os.link(temp, destination, follow_symlinks=False)
+            except FileExistsError:
+                # Replay is accepted only for the same immutable receipt.
+                fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                try:
+                    private_regular(fd)
+                    with os.fdopen(fd, "rb", closefd=False) as existing:
+                        if existing.read(len(data) + 1) != data:
+                            raise ValueError("Conflicting receipt")
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            if temp is not None:
+                os.unlink(temp)
+
+
+def relay_pending(outbox, sink, *, limit=100):
+    if not 1 <= limit <= 500:
+        raise ValueError("Invalid relay limit")
+    path = Path(outbox)
+    with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        events = update_outbox(path)
+        delivered = 0
+        for event in events[:limit]:
+            sink(event)
+            update_outbox(path, acknowledge=event["event_id"])
+            delivered += 1
+        return delivered
+
+
+def retry_record(previous):
+    if previous is None:
+        return {}
+    if isinstance(previous, dict) and set(previous) == {"version"} and type(previous["version"]) is int and previous["version"] == 1:
+        return {}
+    if (not isinstance(previous, dict)
+            or set(previous) != {"version", "event_id", "attempts", "next_attempt_epoch", "reason"}
+            or type(previous["version"]) is not int or previous["version"] != 1
+            or not isinstance(previous["event_id"], str)
+            or not re.fullmatch(r"[0-9a-f]{32}", previous["event_id"])
+            or type(previous["attempts"]) is not int or not 1 <= previous["attempts"] <= 1000000
+            or type(previous["next_attempt_epoch"]) is not int or not 0 <= previous["next_attempt_epoch"] <= 2**53 - 1
+            or previous["reason"] not in ("in_flight", "temporary", "blocked")):
+        raise ValueError("Invalid relay retry state")
+    return previous
+
+
+def relay_with_retry(outbox, sink, *, limit=10, retry_blocked=False, now=None, max_unacknowledged_seconds=900):
+    """Persist the retry before attempting delivery; never advance past a failed head.
+
+    A process crash after receipt but before acknowledgement reuses the same ID.
+    The receiver is responsible for durable idempotency across requests.
+    """
+    if not 1 <= limit <= 500:
+        raise ValueError("Invalid relay limit")
+    if not 60 <= max_unacknowledged_seconds <= 86400:
+        raise ValueError("Invalid escalation threshold")
+    clock = now if now is not None else time.time
+    path = Path(outbox)
+    retry_path = path.with_name(path.name + ".retry.json")
+    with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        with locked_state(retry_path) as (_, previous):
+            retry = retry_record(previous)
+        delivered = 0
+        status = "clear"
+        events = update_outbox(path)
+        for event in events[:limit]:
+            current = int(clock())
+            # A manual receipt acknowledgement can advance the head while
+            # the relay is waiting. Re-read before attempting a queued event.
+            live = update_outbox(path)
+            if not live or live[0]["event_id"] != event["event_id"]:
+                status = "pending" if live else "clear"
+                break
+            if retry.get("event_id") != event["event_id"]:
+                retry = {}
+            if retry.get("reason") == "blocked" and not retry_blocked:
+                status = "blocked"
+                break
+            deadline = retry.get("next_attempt_epoch", 0)
+            if retry.get("reason") != "blocked" and deadline > current:
+                # A wall-clock rollback must not defer delivery for hours or
+                # years. Persist a bounded replacement before exiting.
+                if deadline - current > 300:
+                    retry["next_attempt_epoch"] = current + 300
+                    atomic_write(retry_path, retry)
+                status = "deferred"
+                break
+            attempts = min(retry.get("attempts", 0) + 1, 1000000)
+            delay = min(300, 5 * 2 ** min(attempts - 1, 6))
+            retry = {"version": 1, "event_id": event["event_id"], "attempts": attempts,
+                     "next_attempt_epoch": current + delay, "reason": "in_flight"}
+            atomic_write(retry_path, retry)
+            try:
+                sink(event)
+            except (TemporaryDeliveryError, OSError):
+                retry["reason"] = "temporary"
+                retry["next_attempt_epoch"] = int(clock()) + delay
+                atomic_write(retry_path, retry)
+                status = "temporary_failure"
+                break
+            except (BlockedDeliveryError, ValueError):
+                retry["reason"] = "blocked"
+                atomic_write(retry_path, retry)
+                status = "blocked"
+                break
+            update_outbox(path, acknowledge=event["event_id"])
+            delivered += 1
+            retry = {}
+            atomic_write(retry_path, {"version": 1})
+        remaining = update_outbox(path)
+        # A manual acknowledgement may have advanced the head. Never report
+        # obsolete retry metadata for the new event.
+        if not remaining or retry.get("event_id") != remaining[0]["event_id"]:
+            if retry:
+                atomic_write(retry_path, {"version": 1})
+            retry = {}
+            status = "pending" if remaining else "clear"
+        elif status == "clear":
+            status = "pending"
+        return {"status": status, "delivered": delivered, "pending_count": len(remaining),
+                "attempts": retry.get("attempts", 0), "next_attempt_epoch": retry.get("next_attempt_epoch"),
+                "handoff": handoff_summary(remaining, int(clock()), max_unacknowledged_seconds)}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--outbox-file", required=True)
+    receiver = parser.add_mutually_exclusive_group(required=True)
+    receiver.add_argument("--receipt-dir")
+    receiver.add_argument("--https-url")
+    parser.add_argument("--receiver-token-file")
+    parser.add_argument("--ca-file")
+    parser.add_argument("--confirm-approved-receiver", action="store_true")
+    parser.add_argument("--retry-blocked", action="store_true", help="resume after correcting a blocked receiver")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--max-unacknowledged-seconds", type=int, default=900)
+    args = parser.parse_args(argv)
+    limit = args.limit if args.limit is not None else (10 if args.https_url else 100)
+    if args.https_url:
+        if not args.confirm_approved_receiver or not args.receiver_token_file or not 1 <= limit <= 20:
+            parser.error("HTTPS requires explicit receiver confirmation, a private token file and limit 1–20")
+    elif args.receiver_token_file or args.ca_file or args.confirm_approved_receiver:
+        parser.error("Receiver credentials and confirmation require --https-url")
+    try:
+        sink = (HTTPSReceiptSink(args.https_url, read_receiver_token(args.receiver_token_file), ca_file=args.ca_file)
+                if args.https_url else LocalReceiptSink(args.receipt_dir))
+        result = relay_with_retry(args.outbox_file, sink, limit=limit, retry_blocked=args.retry_blocked,
+                                  max_unacknowledged_seconds=args.max_unacknowledged_seconds)
+    except (OSError, ValueError):
+        print(json.dumps({"status": "unavailable", "detail": "Alert relay unavailable; inspect private state and approved receiver configuration."}))
+        return 2
+    print(json.dumps(result))
+    if result["status"] in ("blocked", "temporary_failure") or result["handoff"]["status"] == "overdue":
+        return 2
+    return 1 if result["pending_count"] else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
