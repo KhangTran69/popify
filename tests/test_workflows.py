@@ -2264,7 +2264,9 @@ def test_dashboard_distinguishes_worker_failure_from_business_completion():
         main.audit(db, "workflow", 2, "guided_demo_triggered")
         db.commit()
         assert main.workflow_activity(db)[1]["last"] is None
-        main.heartbeat(db, 2, {"status": "failed"}, failed=True)
+        from app.deps import heartbeat as _heartbeat
+
+        _heartbeat(db, 2, {"status": "failed"}, failed=True)
         activity = main.workflow_activity(db)[1]
         assert activity["last"].event == "work_failed"
         assert activity["success"] is None

@@ -8,7 +8,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.config import settings
 from app.presentation import snapshot_utc
-from app.services import as_utc
+from app.services import as_utc, audit
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 log = logging.getLogger("commerceops")
@@ -18,6 +18,18 @@ templates.env.filters["utc"] = lambda value: (
 )
 templates.env.filters["snapshot_utc"] = snapshot_utc
 templates.env.globals["preview_mode"] = settings.preview_mode
+
+
+def heartbeat(db, number, result, completed=False, failed=False):
+    audit(
+        db,
+        "workflow",
+        number,
+        "work_failed" if failed else "work_completed" if completed else "poll_completed",
+        details=result,
+    )
+    db.commit()
+    return result
 
 
 def operator(request: Request):
