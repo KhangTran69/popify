@@ -33,3 +33,10 @@ source = ["app"]
 
 [tool.coverage.report]
 fail_under = 85
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+no_implicit_optional = true
+files = ["app/observability.py", "app/deps.py", "app/routers", "app/integrations.py"]

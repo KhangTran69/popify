@@ -127,7 +127,9 @@ def process_delivery(db: Session, delivery_id: int):
     try:
         data = normalize_order(delivery.payload, delivery.shop_domain)
         # Serialize even the first insert for an order, across different deliveries.
-        if db.bind.dialect.name == "postgresql":
+        bind = db.bind
+        assert bind is not None, "worker session has no bound engine"
+        if bind.dialect.name == "postgresql":
             lock_key = int.from_bytes(
                 hashlib.sha256(f"{data['shop_domain']}:{data['external_id']}".encode()).digest()[
                     :8
@@ -196,6 +198,7 @@ def process_delivery(db: Session, delivery_id: int):
     except Exception as exc:
         db.rollback()
         delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
+        assert delivery is not None, "delivery row must still exist for rollback handling"
         if delivery.status == "processed":
             return {"status": "duplicate"}
         delivery.attempts += 1
@@ -242,18 +245,18 @@ def create_support_case(
             )
         )
     category, confidence = classify(message)
-    facts = (
+    summary = (
         f"Order {order.order_number} is {order.fulfillment_status}; total {order.currency} {order.total}."
         if order
         else "No matching order was found."
     )
     policies = settings.store_policies
-    draft = f"Thanks for contacting us. {facts} {policies[category]}"
+    draft = f"Thanks for contacting us. {summary} {policies[category]}"
     missing = ""
     if settings.llm_mode == "openai" and settings.openai_api_key:
         try:
             category, confidence, draft, missing = generate_support_content(
-                message, facts, policies
+                message, summary, policies
             )
         except Exception as exc:
             log.warning(

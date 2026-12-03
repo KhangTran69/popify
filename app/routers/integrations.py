@@ -46,11 +46,11 @@ async def shopify_order(request: Request, db: Annotated[Session, Depends(get_db)
         if len(raw) + len(chunk) > max_body_bytes:
             raise HTTPException(413, "Webhook exceeds 1 MB")
         raw.extend(chunk)
-    raw = bytes(raw)
-    if not verify_shopify(raw, request.headers.get("x-shopify-hmac-sha256")):
+    raw_bytes = bytes(raw)
+    if not verify_shopify(raw_bytes, request.headers.get("x-shopify-hmac-sha256")):
         raise HTTPException(401, "invalid webhook signature")
     try:
-        payload = json.loads(raw)
+        payload = json.loads(raw_bytes)
     except ValueError:
         raise HTTPException(400, "invalid JSON") from None
     if not isinstance(payload, dict):
@@ -275,7 +275,7 @@ def scan_delayed(
         select(Order).where(delayed_condition).order_by(Order.created_at, Order.id).limit(100)
     ).all()
     created = []
-    before = db.scalar(select(func.count(Approval.id)))
+    before = db.scalar(select(func.count(Approval.id))) or 0
     for o in rows:
         a = create_approval(
             db,

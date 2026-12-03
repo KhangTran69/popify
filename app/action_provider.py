@@ -47,8 +47,9 @@ class MockActionAdapter:
                 "Simulated timeout after submission. Confirm provider state before resolving; automatic retry is blocked.",
             )
         if self.outcome in ("retryable", "exhausted"):
+            state: ActionState = self.outcome
             return ActionResult(
-                self.outcome,
+                state,
                 "Simulated transient failure; no external request was made.",
             )
         if self.outcome is None and request.attempt <= settings.mock_action_failures:

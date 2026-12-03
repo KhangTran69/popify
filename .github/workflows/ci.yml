@@ -37,6 +37,10 @@ jobs:
       - run: python -m ruff format --check .
       - run: python -m pytest --cov=app --cov-report=term-missing -q
       - run: python -m pip check
+      - run: python -m mypy
+      - name: mypy advisory (legacy operator console)
+        if: always()
+        run: python -m mypy app || true
 
   postgres-concurrency:
     runs-on: ubuntu-latest
