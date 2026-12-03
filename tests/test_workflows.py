@@ -5,15 +5,11 @@ import json
 from datetime import timedelta
 
 import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy import func, select
 
 from app import main
 from app.action_provider import ActionResult
 from app.config import settings
-from app.db import Base, get_db
 from app.integrations import verify_shopify
 from app.models import (
     ActionExecution,
@@ -42,10 +38,7 @@ from app.services import (
 from app.services import (
     create_approval as service_create_approval,
 )
-
-engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-TestingSession = sessionmaker(bind=engine, expire_on_commit=False)
-Base.metadata.create_all(engine)
+from tests.conftest import TestingSession, client, engine
 
 
 def create_approval(db, kind, subject_type, subject_id, action, facts, revision=None):
@@ -149,26 +142,6 @@ def create_approval(db, kind, subject_type, subject_id, action, facts, revision=
             completed.setdefault("case_status", case.status)
         facts = completed
     return service_create_approval(db, kind, subject_type, subject_id, action, facts, revision)
-
-
-def override_db():
-    db = TestingSession()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-main.app.dependency_overrides[get_db] = override_db
-client = TestClient(main.app)
-
-
-@pytest.fixture(autouse=True)
-def clean_database():
-    Base.metadata.drop_all(engine)
-    Base.metadata.create_all(engine)
-    client.cookies.clear()
-    yield
 
 
 def run_due(db, approval):
