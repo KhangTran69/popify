@@ -566,7 +566,7 @@ def test_mock_action_adapter_contract_does_not_call_outbound_http(monkeypatch):
         raise AssertionError("action adapter attempted outbound HTTP")
 
     monkeypatch.setattr("app.integrations.httpx.post", forbidden_post)
-    monkeypatch.setattr("app.main.httpx.post", forbidden_post)
+    monkeypatch.setattr("app.routers.demo.httpx.post", forbidden_post)
     with TestingSession() as db:
         approval = create_approval(
             db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
@@ -1681,7 +1681,9 @@ def test_guided_demo_requires_auth_and_csrf_and_runs_n8n(monkeypatch):
         calls.append((url, timeout))
         return SimpleNamespace(raise_for_status=lambda: None)
 
-    monkeypatch.setattr(main.httpx, "post", fake_post)
+    import app.routers.demo as demo_router
+
+    monkeypatch.setattr(demo_router.httpx, "post", fake_post)
     result = client.post(f"{run_url}/run/order", data={"csrf_token": token}, follow_redirects=False)
     assert result.status_code == 303
     assert calls == [(f"{settings.n8n_base_url}/webhook/commerceops/orders/process", 15)]

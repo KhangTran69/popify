@@ -40,9 +40,17 @@ PINNED_ROUTES = [
 
 def test_route_inventory_is_stable():
     known = {"/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"}
+
+    def _routes():
+        for route in main.app.routes:
+            if route.__class__.__name__ == "_IncludedRouter":
+                yield from route.original_router.routes
+            else:
+                yield route
+
     actual = sorted(
         (method, route.path)
-        for route in main.app.routes
+        for route in _routes()
         for method in (getattr(route, "methods", None) or [])
         if route.path not in known
     )
