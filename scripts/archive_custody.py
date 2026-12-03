@@ -4,6 +4,7 @@ Only ciphertext is copied. An immutable manifest is the completion marker.
 The digest detects corruption, not an attacker who can replace both files.
 Keep the expected digest and provenance independently with the recovery custodian.
 """
+
 import argparse
 import hashlib
 import json
@@ -62,7 +63,9 @@ def strict_json(raw):
         raise ValueError("Invalid archive metadata constant")
 
     try:
-        return validate_json_depth(json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_constant))
+        return validate_json_depth(
+            json.loads(raw, object_pairs_hook=unique_pairs, parse_constant=invalid_constant)
+        )
     except RecursionError:
         raise ValueError("Archive metadata nesting exceeds parser limit") from None
 
@@ -72,8 +75,12 @@ def private_reader(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_size <= 0):
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+            or info.st_size <= 0
+        ):
             raise ValueError("Require a nonempty owner-only regular file")
         with os.fdopen(fd, "rb", closefd=False) as source:
             yield source, info
@@ -129,10 +136,17 @@ def read_manifest(archive):
         data = strict_json(source.read(MAX_MANIFEST_BYTES + 1))
         if fingerprint(os.fstat(source.fileno())) != fingerprint(before):
             raise ValueError("Manifest changed while reading")
-    if (not isinstance(data, dict) or set(data) != {"version", "archive", "bytes", "sha256"}
-            or type(data["version"]) is not int or data["version"] != 1
-            or data["archive"] != archive.name or type(data["bytes"]) is not int or data["bytes"] <= 0
-            or not isinstance(data["sha256"], str) or not DIGEST.fullmatch(data["sha256"])):
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"version", "archive", "bytes", "sha256"}
+        or type(data["version"]) is not int
+        or data["version"] != 1
+        or data["archive"] != archive.name
+        or type(data["bytes"]) is not int
+        or data["bytes"] <= 0
+        or not isinstance(data["sha256"], str)
+        or not DIGEST.fullmatch(data["sha256"])
+    ):
         raise ValueError("Invalid archive manifest")
     return data
 
@@ -140,7 +154,9 @@ def read_manifest(archive):
 def verify(archive, expected_sha256=None):
     archive = archive_path(archive)
     manifest = read_manifest(archive)
-    if expected_sha256 is not None and (not DIGEST.fullmatch(expected_sha256) or manifest["sha256"] != expected_sha256):
+    if expected_sha256 is not None and (
+        not DIGEST.fullmatch(expected_sha256) or manifest["sha256"] != expected_sha256
+    ):
         raise ValueError("Archive differs from independently recorded digest")
     if read_digest(archive) != {"bytes": manifest["bytes"], "sha256": manifest["sha256"]}:
         raise ValueError("Archive integrity mismatch")
@@ -151,7 +167,9 @@ def publish_manifest(archive, manifest):
     destination = manifest_path(archive)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(dir=archive.parent, prefix=".manifest-", delete=False) as output:
+        with tempfile.NamedTemporaryFile(
+            dir=archive.parent, prefix=".manifest-", delete=False
+        ) as output:
             temporary = output.name
             output.write((json.dumps(manifest, sort_keys=True) + "\n").encode("ascii"))
             output.flush()
@@ -179,10 +197,14 @@ def copy_archive(source, destination_dir, *, require_distinct_device=True, expec
     destination = destination_dir / source.name
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(dir=destination_dir, prefix=".ciphertext-", delete=False) as output:
+        with tempfile.NamedTemporaryFile(
+            dir=destination_dir, prefix=".ciphertext-", delete=False
+        ) as output:
             temporary = Path(output.name)
             measured = read_digest(source, output)
-            if expected_sha256 is not None and (not DIGEST.fullmatch(expected_sha256) or measured["sha256"] != expected_sha256):
+            if expected_sha256 is not None and (
+                not DIGEST.fullmatch(expected_sha256) or measured["sha256"] != expected_sha256
+            ):
                 raise ValueError("Source differs from independently recorded digest")
             output.flush()
             os.fsync(output.fileno())
@@ -218,8 +240,13 @@ def inventory(directory, *, older_than_days, now=None):
     directory = Path(directory)
     private_dir(directory)
     current = time.time() if now is None else now
-    result = {"verified": 0, "invalid_or_incomplete": 0, "older_than_threshold": 0,
-              "oldest_receipt_seconds": None, "older_than_days": older_than_days}
+    result = {
+        "verified": 0,
+        "invalid_or_incomplete": 0,
+        "older_than_threshold": 0,
+        "oldest_receipt_seconds": None,
+        "older_than_days": older_than_days,
+    }
     names = set()
     with os.scandir(directory) as entries:
         for index, entry in enumerate(entries):
@@ -250,7 +277,9 @@ def main(argv=None):
     copy.add_argument("destination")
     copy.add_argument("--expected-sha256")
     copy.add_argument("--confirm-approved-target", action="store_true", required=True)
-    copy.add_argument("--confirm-disposable", action="store_true", help="CI-only same-filesystem simulation")
+    copy.add_argument(
+        "--confirm-disposable", action="store_true", help="CI-only same-filesystem simulation"
+    )
     check = sub.add_parser("verify")
     check.add_argument("archive")
     check.add_argument("--expected-sha256", required=True)
@@ -260,11 +289,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "copy":
-            if args.confirm_disposable and not (os.environ.get("CI") == "true"
-                    and os.environ.get("POPIFY_CONFIRM_DISPOSABLE") == "1"):
+            if args.confirm_disposable and not (
+                os.environ.get("CI") == "true"
+                and os.environ.get("POPIFY_CONFIRM_DISPOSABLE") == "1"
+            ):
                 parser.error("Same-filesystem simulation is disposable CI only")
-            result = copy_archive(args.source, args.destination, require_distinct_device=not args.confirm_disposable,
-                                  expected_sha256=args.expected_sha256)
+            result = copy_archive(
+                args.source,
+                args.destination,
+                require_distinct_device=not args.confirm_disposable,
+                expected_sha256=args.expected_sha256,
+            )
         elif args.command == "verify":
             result = verify(args.archive, args.expected_sha256)
         else:
@@ -274,7 +309,14 @@ def main(argv=None):
         print(json.dumps(result, sort_keys=True))
         return 2 if result.get("invalid_or_incomplete") else 0
     except (OSError, ValueError):
-        print(json.dumps({"status": "unavailable", "detail": "Archive integrity or custody check failed; preserve existing files."}))
+        print(
+            json.dumps(
+                {
+                    "status": "unavailable",
+                    "detail": "Archive integrity or custody check failed; preserve existing files.",
+                }
+            )
+        )
         return 2
 
 

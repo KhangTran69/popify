@@ -41,7 +41,7 @@ def test_ready_reports_503_when_database_unavailable():
     finally:
         main.app.dependency_overrides[get_db] = override_db
     assert response.status_code == 503
-    assert response.json() == {"detail": "database unavailable"}
+    assert response.json() == {"status": "not_ready"}
 
 
 def test_metrics_never_exports_stored_data_even_when_seeded():

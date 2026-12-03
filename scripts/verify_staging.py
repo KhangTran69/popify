@@ -1,4 +1,5 @@
 """Verify the actual private staging HTTPS boundary using synthetic accounts."""
+
 import argparse
 import http.cookiejar
 import json
@@ -20,13 +21,19 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def client(cafile):
     jar = http.cookiejar.CookieJar()
-    return urllib.request.build_opener(NoRedirect(), urllib.request.HTTPCookieProcessor(jar),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=cafile)))
+    return urllib.request.build_opener(
+        NoRedirect(),
+        urllib.request.HTTPCookieProcessor(jar),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=cafile)),
+    )
 
 
 def call(opener, path, data=None, headers=None):
-    request = urllib.request.Request(BASE + path, data=urllib.parse.urlencode(data).encode() if data is not None else None,
-                                     headers=headers or {})
+    request = urllib.request.Request(
+        BASE + path,
+        data=urllib.parse.urlencode(data).encode() if data is not None else None,
+        headers=headers or {},
+    )
     try:
         with opener.open(request, timeout=10) as response:
             return response.status, response.headers, response.read().decode()
@@ -41,7 +48,9 @@ def csrf(opener):
 
 
 def login(opener, username):
-    status, headers, _ = call(opener, "/login", {"username": username, "password": PASSWORD, "csrf_token": csrf(opener)})
+    status, headers, _ = call(
+        opener, "/login", {"username": username, "password": PASSWORD, "csrf_token": csrf(opener)}
+    )
     assert status == 303, status
     cookie = headers.get("Set-Cookie", "").lower()
     assert "secure" in cookie and "httponly" in cookie and "samesite=lax" in cookie
@@ -63,8 +72,19 @@ def run():
         time.sleep(1)
     else:
         raise RuntimeError("Private TLS gateway did not become available")
-    for path in ("/api/n8n/process-next", "/api/support", "/webhooks/shopify/orders", "/demo", "/docs", "/openapi.json", "/health", "/unknown-future-route",
-                 "/approvals/1/preview-run", "/api/unknown", "/webhooks%2Fshopify%2Forders"):
+    for path in (
+        "/api/n8n/process-next",
+        "/api/support",
+        "/webhooks/shopify/orders",
+        "/demo",
+        "/docs",
+        "/openapi.json",
+        "/health",
+        "/unknown-future-route",
+        "/approvals/1/preview-run",
+        "/api/unknown",
+        "/webhooks%2Fshopify%2Forders",
+    ):
         assert call(admin, path)[0] == 404, path
     assert call(admin, "/api/ops/status")[0] == 401
     assert call(admin, "/ready")[0] == 200
@@ -80,14 +100,28 @@ def run():
     auditor_token = login(auditor, "ci-staging-auditor")
     assert call(auditor, "/operators")[0] == 403
     assert call(auditor, "/support")[0] == 403
-    assert call(auditor, "/operators/ci-staging-admin", {"action": "revoke", "csrf_token": auditor_token})[0] == 403
+    assert (
+        call(
+            auditor,
+            "/operators/ci-staging-admin",
+            {"action": "revoke", "csrf_token": auditor_token},
+        )[0]
+        == 403
+    )
     status, _, body = call(auditor, "/api/ops/status")
     assert status == 200 and "alerts" in json.loads(body)
-    assert call(admin, "/operators/ci-staging-auditor", {"action": "revoke", "csrf_token": admin_token})[0] == 303
+    assert (
+        call(
+            admin, "/operators/ci-staging-auditor", {"action": "revoke", "csrf_token": admin_token}
+        )[0]
+        == 303
+    )
     assert call(auditor, "/api/ops/status")[0] == 401
     assert call(admin, "/logout", {"csrf_token": admin_token})[0] == 303
     assert call(admin, "/api/ops/status")[0] == 401
-    print("PASS: trusted-test TLS, secure cookies, CSP, private route isolation, role denial and session revocation")
+    print(
+        "PASS: trusted-test TLS, secure cookies, CSP, private route isolation, role denial and session revocation"
+    )
 
 
 if __name__ == "__main__":

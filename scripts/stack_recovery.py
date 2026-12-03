@@ -3,6 +3,7 @@
 Ciphertext receipts and a separately held manifest digest bind a generation.
 This does not prove coordinated capture or key usability without a rehearsal.
 """
+
 import argparse
 import json
 import os
@@ -37,13 +38,20 @@ def seal(root, pg_digest, n8n_digest, config_digest, recipient):
     if not KEY.fullmatch(recipient):
         raise ValueError("Invalid stack recipient")
     pg = verify_set(root / "postgres", pg_digest)
-    if pg["base_recipient"] != recipient or any(item["recipient"] != recipient for item in pg["wal"]):
+    if pg["base_recipient"] != recipient or any(
+        item["recipient"] != recipient for item in pg["wal"]
+    ):
         raise ValueError("Stack recovery key does not match PostgreSQL generation")
-    catalog = {"version": 1, "postgres_sha256": pg_digest,
-               "cluster": pg["cluster"], "timeline": pg.get("target_timeline", pg["timeline"]),
-               "target_lsn": pg["target_lsn"], "recipient": recipient,
-               "n8n": verify(root / "n8n" / "rotated.gpg", n8n_digest),
-               "configuration": verify(root / "configuration" / "rotated.gpg", config_digest)}
+    catalog = {
+        "version": 1,
+        "postgres_sha256": pg_digest,
+        "cluster": pg["cluster"],
+        "timeline": pg.get("target_timeline", pg["timeline"]),
+        "target_lsn": pg["target_lsn"],
+        "recipient": recipient,
+        "n8n": verify(root / "n8n" / "rotated.gpg", n8n_digest),
+        "configuration": verify(root / "configuration" / "rotated.gpg", config_digest),
+    }
     # Atomic and immutable. A partial generation cannot be selected as a stack.
     with tempfile.TemporaryDirectory(prefix=".stack-catalog-", dir=root) as temporary:
         candidate = Path(temporary) / "stack.json"
@@ -66,16 +74,34 @@ def verify_stack(root, digest):
     if not valid_digest(digest) or read_digest(path, maximum_bytes=LIMIT)["sha256"] != digest:
         raise ValueError("Stack catalog differs from independent digest")
     data = load_private(path, LIMIT)
-    if (not isinstance(data, dict)
-            or set(data) != {"version", "postgres_sha256", "cluster", "timeline", "target_lsn", "recipient", "n8n", "configuration"}
-            or type(data["version"]) is not int or data["version"] != 1
-            or not isinstance(data["recipient"], str) or not KEY.fullmatch(data["recipient"])
-            or type(data["timeline"]) is not int):
+    if (
+        not isinstance(data, dict)
+        or set(data)
+        != {
+            "version",
+            "postgres_sha256",
+            "cluster",
+            "timeline",
+            "target_lsn",
+            "recipient",
+            "n8n",
+            "configuration",
+        }
+        or type(data["version"]) is not int
+        or data["version"] != 1
+        or not isinstance(data["recipient"], str)
+        or not KEY.fullmatch(data["recipient"])
+        or type(data["timeline"]) is not int
+    ):
         raise ValueError("Invalid stack catalog")
     pg = verify_set(root / "postgres", data["postgres_sha256"])
-    if (data["cluster"] != pg["cluster"] or data["timeline"] != pg.get("target_timeline", pg["timeline"])
-            or data["target_lsn"] != pg["target_lsn"] or data["recipient"] != pg["base_recipient"]
-            or any(item["recipient"] != data["recipient"] for item in pg["wal"])):
+    if (
+        data["cluster"] != pg["cluster"]
+        or data["timeline"] != pg.get("target_timeline", pg["timeline"])
+        or data["target_lsn"] != pg["target_lsn"]
+        or data["recipient"] != pg["base_recipient"]
+        or any(item["recipient"] != data["recipient"] for item in pg["wal"])
+    ):
         raise ValueError("Stack PostgreSQL generation mismatch")
     for name in ("n8n", "configuration"):
         item = data[name]
@@ -87,7 +113,6 @@ def verify_stack(root, digest):
     if read_digest(path, maximum_bytes=LIMIT)["sha256"] != digest:
         raise ValueError("Stack catalog changed during verification")
     return data
-
 
 
 def verify_stack_keys(root, digest, keyring, *, budget_seconds=900):
@@ -113,14 +138,29 @@ def verify_stack_keys(root, digest, keyring, *, budget_seconds=900):
 
     # The existing PostgreSQL checker covers the base and all WAL/history
     # objects; it receives the remaining portion of the same deadline.
-    check_key_usability(postgres, pg_catalog, before["postgres_sha256"],
-                        keyring, budget_seconds=remaining())
+    check_key_usability(
+        postgres, pg_catalog, before["postgres_sha256"], keyring, budget_seconds=remaining()
+    )
     for name in ("n8n", "configuration"):
         with private_reader(root / name / "rotated.gpg") as (source, identity):
-            subprocess.run(["gpg", "--homedir", str(keyring), "--batch", "--no-tty",
-                            "--pinentry-mode", "error", "--no-auto-key-retrieve", "--decrypt"],
-                           stdin=source, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           check=True, timeout=remaining())
+            subprocess.run(
+                [
+                    "gpg",
+                    "--homedir",
+                    str(keyring),
+                    "--batch",
+                    "--no-tty",
+                    "--pinentry-mode",
+                    "error",
+                    "--no-auto-key-retrieve",
+                    "--decrypt",
+                ],
+                stdin=source,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                timeout=remaining(),
+            )
             if fingerprint(os.fstat(source.fileno())) != fingerprint(identity):
                 raise ValueError("Full-stack ciphertext changed during key verification")
     if verify_stack(root, digest) != before:
@@ -149,18 +189,40 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.mode == "seal":
-            print(seal(args.root, args.postgres_sha256, args.n8n_sha256, args.configuration_sha256, args.recipient))
+            print(
+                seal(
+                    args.root,
+                    args.postgres_sha256,
+                    args.n8n_sha256,
+                    args.configuration_sha256,
+                    args.recipient,
+                )
+            )
         elif args.mode == "verify":
             verify_stack(args.root, args.expected_sha256)
             print(json.dumps({"status": "verified", "components": 3}))
         else:
             if not args.confirm_isolated_custodian:
                 raise ValueError("Explicit isolated-custodian confirmation required")
-            print(json.dumps(verify_stack_keys(
-                args.root, args.expected_sha256, args.recovery_keyring,
-                budget_seconds=args.key_check_budget_seconds)))
+            print(
+                json.dumps(
+                    verify_stack_keys(
+                        args.root,
+                        args.expected_sha256,
+                        args.recovery_keyring,
+                        budget_seconds=args.key_check_budget_seconds,
+                    )
+                )
+            )
     except (OSError, ValueError, subprocess.SubprocessError):
-        print(json.dumps({"status": "unavailable", "detail": "Full-stack recovery generation unavailable; preserve all copies."}))
+        print(
+            json.dumps(
+                {
+                    "status": "unavailable",
+                    "detail": "Full-stack recovery generation unavailable; preserve all copies.",
+                }
+            )
+        )
         return 2
     return 0
 

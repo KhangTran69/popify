@@ -5,15 +5,11 @@ import json
 from datetime import timedelta
 
 import pytest
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy import func, select
 
 from app import main
 from app.action_provider import ActionResult
 from app.config import settings
-from app.db import Base, get_db
 from app.models import (
     ActionExecution,
     Approval,
@@ -42,7 +38,6 @@ from app.services import (
 from app.services import (
     create_approval as service_create_approval,
 )
-
 from tests.conftest import TestingSession, client, engine
 
 
@@ -180,11 +175,20 @@ def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
     r = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
     assert r.status_code == 200 and r.json()["duplicate"] is True
     changed = json.dumps({**json.loads(raw), "name": "#DIFFERENT"}).encode()
-    conflict = client.post("/webhooks/shopify/orders", content=changed,
-                           headers={**headers, "X-Shopify-Hmac-SHA256": sig(changed)})
+    conflict = client.post(
+        "/webhooks/shopify/orders",
+        content=changed,
+        headers={**headers, "X-Shopify-Hmac-SHA256": sig(changed)},
+    )
     assert conflict.status_code == 409 and "#DIFFERENT" not in conflict.text
-    assert client.post("/webhooks/shopify/orders", content=raw,
-                       headers={**headers, "X-Shopify-Topic": "orders/updated"}).status_code == 409
+    assert (
+        client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={**headers, "X-Shopify-Topic": "orders/updated"},
+        ).status_code
+        == 409
+    )
     assert (
         client.post(
             "/webhooks/shopify/orders",
@@ -205,13 +209,20 @@ def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
         == 400
     )
     with TestingSession() as db:
-        delivery = db.scalar(
-            select(Delivery).where(Delivery.webhook_id == "delivery-1")
-        )
+        delivery = db.scalar(select(Delivery).where(Delivery.webhook_id == "delivery-1"))
         assert delivery.status == "received" and delivery.payload["name"] == "#1"
-        conflicts = list(db.scalars(select(Audit).where(Audit.entity_id == delivery.id,
-            Audit.entity_type == "delivery", Audit.event == "delivery_id_conflict")))
-        assert len(conflicts) == 2 and all("#DIFFERENT" not in str(event.details) for event in conflicts)
+        conflicts = list(
+            db.scalars(
+                select(Audit).where(
+                    Audit.entity_id == delivery.id,
+                    Audit.entity_type == "delivery",
+                    Audit.event == "delivery_id_conflict",
+                )
+            )
+        )
+        assert len(conflicts) == 2 and all(
+            "#DIFFERENT" not in str(event.details) for event in conflicts
+        )
         assert db.scalar(select(Order).where(Order.external_id == "1")) is None
         process_delivery(db, delivery.id)
         process_delivery(db, delivery.id)
@@ -249,9 +260,17 @@ def test_delayed_order_scan_is_bounded_and_continues_without_starvation():
         db.commit()
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
     first = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
-    assert first["open_delayed_orders"] == 100 and first["new_exceptions"] == 100 and first["delayed_scan_has_more"] is True
+    assert (
+        first["open_delayed_orders"] == 100
+        and first["new_exceptions"] == 100
+        and first["delayed_scan_has_more"] is True
+    )
     second = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
-    assert second["open_delayed_orders"] == 5 and second["new_exceptions"] == 5 and second["delayed_scan_has_more"] is False
+    assert (
+        second["open_delayed_orders"] == 5
+        and second["new_exceptions"] == 5
+        and second["delayed_scan_has_more"] is False
+    )
     third = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
     assert third["new_exceptions"] == 0 and third["open_delayed_orders"] == 0
     with TestingSession() as db:
@@ -584,7 +603,7 @@ def test_mock_action_adapter_contract_does_not_call_outbound_http(monkeypatch):
         raise AssertionError("action adapter attempted outbound HTTP")
 
     monkeypatch.setattr("app.integrations.httpx.post", forbidden_post)
-    monkeypatch.setattr("app.routers.demo.httpx.post", forbidden_post)
+    monkeypatch.setattr("app.main.httpx.post", forbidden_post)
     with TestingSession() as db:
         approval = create_approval(
             db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
@@ -1699,9 +1718,7 @@ def test_guided_demo_requires_auth_and_csrf_and_runs_n8n(monkeypatch):
         calls.append((url, timeout))
         return SimpleNamespace(raise_for_status=lambda: None)
 
-    import app.routers.demo as demo_router
-
-    monkeypatch.setattr(demo_router.httpx, "post", fake_post)
+    monkeypatch.setattr(main.httpx, "post", fake_post)
     result = client.post(f"{run_url}/run/order", data={"csrf_token": token}, follow_redirects=False)
     assert result.status_code == 303
     assert calls == [(f"{settings.n8n_base_url}/webhook/commerceops/orders/process", 15)]
@@ -2281,11 +2298,13 @@ def test_dashboard_distinguishes_worker_failure_from_business_completion():
         db.commit()
         main.audit(db, "workflow", 2, "guided_demo_triggered")
         db.commit()
-        assert main.workflow_activity(db)[1]["last"] is None
-        from app.deps import heartbeat as _heartbeat
+        from app.operations import workflow_activity
+
+        assert workflow_activity(db)[1]["last"] is None
+        from app.workers import heartbeat as _heartbeat
 
         _heartbeat(db, 2, {"status": "failed"}, failed=True)
-        activity = main.workflow_activity(db)[1]
+        activity = workflow_activity(db)[1]
         assert activity["last"].event == "work_failed"
         assert activity["success"] is None
     page = client.get("/")

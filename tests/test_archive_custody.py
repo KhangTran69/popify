@@ -33,6 +33,7 @@ def test_independent_store_copy_replay_and_source_loss(tmp_path):
 
 def test_interrupted_publication_is_recoverable_without_overwrite(tmp_path, monkeypatch):
     from scripts import archive_custody as custody
+
     source, target = setup_archive(tmp_path)
     publish = custody.publish_manifest
 

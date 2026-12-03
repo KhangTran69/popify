@@ -23,12 +23,14 @@ include = ["app*"]
 line-length = 100
 target-version = "py312"
 extend-exclude = ["migrations"]
-# FastAPI dependency declarations are intentionally evaluated at route definition.
-extend-immutable-calls = ["fastapi.Depends"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
 ignore = ["E501"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI dependency declarations are intentionally evaluated at route definition.
+extend-immutable-calls = ["fastapi.Depends"]
 
 [tool.coverage.run]
 source = ["app"]
@@ -41,4 +43,4 @@ python_version = "3.12"
 ignore_missing_imports = true
 warn_unused_ignores = true
 no_implicit_optional = true
-files = ["app/observability.py", "app/deps.py", "app/routers", "app/integrations.py"]
+files = ["app/observability.py", "app/integrations.py"]

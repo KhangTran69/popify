@@ -1,4 +1,5 @@
 """Ordered migration ledger contract shared by startup and readiness."""
+
 from pathlib import Path
 
 from sqlalchemy import text
@@ -14,7 +15,9 @@ def migration_paths():
 
 
 def applied_versions(executor):
-    return list(executor.execute(text("SELECT version FROM schema_migrations ORDER BY version")).scalars())
+    return list(
+        executor.execute(text("SELECT version FROM schema_migrations ORDER BY version")).scalars()
+    )
 
 
 def ledger_is_current(executor):
@@ -25,6 +28,8 @@ def pending_migrations(executor):
     paths = migration_paths()
     expected = [path.name for path in paths]
     applied = applied_versions(executor)
-    if applied != expected[:len(applied)]:
-        raise RuntimeError("Migration history is not a prefix of bundled migrations; review compatibility before startup.")
-    return paths[len(applied):]
+    if applied != expected[: len(applied)]:
+        raise RuntimeError(
+            "Migration history is not a prefix of bundled migrations; review compatibility before startup."
+        )
+    return paths[len(applied) :]

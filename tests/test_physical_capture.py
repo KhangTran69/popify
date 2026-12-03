@@ -11,8 +11,11 @@ def fake_run(args, timeout):
     if args[0] == "pg_basebackup":
         base = Path(args[args.index("-D") + 1])
         base.mkdir(mode=0o700)
-        (base / "backup_manifest").write_text(json.dumps({"WAL-Ranges": [
-            {"Timeline": 2, "Start-LSN": "0/1000000", "End-LSN": "0/2000000"}]}))
+        (base / "backup_manifest").write_text(
+            json.dumps(
+                {"WAL-Ranges": [{"Timeline": 2, "Start-LSN": "0/1000000", "End-LSN": "0/2000000"}]}
+            )
+        )
     return ""
 
 
@@ -49,8 +52,15 @@ def test_capture_never_retries_wrong_cluster_or_publishes_failed_backup(tmp_path
 
 
 def test_spanning_manifest_is_not_publishable(tmp_path):
-    (tmp_path / "backup_manifest").write_text(json.dumps({"WAL-Ranges": [
-        {"Timeline": 1, "Start-LSN": "0/1000000", "End-LSN": "0/2000000"},
-        {"Timeline": 2, "Start-LSN": "0/2000000", "End-LSN": "0/3000000"}]}))
+    (tmp_path / "backup_manifest").write_text(
+        json.dumps(
+            {
+                "WAL-Ranges": [
+                    {"Timeline": 1, "Start-LSN": "0/1000000", "End-LSN": "0/2000000"},
+                    {"Timeline": 2, "Start-LSN": "0/2000000", "End-LSN": "0/3000000"},
+                ]
+            }
+        )
+    )
     with pytest.raises(capture.RetryCapture, match="timeline boundary"):
         capture.manifest_timeline(tmp_path)

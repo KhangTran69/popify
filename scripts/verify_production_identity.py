@@ -3,6 +3,7 @@
 The HTTPS TestClient models secure cookies, not a real TLS network connection.
 Run only on an explicitly disposable database; each run owns a unique schema.
 """
+
 import os
 import re
 import time
@@ -41,8 +42,11 @@ def token(client):
 
 
 def sign_in(client, username):
-    response = client.post("/login", data={"username": username, "password": PASSWORD,
-                                           "csrf_token": token(client)}, follow_redirects=False)
+    response = client.post(
+        "/login",
+        data={"username": username, "password": PASSWORD, "csrf_token": token(client)},
+        follow_redirects=False,
+    )
     assert response.status_code == 303, response.status_code
     assert "secure" in response.headers["set-cookie"].lower()
     assert "httponly" in response.headers["set-cookie"].lower()
@@ -55,20 +59,44 @@ def verify_delivery_batches(sessions):
     keys = [f"production-batch-{i}" for i in range(9)]
     with sessions() as db:
         for key in keys:
-            db.add(Delivery(webhook_id=key, topic="orders/create", shop_domain="demo.myshopify.com",
-                            payload={"id": key, "created_at": now.isoformat(), "updated_at": now.isoformat()},
-                            status="received"))
-        db.add(Delivery(webhook_id="production-batch-future", topic="orders/create", shop_domain="demo.myshopify.com",
-                        payload={}, status="failed", attempts=1, next_attempt_at=now+timedelta(hours=1)))
+            db.add(
+                Delivery(
+                    webhook_id=key,
+                    topic="orders/create",
+                    shop_domain="demo.myshopify.com",
+                    payload={
+                        "id": key,
+                        "created_at": now.isoformat(),
+                        "updated_at": now.isoformat(),
+                    },
+                    status="received",
+                )
+            )
+        db.add(
+            Delivery(
+                webhook_id="production-batch-future",
+                topic="orders/create",
+                shop_domain="demo.myshopify.com",
+                payload={},
+                status="failed",
+                attempts=1,
+                next_attempt_at=now + timedelta(hours=1),
+            )
+        )
         db.commit()
+
     def poll():
         client = TestClient(main.app, base_url="https://testserver", follow_redirects=False)
         try:
-            response = client.post("/api/n8n/process-next?batch_size=5", headers={"X-N8N-Secret": settings.n8n_webhook_secret})
+            response = client.post(
+                "/api/n8n/process-next?batch_size=5",
+                headers={"X-N8N-Secret": settings.n8n_webhook_secret},
+            )
             assert response.status_code == 200
             return response.json()["outcomes"]["processed"]
         finally:
             client.close()
+
     with ThreadPoolExecutor(max_workers=2) as pool:
         counts = list(pool.map(lambda _: poll(), range(2)))
     assert sum(counts) == len(keys), counts
@@ -78,36 +106,67 @@ def verify_delivery_batches(sessions):
         assert all(d.status == "processed" and d.attempts == 1 for d in deliveries)
         future = db.scalar(select(Delivery).where(Delivery.webhook_id == "production-batch-future"))
         assert future.status == "failed" and future.attempts == 1
-    print("PASS: competing bounded batch requests persisted nine orders exactly once at five-item limit and skipped scheduled retry")
+    print(
+        "PASS: competing bounded batch requests persisted nine orders exactly once at five-item limit and skipped scheduled retry"
+    )
 
 
 def verify_support_batches(sessions):
     keys = [f"production-support-batch-{i}" for i in range(9)]
     with sessions() as db:
         for key in keys:
-            db.add(Case(request_key=key, correlation_id=key, message="Synthetic inquiry", status="queued"))
-        db.add(Case(request_key="production-support-future", message="Synthetic retry",
-                    status="failed", attempts=1, next_attempt_at=utcnow()+timedelta(hours=1)))
+            db.add(
+                Case(
+                    request_key=key,
+                    correlation_id=key,
+                    message="Synthetic inquiry",
+                    status="queued",
+                )
+            )
+        db.add(
+            Case(
+                request_key="production-support-future",
+                message="Synthetic retry",
+                status="failed",
+                attempts=1,
+                next_attempt_at=utcnow() + timedelta(hours=1),
+            )
+        )
         db.commit()
+
     def poll():
         client = TestClient(main.app, base_url="https://testserver", follow_redirects=False)
         try:
-            response = client.post("/api/n8n/triage-next?batch_size=5", headers={"X-N8N-Secret": settings.n8n_webhook_secret})
+            response = client.post(
+                "/api/n8n/triage-next?batch_size=5",
+                headers={"X-N8N-Secret": settings.n8n_webhook_secret},
+            )
             assert response.status_code == 200
             return response.json()["outcomes"]["needs_review"]
         finally:
             client.close()
+
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sum(pool.map(lambda _: poll(), range(2))) == len(keys)
     with sessions() as db:
         cases = list(db.scalars(select(Case).where(Case.request_key.in_(keys))))
-        assert len(cases) == len(keys) and all(c.status == "needs_review" and c.attempts == 1 for c in cases)
+        assert len(cases) == len(keys) and all(
+            c.status == "needs_review" and c.attempts == 1 for c in cases
+        )
         for case in cases:
-            approvals = list(db.scalars(select(Approval).where(Approval.subject_type == "case", Approval.subject_id == case.id)))
+            approvals = list(
+                db.scalars(
+                    select(Approval).where(
+                        Approval.subject_type == "case", Approval.subject_id == case.id
+                    )
+                )
+            )
             assert len(approvals) == 1 and approvals[0].status == "pending"
         future = db.scalar(select(Case).where(Case.request_key == "production-support-future"))
         assert future.status == "failed" and future.attempts == 1
-    print("PASS: competing support batches created nine pending approvals exactly once at five-item limit and skipped future retry")
+    print(
+        "PASS: competing support batches created nine pending approvals exactly once at five-item limit and skipped future retry"
+    )
 
 
 def verify_worker_lock_contention(sessions):
@@ -116,14 +175,26 @@ def verify_worker_lock_contention(sessions):
     first_key, blocked_key = "ci-lock-first", "ci-lock-blocked"
     with sessions() as db:
         for key, external in ((first_key, first_key), (blocked_key, "production-batch-0")):
-            db.add(Delivery(webhook_id=key, topic="orders/create", shop_domain="demo.myshopify.com",
-                            payload={"id": external, "created_at": now.isoformat(), "updated_at": now.isoformat()},
-                            status="received"))
+            db.add(
+                Delivery(
+                    webhook_id=key,
+                    topic="orders/create",
+                    shop_domain="demo.myshopify.com",
+                    payload={
+                        "id": external,
+                        "created_at": now.isoformat(),
+                        "updated_at": now.isoformat(),
+                    },
+                    status="received",
+                )
+            )
         db.commit()
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
     with TestClient(main.app, base_url="https://testserver", follow_redirects=False) as client:
         with sessions() as blocker:
-            blocker.scalar(select(Order).where(Order.external_id == "production-batch-0").with_for_update())
+            blocker.scalar(
+                select(Order).where(Order.external_id == "production-batch-0").with_for_update()
+            )
             response = client.post("/api/n8n/process-next?batch_size=5", headers=headers)
             assert response.status_code == 503 and response.headers["Retry-After"] == "5"
             with sessions() as db:
@@ -131,14 +202,29 @@ def verify_worker_lock_contention(sessions):
                 blocked = db.scalar(select(Delivery).where(Delivery.webhook_id == blocked_key))
                 assert first.status == "processed" and first.attempts == 1
                 assert blocked.status == "received" and blocked.attempts == 0
-                last = db.scalar(select(Audit).where(Audit.entity_type == "workflow", Audit.entity_id == 1).order_by(Audit.id.desc()).limit(1))
-                assert last.event == "work_failed" and last.details == {"status": "unavailable", "reason": "database_lock_timeout"}
+                last = db.scalar(
+                    select(Audit)
+                    .where(Audit.entity_type == "workflow", Audit.entity_id == 1)
+                    .order_by(Audit.id.desc())
+                    .limit(1)
+                )
+                assert last.event == "work_failed" and last.details == {
+                    "status": "unavailable",
+                    "reason": "database_lock_timeout",
+                }
             blocker.rollback()
-        assert client.post("/api/n8n/process-next?batch_size=5", headers=headers).json()["outcomes"]["processed"] == 1
+        assert (
+            client.post("/api/n8n/process-next?batch_size=5", headers=headers).json()["outcomes"][
+                "processed"
+            ]
+            == 1
+        )
         with sessions() as db:
             blocked = db.scalar(select(Delivery).where(Delivery.webhook_id == blocked_key))
             assert blocked.status == "processed" and blocked.attempts == 1
-            db.add(Case(request_key="ci-lock-support", message="Synthetic inquiry", status="queued"))
+            db.add(
+                Case(request_key="ci-lock-support", message="Synthetic inquiry", status="queued")
+            )
             db.commit()
         with sessions() as blocker:
             blocker.execute(text("LOCK TABLE approvals IN SHARE MODE"))
@@ -147,17 +233,44 @@ def verify_worker_lock_contention(sessions):
             with sessions() as db:
                 case = db.scalar(select(Case).where(Case.request_key == "ci-lock-support"))
                 assert case.status == "queued" and case.attempts == 0
-                assert not list(db.scalars(select(Approval).where(Approval.subject_type == "case", Approval.subject_id == case.id)))
-                last = db.scalar(select(Audit).where(Audit.entity_type == "workflow", Audit.entity_id == 2).order_by(Audit.id.desc()).limit(1))
-                assert last.event == "work_failed" and last.details["reason"] == "database_lock_timeout"
+                assert not list(
+                    db.scalars(
+                        select(Approval).where(
+                            Approval.subject_type == "case", Approval.subject_id == case.id
+                        )
+                    )
+                )
+                last = db.scalar(
+                    select(Audit)
+                    .where(Audit.entity_type == "workflow", Audit.entity_id == 2)
+                    .order_by(Audit.id.desc())
+                    .limit(1)
+                )
+                assert (
+                    last.event == "work_failed"
+                    and last.details["reason"] == "database_lock_timeout"
+                )
             blocker.rollback()
-        assert client.post("/api/n8n/triage-next?batch_size=5", headers=headers).json()["outcomes"]["needs_review"] == 1
+        assert (
+            client.post("/api/n8n/triage-next?batch_size=5", headers=headers).json()["outcomes"][
+                "needs_review"
+            ]
+            == 1
+        )
         with sessions() as db:
             case = db.scalar(select(Case).where(Case.request_key == "ci-lock-support"))
             assert case.status == "needs_review" and case.attempts == 1
-            approvals = list(db.scalars(select(Approval).where(Approval.subject_type == "case", Approval.subject_id == case.id)))
+            approvals = list(
+                db.scalars(
+                    select(Approval).where(
+                        Approval.subject_type == "case", Approval.subject_id == case.id
+                    )
+                )
+            )
             assert len(approvals) == 1 and approvals[0].status == "pending"
-    print("PASS: PostgreSQL worker lock timeout returns retryable 503, preserves committed batch items and retry budgets, then drains exactly once")
+    print(
+        "PASS: PostgreSQL worker lock timeout returns retryable 503, preserves committed batch items and retry budgets, then drains exactly once"
+    )
 
 
 def verify_delayed_scan_contention(sessions):
@@ -165,50 +278,104 @@ def verify_delayed_scan_contention(sessions):
     locked_key = keys[-1]
     with sessions() as db:
         for key in keys:
-            db.add(Order(external_id=key, order_number=key, created_at=utcnow()-timedelta(hours=settings.order_delay_hours+1)))
+            db.add(
+                Order(
+                    external_id=key,
+                    order_number=key,
+                    created_at=utcnow() - timedelta(hours=settings.order_delay_hours + 1),
+                )
+            )
         db.commit()
+
     def scan():
         with sessions() as db:
             from app.workers import scan_delayed_orders
+
             return scan_delayed_orders(db)
+
     with sessions() as blocker:
-        locked = blocker.scalar(select(Order).where(Order.external_id == locked_key).with_for_update())
+        locked = blocker.scalar(
+            select(Order).where(Order.external_id == locked_key).with_for_update()
+        )
         locked.fulfillment_status = "fulfilled"
         blocker.flush()
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: scan(), range(2)))
-        assert sum(result[1] for result in results) == len(keys)-1, results
+        assert sum(result[1] for result in results) == len(keys) - 1, results
         blocker.commit()
     assert scan()[1] == 0
     with sessions() as db:
         orders = list(db.scalars(select(Order).where(Order.external_id.in_(keys))))
         for order in orders:
-            approvals = list(db.scalars(select(Approval).where(
-                Approval.subject_type == "order", Approval.subject_id == order.id,
-                Approval.proposed_action == "review_delayed_order")))
+            approvals = list(
+                db.scalars(
+                    select(Approval).where(
+                        Approval.subject_type == "order",
+                        Approval.subject_id == order.id,
+                        Approval.proposed_action == "review_delayed_order",
+                    )
+                )
+            )
             assert len(approvals) == (0 if order.external_id == locked_key else 1)
             assert all(a.status == "pending" for a in approvals)
-    print("PASS: competing delayed scans report only their own inserts and skip an order being fulfilled")
+    print(
+        "PASS: competing delayed scans report only their own inserts and skip an order being fulfilled"
+    )
 
 
 def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer_token):
     """Exercise actual HTTP contracts and PostgreSQL state, all provider outcomes synthetic."""
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+
     def queue_case(key):
-        assert support.post("/support", data={"csrf_token": support_token, "message": "Synthetic order status inquiry", "request_key": key}).status_code == 303
-        assert worker.post("/api/n8n/triage-next", headers=headers).json()["status"] == "needs_review"
+        assert (
+            support.post(
+                "/support",
+                data={
+                    "csrf_token": support_token,
+                    "message": "Synthetic order status inquiry",
+                    "request_key": key,
+                },
+            ).status_code
+            == 303
+        )
+        assert (
+            worker.post("/api/n8n/triage-next", headers=headers).json()["status"] == "needs_review"
+        )
         with sessions() as db:
             case = db.scalar(select(Case).where(Case.request_key == key))
-            return db.scalar(select(Approval.id).where(Approval.subject_type == "case",
-                Approval.subject_id == case.id, Approval.proposed_action == "send_reply"))
+            return db.scalar(
+                select(Approval.id).where(
+                    Approval.subject_type == "case",
+                    Approval.subject_id == case.id,
+                    Approval.proposed_action == "send_reply",
+                )
+            )
+
     def decide(approval_id):
         path = f"/approvals/{approval_id}/decision"
-        assert reviewer.post(path, data={"decision": "approved", "csrf_token": reviewer_token}).status_code == 303
+        assert (
+            reviewer.post(
+                path, data={"decision": "approved", "csrf_token": reviewer_token}
+            ).status_code
+            == 303
+        )
+
     def scan():
         assert worker.post("/api/n8n/delayed-exceptions", headers=headers).status_code == 200
+
     def execution(db, approval_id):
-        return db.scalar(select(ActionExecution).where(ActionExecution.idempotency_key == f"approval:{approval_id}"))
-    old_ambiguous, old_failures, old_delay = settings.mock_action_ambiguous, settings.mock_action_failures, settings.retry_base_seconds
+        return db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+
+    old_ambiguous, old_failures, old_delay = (
+        settings.mock_action_ambiguous,
+        settings.mock_action_failures,
+        settings.retry_base_seconds,
+    )
     try:
         ambiguous = queue_case("production-uncertain")
         decide(ambiguous)
@@ -221,20 +388,46 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
         retry_path = f"/approvals/{ambiguous}/retry"
         assert reviewer.post(retry_path, data={"csrf_token": reviewer_token}).status_code == 409
         reconcile_path = f"/approvals/{ambiguous}/reconcile"
-        data = {"outcome": "still_unknown", "explanation": "Synthetic evidence remains inconclusive.", "reference": "", "csrf_token": reviewer_token}
-        assert support.post(reconcile_path, data={**data, "csrf_token": support_token}).status_code == 403
+        data = {
+            "outcome": "still_unknown",
+            "explanation": "Synthetic evidence remains inconclusive.",
+            "reference": "",
+            "csrf_token": reviewer_token,
+        }
+        assert (
+            support.post(reconcile_path, data={**data, "csrf_token": support_token}).status_code
+            == 403
+        )
         assert reviewer.post(reconcile_path, data=data).status_code == 303
         assert reviewer.post(reconcile_path, data=data).status_code == 303
         assert reviewer.post(retry_path, data={"csrf_token": reviewer_token}).status_code == 409
-        data.update(outcome="confirmed_not_executed", explanation="Synthetic fixture confirms no external action occurred.", reference="CI-SYNTHETIC-EVIDENCE")
+        data.update(
+            outcome="confirmed_not_executed",
+            explanation="Synthetic fixture confirms no external action occurred.",
+            reference="CI-SYNTHETIC-EVIDENCE",
+        )
         assert reviewer.post(reconcile_path, data=data).status_code == 303
-        assert reviewer.post(f"/approvals/{ambiguous}/refresh", data={"csrf_token": reviewer_token}).status_code == 303
+        assert (
+            reviewer.post(
+                f"/approvals/{ambiguous}/refresh", data={"csrf_token": reviewer_token}
+            ).status_code
+            == 303
+        )
         with sessions() as db:
             original = db.get(Approval, ambiguous)
             replacement = original.replacement_approval_id
             assert replacement and db.get(Approval, replacement).status == "pending"
-            assert execution(db, ambiguous).state == "ambiguous" and execution(db, ambiguous).attempts == 1
-            rows = list(db.scalars(select(ExecutionReconciliation).where(ExecutionReconciliation.approval_id == ambiguous)))
+            assert (
+                execution(db, ambiguous).state == "ambiguous"
+                and execution(db, ambiguous).attempts == 1
+            )
+            rows = list(
+                db.scalars(
+                    select(ExecutionReconciliation).where(
+                        ExecutionReconciliation.approval_id == ambiguous
+                    )
+                )
+            )
             assert len(rows) == 2 and all(row.actor == "ci-reviewer" for row in rows)
         settings.mock_action_ambiguous = False
         scan()
@@ -251,27 +444,48 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
         scan()
         scan()
         with sessions() as db:
-            assert execution(db, transient).state == "retryable" and execution(db, transient).attempts == 1
+            assert (
+                execution(db, transient).state == "retryable"
+                and execution(db, transient).attempts == 1
+            )
         time.sleep(2.2)
         scan()
         scan()
         with sessions() as db:
-            assert execution(db, transient).state == "succeeded" and execution(db, transient).attempts == 2
+            assert (
+                execution(db, transient).state == "succeeded"
+                and execution(db, transient).attempts == 2
+            )
         started = queue_case("production-started")
         decide(started)
         with sessions() as db:
             approval = db.get(Approval, started)
-            db.add(ActionExecution(idempotency_key=f"approval:{started}", proposed_action=approval.proposed_action,
-                evidence_hash=approval.evidence_hash, state="started", attempts=1))
+            db.add(
+                ActionExecution(
+                    idempotency_key=f"approval:{started}",
+                    proposed_action=approval.proposed_action,
+                    evidence_hash=approval.evidence_hash,
+                    state="started",
+                    attempts=1,
+                )
+            )
             db.commit()
         scan()
         scan()
         with sessions() as db:
-            assert execution(db, started).state == "ambiguous" and execution(db, started).attempts == 1
+            assert (
+                execution(db, started).state == "ambiguous" and execution(db, started).attempts == 1
+            )
             assert db.get(Approval, started).execution_status == "ambiguous"
-        print("PASS: PostgreSQL HTTP recovery: uncertainty blocked, reconciliation idempotent, fresh approval required, due retry only, persisted started attempt fails closed")
+        print(
+            "PASS: PostgreSQL HTTP recovery: uncertainty blocked, reconciliation idempotent, fresh approval required, due retry only, persisted started attempt fails closed"
+        )
     finally:
-        settings.mock_action_ambiguous, settings.mock_action_failures, settings.retry_base_seconds = old_ambiguous, old_failures, old_delay
+        (
+            settings.mock_action_ambiguous,
+            settings.mock_action_failures,
+            settings.retry_base_seconds,
+        ) = old_ambiguous, old_failures, old_delay
 
 
 def verify_mutation_revocation_order(sessions):
@@ -281,17 +495,21 @@ def verify_mutation_revocation_order(sessions):
         assert token and not wait
     attempting = Event()
     finished = Event()
+
     def revoke():
         with sessions() as db:
             attempting.set()
             manage_account(db, "ci-race-reviewer", "role", role="auditor")
         finished.set()
+
     with ThreadPoolExecutor(max_workers=1) as pool:
         with sessions() as db:
             assert session_account(db, token, lock_mutation=True).role == "reviewer"
             future = pool.submit(revoke)
             assert attempting.wait(5)
-            assert not finished.wait(.3), "Revocation did not wait for in-flight authorized transaction"
+            assert not finished.wait(0.3), (
+                "Revocation did not wait for in-flight authorized transaction"
+            )
             db.commit()
         future.result(timeout=10)
     with sessions() as db:
@@ -319,9 +537,15 @@ def verify_admin_logout_order(sessions):
 
     def change_role():
         with sessions() as db:
-            manage_account(db, "ci-race-target", "role", role="reviewer",
-                           actor="ci-race-admin", protect_last_admin=True,
-                           administrator_token=admin_token)
+            manage_account(
+                db,
+                "ci-race-target",
+                "role",
+                role="reviewer",
+                actor="ci-race-admin",
+                protect_last_admin=True,
+                administrator_token=admin_token,
+            )
 
     def sign_out():
         with sessions() as db:
@@ -340,7 +564,7 @@ def verify_admin_logout_order(sessions):
                 assert logout_attempted.wait(5)
                 # The administrator session remains locked through the mutation.
                 try:
-                    logout.result(timeout=.5)
+                    logout.result(timeout=0.5)
                 except TimeoutError:
                     pass
                 else:
@@ -355,22 +579,36 @@ def verify_admin_logout_order(sessions):
     with sessions() as db:
         assert original_lookup(db, admin_token) is None
         from app.models import OperatorAccount
-        target = db.scalar(select(OperatorAccount).where(OperatorAccount.username == "ci-race-target"))
+
+        target = db.scalar(
+            select(OperatorAccount).where(OperatorAccount.username == "ci-race-target")
+        )
         assert target.role == "reviewer"
         try:
-            manage_account(db, "ci-race-target", "disable", actor="ci-race-admin",
-                           protect_last_admin=True, administrator_token=admin_token)
+            manage_account(
+                db,
+                "ci-race-target",
+                "disable",
+                actor="ci-race-admin",
+                protect_last_admin=True,
+                administrator_token=admin_token,
+            )
         except PermissionError:
             db.rollback()
         else:
             raise AssertionError("Logged-out administrator was allowed to mutate an account")
-        assert db.scalar(select(OperatorAccount.active).where(OperatorAccount.username == "ci-race-target"))
-    print("PASS: administrator logout serialized with account mutation; logged-out administrator denied")
+        assert db.scalar(
+            select(OperatorAccount.active).where(OperatorAccount.username == "ci-race-target")
+        )
+    print(
+        "PASS: administrator logout serialized with account mutation; logged-out administrator denied"
+    )
 
 
 def verify_session_expiry_during_lock(sessions):
     """An expiry predicate bound before waiting on a row lock is not sufficient."""
     from app.models import OperatorSession
+
     with sessions() as db:
         manage_account(db, "ci-expiry-race", "create", role="support", password=PASSWORD)
         _, token, wait = managed_login(db, "ci-expiry-race", PASSWORD, "synthetic-expiry")
@@ -384,22 +622,30 @@ def verify_session_expiry_during_lock(sessions):
         row.expires_at = expiry
         db.commit()
     entered = Event()
+
     def lookup():
         with sessions() as db:
             connection = db.connection()
+
             def before_execute(conn, cursor, statement, parameters, context, executemany):
                 if "operator_sessions" in statement and "FOR SHARE" in statement:
                     entered.set()
+
             event.listen(connection, "before_cursor_execute", before_execute)
             try:
                 return session_account(db, token, lock_mutation=True)
             finally:
                 event.remove(connection, "before_cursor_execute", before_execute)
+
     identity.utcnow = lambda: clock[0]
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             with sessions() as blocker:
-                blocker.scalar(select(OperatorSession).where(OperatorSession.token_hash == digest).with_for_update())
+                blocker.scalar(
+                    select(OperatorSession)
+                    .where(OperatorSession.token_hash == digest)
+                    .with_for_update()
+                )
                 future = pool.submit(lookup)
                 try:
                     assert entered.wait(5)
@@ -414,16 +660,27 @@ def verify_session_expiry_during_lock(sessions):
 
 
 def run():
-    if os.environ.get("POPIFY_CONFIRM_DISPOSABLE") != "1" or not settings.managed_identity or engine.dialect.name != "postgresql" or os.environ.get("POPIFY_ENV") != "production":
-        raise RuntimeError("Requires explicit disposable PostgreSQL and production managed-identity configuration.")
+    if (
+        os.environ.get("POPIFY_CONFIRM_DISPOSABLE") != "1"
+        or not settings.managed_identity
+        or engine.dialect.name != "postgresql"
+        or os.environ.get("POPIFY_ENV") != "production"
+    ):
+        raise RuntimeError(
+            "Requires explicit disposable PostgreSQL and production managed-identity configuration."
+        )
     schema = "production_identity_" + uuid.uuid4().hex
     with engine.begin() as connection:
         connection.execute(CreateSchema(schema))
-    isolated = create_engine(settings.database_url, connect_args={"options": f"-csearch_path={schema}"})
+    isolated = create_engine(
+        settings.database_url, connect_args={"options": f"-csearch_path={schema}"}
+    )
     sessions = sessionmaker(isolated, expire_on_commit=False)
+
     def override():
         with sessions() as db:
             yield db
+
     main.app.dependency_overrides[get_db] = override
     try:
         migrate(isolated)
@@ -435,14 +692,18 @@ def run():
             assert admin.get("/ready").status_code == 200
             latest = migration_paths()[-1].name
             with sessions() as db:
-                db.execute(text("DELETE FROM schema_migrations WHERE version=:v"), {"v":latest})
+                db.execute(text("DELETE FROM schema_migrations WHERE version=:v"), {"v": latest})
                 db.commit()
             assert admin.get("/ready").status_code == 503
             with sessions() as db:
-                db.execute(text("INSERT INTO schema_migrations(version) VALUES (:v)"), {"v":latest})
+                db.execute(
+                    text("INSERT INTO schema_migrations(version) VALUES (:v)"), {"v": latest}
+                )
                 db.commit()
             assert admin.get("/ready").status_code == 200
-            print("PASS: managed readiness rejects missing migration ledger entry on actual migrated schema")
+            print(
+                "PASS: managed readiness rejects missing migration ledger entry on actual migrated schema"
+            )
             admin_token = sign_in(admin, "ci-admin")
             operators = admin.get("/operators")
             assert operators.status_code == 200
@@ -450,30 +711,78 @@ def run():
             assert "unsafe-inline" not in operators.headers["Content-Security-Policy"]
             assert admin.get("/docs").status_code == 404
             assert admin.get("/demo").status_code == 404
-            assert admin.post("/api/demo/order", data={"csrf_token": admin_token}).status_code == 404
+            assert (
+                admin.post("/api/demo/order", data={"csrf_token": admin_token}).status_code == 404
+            )
             support = TestClient(main.app, base_url="https://testserver", follow_redirects=False)
             support_token = sign_in(support, "ci-support")
-            assert support.post("/support", headers={"Sec-Fetch-Site": "cross-site"}, data={"csrf_token": support_token, "message": "Synthetic blocked", "request_key": "cross-site"}).status_code == 403
-            response = support.post("/support", data={"csrf_token": support_token, "message": "Where is my synthetic order?", "request_key": "production-identity-test"})
+            assert (
+                support.post(
+                    "/support",
+                    headers={"Sec-Fetch-Site": "cross-site"},
+                    data={
+                        "csrf_token": support_token,
+                        "message": "Synthetic blocked",
+                        "request_key": "cross-site",
+                    },
+                ).status_code
+                == 403
+            )
+            response = support.post(
+                "/support",
+                data={
+                    "csrf_token": support_token,
+                    "message": "Where is my synthetic order?",
+                    "request_key": "production-identity-test",
+                },
+            )
             assert response.status_code == 303
-            worker = admin.post("/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret})
+            worker = admin.post(
+                "/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+            )
             assert worker.status_code == 200 and worker.json()["status"] == "needs_review"
             with sessions() as db:
                 case = db.scalar(select(Case).where(Case.request_key == "production-identity-test"))
-                approval = db.scalar(select(Approval).where(Approval.subject_id == case.id, Approval.proposed_action == "send_reply"))
+                approval = db.scalar(
+                    select(Approval).where(
+                        Approval.subject_id == case.id, Approval.proposed_action == "send_reply"
+                    )
+                )
                 approval_id = approval.id
-                event = db.scalar(select(Audit).where(Audit.entity_type == "case", Audit.entity_id == case.id, Audit.event == "inquiry_queued"))
+                event = db.scalar(
+                    select(Audit).where(
+                        Audit.entity_type == "case",
+                        Audit.entity_id == case.id,
+                        Audit.event == "inquiry_queued",
+                    )
+                )
                 assert event.actor == "ci-support"
             decision_url = f"/approvals/{approval_id}/decision"
-            assert support.post(decision_url, data={"csrf_token": support_token, "decision": "approved"}).status_code == 403
+            assert (
+                support.post(
+                    decision_url, data={"csrf_token": support_token, "decision": "approved"}
+                ).status_code
+                == 403
+            )
             reviewer = TestClient(main.app, base_url="https://testserver", follow_redirects=False)
             reviewer_token = sign_in(reviewer, "ci-reviewer")
-            assert reviewer.post(decision_url, data={"csrf_token": reviewer_token, "decision": "approved"}).status_code == 303
-            action_worker = admin.post("/api/n8n/delayed-exceptions", headers={"X-N8N-Secret": settings.n8n_webhook_secret})
+            assert (
+                reviewer.post(
+                    decision_url, data={"csrf_token": reviewer_token, "decision": "approved"}
+                ).status_code
+                == 303
+            )
+            action_worker = admin.post(
+                "/api/n8n/delayed-exceptions", headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+            )
             assert action_worker.status_code == 200
             with sessions() as db:
                 approval = db.get(Approval, approval_id)
-                execution = db.scalar(select(ActionExecution).where(ActionExecution.idempotency_key == f"approval:{approval_id}"))
+                execution = db.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{approval_id}"
+                    )
+                )
                 assert approval.actor == "ci-reviewer" and approval.status == "approved"
                 assert execution and execution.state == "succeeded"
             verify_mutation_revocation_order(sessions)
@@ -485,11 +794,18 @@ def run():
             verify_delayed_scan_contention(sessions)
             verify_recovery(sessions, admin, support, support_token, reviewer, reviewer_token)
             cookie = reviewer.cookies.get("session")
-            assert admin.post("/operators/ci-reviewer", data={"action": "revoke", "csrf_token": admin_token}).status_code == 303
+            assert (
+                admin.post(
+                    "/operators/ci-reviewer", data={"action": "revoke", "csrf_token": admin_token}
+                ).status_code
+                == 303
+            )
             replay = TestClient(main.app, base_url="https://testserver", follow_redirects=False)
             replay.cookies.set("session", cookie)
             assert replay.get("/").status_code == 401
-        print("PASS: production configuration, secure cookie attributes, PostgreSQL-backed roles, attributable triage and approval, mock execution and session revocation")
+        print(
+            "PASS: production configuration, secure cookie attributes, PostgreSQL-backed roles, attributable triage and approval, mock execution and session revocation"
+        )
     finally:
         main.app.dependency_overrides.pop(get_db, None)
         isolated.dispose()

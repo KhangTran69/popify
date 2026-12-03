@@ -3,6 +3,7 @@
 Optional local state tracks alert transitions without sending external messages.
 Use a trusted private directory and one state file per monitored environment.
 """
+
 import argparse
 import fcntl
 import json
@@ -39,7 +40,9 @@ def strict_json_loads(raw):
         raise ValueError("Non-finite JSON constant")
 
     try:
-        return validate_json_depth(json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant))
+        return validate_json_depth(
+            json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+        )
     except RecursionError:
         raise ValueError("Operational metadata nesting exceeds parser limit") from None
 
@@ -49,17 +52,37 @@ def valid_code(code):
 
 
 def valid_alert_fields(alert):
-    return (valid_code(alert.get("code")) and alert.get("severity") in ("warning", "critical")
-            and all(isinstance(alert.get(key), str) and 1 <= len(alert[key]) <= 2048
-                    for key in ("message", "action")))
+    return (
+        valid_code(alert.get("code"))
+        and alert.get("severity") in ("warning", "critical")
+        and all(
+            isinstance(alert.get(key), str) and 1 <= len(alert[key]) <= 2048
+            for key in ("message", "action")
+        )
+    )
 
 
-RECOVERY_CODES = ("recovery_health_stale", "recovery_chain_failed",
-                  "recovery_redundancy_failed", "recovery_rehearsal_failed", "recovery_key_unusable")
+RECOVERY_CODES = (
+    "recovery_health_stale",
+    "recovery_chain_failed",
+    "recovery_redundancy_failed",
+    "recovery_rehearsal_failed",
+    "recovery_key_unusable",
+)
 WAL_CODES = ("wal_archive_unavailable", "wal_archive_failed", "wal_archive_stale")
-RETENTION_CODES = ("retention_health_stale", "retention_inventory_failed", "retention_redundancy_failed", "retention_key_referenced")
-STACK_CODES = ("stack_health_stale", "stack_chain_failed", "stack_redundancy_failed",
-               "stack_rehearsal_failed", "stack_key_unusable")
+RETENTION_CODES = (
+    "retention_health_stale",
+    "retention_inventory_failed",
+    "retention_redundancy_failed",
+    "retention_key_referenced",
+)
+STACK_CODES = (
+    "stack_health_stale",
+    "stack_chain_failed",
+    "stack_redundancy_failed",
+    "stack_rehearsal_failed",
+    "stack_key_unusable",
+)
 
 
 def preserve_alerts(snapshot, codes):
@@ -67,17 +90,28 @@ def preserve_alerts(snapshot, codes):
 
 
 def validate_snapshot(snapshot):
-    if (not isinstance(snapshot, dict) or snapshot.get("status") not in ("attention", "healthy", "unavailable")
-            or not isinstance(snapshot.get("alerts"), list) or len(snapshot["alerts"]) > 100):
+    if (
+        not isinstance(snapshot, dict)
+        or snapshot.get("status") not in ("attention", "healthy", "unavailable")
+        or not isinstance(snapshot.get("alerts"), list)
+        or len(snapshot["alerts"]) > 100
+    ):
         raise ValueError("Invalid operational snapshot")
     preserve = snapshot.get("preserve_codes", [])
-    if (not isinstance(preserve, list) or len(preserve) > 100
-            or any(not valid_code(code) for code in preserve)):
+    if (
+        not isinstance(preserve, list)
+        or len(preserve) > 100
+        or any(not valid_code(code) for code in preserve)
+    ):
         raise ValueError("Invalid unobserved alert codes")
     codes = set()
     for alert in snapshot["alerts"]:
-        if (not isinstance(alert, dict) or set(alert) != {"code", "severity", "message", "action"}
-                or not valid_alert_fields(alert) or alert["code"] in codes):
+        if (
+            not isinstance(alert, dict)
+            or set(alert) != {"code", "severity", "message", "action"}
+            or not valid_alert_fields(alert)
+            or alert["code"] in codes
+        ):
             raise ValueError("Invalid operational alert")
         codes.add(alert["code"])
 
@@ -163,7 +197,9 @@ def exclusive_file_lock(lock_path, *, wait_seconds):
 @contextmanager
 def locked_state(path):
     path = Path(path)
-    with exclusive_file_lock(path.with_name(path.name + ".lock"), wait_seconds=STATE_LOCK_WAIT_SECONDS):
+    with exclusive_file_lock(
+        path.with_name(path.name + ".lock"), wait_seconds=STATE_LOCK_WAIT_SECONDS
+    ):
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -189,7 +225,9 @@ def atomic_write(path, value):
         raise ValueError("Alert state exceeds durable storage bound")
     temp = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=".monitor-", delete=False) as output:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, prefix=".monitor-", delete=False
+        ) as output:
             temp = output.name
             output.write(encoded)
             output.flush()
@@ -206,9 +244,13 @@ def atomic_write(path, value):
 
 
 def validate_state(previous):
-    if not isinstance(previous, dict) or len(previous) > 100 or any(
-        not valid_code(key) or type(value) is not int or not 0 <= value <= 2**53 - 1
-        for key, value in previous.items()
+    if (
+        not isinstance(previous, dict)
+        or len(previous) > 100
+        or any(
+            not valid_code(key) or type(value) is not int or not 0 <= value <= 2**53 - 1
+            for key, value in previous.items()
+        )
     ):
         raise ValueError("Invalid monitor state")
 
@@ -225,8 +267,12 @@ def update_state(path, snapshot, repeat_seconds):
 
 
 def validate_outbox(data):
-    if (not isinstance(data, dict) or set(data) != {"version", "state", "pending"}
-            or type(data["version"]) is not int or data["version"] != 1):
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"version", "state", "pending"}
+        or type(data["version"]) is not int
+        or data["version"] != 1
+    ):
         raise ValueError("Invalid alert outbox version")
     validate_state(data["state"])
     pending = data["pending"]
@@ -237,7 +283,11 @@ def validate_outbox(data):
         if not isinstance(event, dict):
             raise ValueError("Invalid alert event")  # noqa: TRY004 - uniform state-corruption error contract
         event_id = event.get("event_id")
-        if not isinstance(event_id, str) or not re.fullmatch(r"[0-9a-f]{32}", event_id) or event_id in ids:
+        if (
+            not isinstance(event_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", event_id)
+            or event_id in ids
+        ):
             raise ValueError("Invalid alert event ID")
         required = {"event_id", "code", "transition", "observed_at_epoch"}
         if event.get("transition") in ("opened", "reminder"):
@@ -274,13 +324,19 @@ def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
             # incident is still pending. Existing events are never removed;
             # a new opening or resolution is always retained.
             last_pending = {event["code"]: event["transition"] for event in pending}
-            events = [event for event in events if event["transition"] != "reminder"
-                      or last_pending.get(event["code"]) not in ("opened", "reminder")]
+            events = [
+                event
+                for event in events
+                if event["transition"] != "reminder"
+                or last_pending.get(event["code"]) not in ("opened", "reminder")
+            ]
             # Never silently drop alerts; an operator must resolve a saturated relay.
             if len(pending) + len(events) > MAX_PENDING_EVENTS:
                 raise ValueError("Alert outbox is full")
-            pending = pending + [{**event, "event_id": uuid.uuid4().hex, "observed_at_epoch": now}
-                                 for event in events]
+            pending = pending + [
+                {**event, "event_id": uuid.uuid4().hex, "observed_at_epoch": now}
+                for event in events
+            ]
         # A relay can drain a saturated outbox without collecting a snapshot
         # or rewriting the durable state. Existing IDs and ordering are preserved.
         if acknowledge is not None or snapshot is not None:
@@ -292,31 +348,58 @@ def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
 
 def handoff_summary(pending, now, max_unacknowledged_seconds):
     age = max(0, now - min(e["observed_at_epoch"] for e in pending)) if pending else None
-    return {"pending_count": len(pending), "oldest_pending_seconds": age,
-            "status": "clear" if age is None else "overdue" if age >= max_unacknowledged_seconds else "awaiting_acknowledgement",
-            "max_unacknowledged_seconds": max_unacknowledged_seconds}
+    return {
+        "pending_count": len(pending),
+        "oldest_pending_seconds": age,
+        "status": "clear"
+        if age is None
+        else "overdue"
+        if age >= max_unacknowledged_seconds
+        else "awaiting_acknowledgement",
+        "max_unacknowledged_seconds": max_unacknowledged_seconds,
+    }
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--state-file", help="private local JSON state file for transition deduplication")
-    mode.add_argument("--outbox-file", help="private durable alert outbox with explicit delivery acknowledgement")
+    mode.add_argument(
+        "--state-file", help="private local JSON state file for transition deduplication"
+    )
+    mode.add_argument(
+        "--outbox-file", help="private durable alert outbox with explicit delivery acknowledgement"
+    )
     relay = parser.add_mutually_exclusive_group()
-    relay.add_argument("--ack-event", help="acknowledge a delivered event ID; requires --outbox-file")
-    relay.add_argument("--list-pending", action="store_true",
-                       help="read pending events without polling the database; requires --outbox-file")
+    relay.add_argument(
+        "--ack-event", help="acknowledge a delivered event ID; requires --outbox-file"
+    )
+    relay.add_argument(
+        "--list-pending",
+        action="store_true",
+        help="read pending events without polling the database; requires --outbox-file",
+    )
     parser.add_argument("--recovery-health-file", help="private aggregate recovery-check receipt")
     parser.add_argument("--retention-health-file", help="private aggregate retention-check receipt")
-    parser.add_argument("--stack-health-file", help="private aggregate full-stack recovery health receipt")
+    parser.add_argument(
+        "--stack-health-file", help="private aggregate full-stack recovery health receipt"
+    )
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
-    parser.add_argument("--require-wal-archive", action="store_true", help="require active PostgreSQL archive mode")
+    parser.add_argument(
+        "--require-wal-archive", action="store_true", help="require active PostgreSQL archive mode"
+    )
     parser.add_argument("--max-wal-archive-age-seconds", type=int, default=900)
     parser.add_argument("--repeat-seconds", type=int, default=900)
-    parser.add_argument("--max-unacknowledged-seconds", type=int, default=900,
-                        help="escalate a stalled alert handoff independently of business health")
+    parser.add_argument(
+        "--max-unacknowledged-seconds",
+        type=int,
+        default=900,
+        help="escalate a stalled alert handoff independently of business health",
+    )
     args = parser.parse_args(argv)
-    if not 60 <= args.max_recovery_health_age_seconds <= 86400 or not 60 <= args.max_wal_archive_age_seconds <= 86400:
+    if (
+        not 60 <= args.max_recovery_health_age_seconds <= 86400
+        or not 60 <= args.max_wal_archive_age_seconds <= 86400
+    ):
         parser.error("Recovery and WAL thresholds must be between 60 and 86400 seconds")
     if not 60 <= args.repeat_seconds <= 86400:
         parser.error("repeat-seconds must be between 60 and 86400")
@@ -328,19 +411,38 @@ def main(argv=None):
         try:
             pending = update_outbox(args.outbox_file)
         except (OSError, ValueError):
-            print(json.dumps({"status": "unavailable", "state_error": "Unable to read alert outbox."}))
+            print(
+                json.dumps({"status": "unavailable", "state_error": "Unable to read alert outbox."})
+            )
             return 2
-        print(json.dumps({"status": "pending" if pending else "clear",
-                          "pending_count": len(pending), "pending_events": pending,
-                          "handoff": handoff_summary(pending, int(time.time()), args.max_unacknowledged_seconds)}))
+        print(
+            json.dumps(
+                {
+                    "status": "pending" if pending else "clear",
+                    "pending_count": len(pending),
+                    "pending_events": pending,
+                    "handoff": handoff_summary(
+                        pending, int(time.time()), args.max_unacknowledged_seconds
+                    ),
+                }
+            )
+        )
         return 1 if pending else 0
     if args.ack_event:
-        if not args.outbox_file or len(args.ack_event) != 32 or any(c not in "0123456789abcdef" for c in args.ack_event):
+        if (
+            not args.outbox_file
+            or len(args.ack_event) != 32
+            or any(c not in "0123456789abcdef" for c in args.ack_event)
+        ):
             parser.error("--ack-event requires --outbox-file and a valid event ID")
         try:
             pending = update_outbox(args.outbox_file, acknowledge=args.ack_event)
         except (OSError, ValueError):
-            print(json.dumps({"status": "unavailable", "state_error": "Unable to acknowledge alert event."}))
+            print(
+                json.dumps(
+                    {"status": "unavailable", "state_error": "Unable to acknowledge alert event."}
+                )
+            )
             return 2
         print(json.dumps({"status": "acknowledged", "pending_count": len(pending)}))
         return 0
@@ -354,7 +456,14 @@ def main(argv=None):
         with exclusive_file_lock(path.with_name(path.name + ".poll.lock"), wait_seconds=0):
             return collect_and_publish(args)
     except (OSError, ValueError):
-        print(json.dumps({"status": "unavailable", "state_error": "Monitor poll lock unavailable; retry on the next scheduled check."}))
+        print(
+            json.dumps(
+                {
+                    "status": "unavailable",
+                    "state_error": "Monitor poll lock unavailable; retry on the next scheduled check.",
+                }
+            )
+        )
         return 2
 
 
@@ -367,7 +476,9 @@ def configure_monitor_transaction(db):
 
 
 def add_operational_alert(snapshot, code, severity, message, action):
-    snapshot["alerts"].append({"code": code, "severity": severity, "message": message, "action": action})
+    snapshot["alerts"].append(
+        {"code": code, "severity": severity, "message": message, "action": action}
+    )
     if snapshot["status"] == "healthy":
         snapshot["status"] = "attention"
 
@@ -375,61 +486,99 @@ def add_operational_alert(snapshot, code, severity, message, action):
 def check_wal_archiver(db, snapshot, maximum_age):
     if db.get_bind().dialect.name != "postgresql":
         preserve_alerts(snapshot, WAL_CODES[1:])
-        add_operational_alert(snapshot, "wal_archive_unavailable", "critical",
-                              "Required PostgreSQL archive status unavailable.",
-                              "Inspect approved database and archive configuration.")
+        add_operational_alert(
+            snapshot,
+            "wal_archive_unavailable",
+            "critical",
+            "Required PostgreSQL archive status unavailable.",
+            "Inspect approved database and archive configuration.",
+        )
         return
-    row = db.execute(text("""
+    row = db.execute(
+        text("""
         SELECT current_setting('archive_mode') IN ('on', 'always'),
                last_failed_time IS NOT NULL AND
                    (last_archived_time IS NULL OR last_failed_time > last_archived_time),
                EXTRACT(EPOCH FROM (now() - last_archived_time))
         FROM pg_stat_archiver
-    """)).one()
+    """)
+    ).one()
     enabled, failed, age = row
     if not enabled:
         preserve_alerts(snapshot, WAL_CODES[1:])
-        add_operational_alert(snapshot, "wal_archive_unavailable", "critical",
-                              "Required WAL archiving is disabled.",
-                              "Inspect approved archive configuration; do not delete retained WAL.")
+        add_operational_alert(
+            snapshot,
+            "wal_archive_unavailable",
+            "critical",
+            "Required WAL archiving is disabled.",
+            "Inspect approved archive configuration; do not delete retained WAL.",
+        )
     elif failed:
-        add_operational_alert(snapshot, "wal_archive_failed", "critical",
-                              "PostgreSQL reports an archive failure newer than its last success.",
-                              "Check private storage, keyring, archive retries and disk pressure.")
+        add_operational_alert(
+            snapshot,
+            "wal_archive_failed",
+            "critical",
+            "PostgreSQL reports an archive failure newer than its last success.",
+            "Check private storage, keyring, archive retries and disk pressure.",
+        )
     elif age is None or age < 0 or age > maximum_age:
-        add_operational_alert(snapshot, "wal_archive_stale", "warning",
-                              "No recent successful WAL archive is recorded.",
-                              "Check archive lag and workload activity; verify custody before pruning.")
+        add_operational_alert(
+            snapshot,
+            "wal_archive_stale",
+            "warning",
+            "No recent successful WAL archive is recorded.",
+            "Check archive lag and workload activity; verify custody before pruning.",
+        )
 
 
 def add_recovery_health(snapshot, path, maximum_age, now):
     result = read_status(path, now, maximum_age)
     if result is None:
         preserve_alerts(snapshot, RECOVERY_CODES[1:])
-        add_operational_alert(snapshot, "recovery_health_stale", "critical",
-                              "Recovery check receipt missing, invalid or stale.",
-                              "Run the approved independent recovery check; preserve backup copies.")
+        add_operational_alert(
+            snapshot,
+            "recovery_health_stale",
+            "critical",
+            "Recovery check receipt missing, invalid or stale.",
+            "Run the approved independent recovery check; preserve backup copies.",
+        )
         return
     if result["integrity"] != "verified":
-        add_operational_alert(snapshot, "recovery_chain_failed", "critical",
-                              "Recovery set integrity or completeness check failed.",
-                              "Preserve all archives; inspect the private catalog and missing or corrupt segments.")
+        add_operational_alert(
+            snapshot,
+            "recovery_chain_failed",
+            "critical",
+            "Recovery set integrity or completeness check failed.",
+            "Preserve all archives; inspect the private catalog and missing or corrupt segments.",
+        )
     if result["redundancy"] != "verified":
-        add_operational_alert(snapshot, "recovery_redundancy_failed", "critical",
-                              "Independent recovery copy not verified.",
-                              "Suspend retention and key retirement; verify a separate recovery set.")
+        add_operational_alert(
+            snapshot,
+            "recovery_redundancy_failed",
+            "critical",
+            "Independent recovery copy not verified.",
+            "Suspend retention and key retirement; verify a separate recovery set.",
+        )
     if result["rehearsal"] != "passed":
-        add_operational_alert(snapshot, "recovery_rehearsal_failed", "critical",
-                              "Matching recovery rehearsal evidence failed or is unavailable.",
-                              "Run an approved isolated recovery drill and record its actual result.")
+        add_operational_alert(
+            snapshot,
+            "recovery_rehearsal_failed",
+            "critical",
+            "Matching recovery rehearsal evidence failed or is unavailable.",
+            "Run an approved isolated recovery drill and record its actual result.",
+        )
     add_key_usability(snapshot, result)
 
 
 def add_key_usability(snapshot, result):
     if result.get("key_usability") == "failed":
-        add_operational_alert(snapshot, "recovery_key_unusable", "critical",
-                              "Independent recovery-key decryption check failed.",
-                              "Preserve all ciphertext and keys; inspect independent recovery custody.")
+        add_operational_alert(
+            snapshot,
+            "recovery_key_unusable",
+            "critical",
+            "Independent recovery-key decryption check failed.",
+            "Preserve all ciphertext and keys; inspect independent recovery custody.",
+        )
     elif result.get("key_usability") != "verified":
         preserve_alerts(snapshot, ("recovery_key_unusable",))
 
@@ -438,26 +587,46 @@ def add_stack_health(snapshot, path, maximum_age, now):
     result = read_stack_health(path, now, maximum_age)
     if result is None:
         preserve_alerts(snapshot, STACK_CODES[1:])
-        add_operational_alert(snapshot, "stack_health_stale", "critical",
-                              "Full-stack recovery health receipt unavailable or stale.",
-                              "Verify the complete offsite PostgreSQL, n8n and configuration set.")
+        add_operational_alert(
+            snapshot,
+            "stack_health_stale",
+            "critical",
+            "Full-stack recovery health receipt unavailable or stale.",
+            "Verify the complete offsite PostgreSQL, n8n and configuration set.",
+        )
         return
     if result["integrity"] != "verified":
-        add_operational_alert(snapshot, "stack_chain_failed", "critical",
-                              "Full-stack recovery ciphertext or catalog cannot be verified.",
-                              "Preserve all copies; inspect the isolated recovery catalog.")
+        add_operational_alert(
+            snapshot,
+            "stack_chain_failed",
+            "critical",
+            "Full-stack recovery ciphertext or catalog cannot be verified.",
+            "Preserve all copies; inspect the isolated recovery catalog.",
+        )
     if result["redundancy"] != "verified":
-        add_operational_alert(snapshot, "stack_redundancy_failed", "critical",
-                              "Independent full-stack survivor is not verified.",
-                              "Suspend retention and key retirement; verify an intact separate copy.")
+        add_operational_alert(
+            snapshot,
+            "stack_redundancy_failed",
+            "critical",
+            "Independent full-stack survivor is not verified.",
+            "Suspend retention and key retirement; verify an intact separate copy.",
+        )
     if result["rehearsal"] != "passed":
-        add_operational_alert(snapshot, "stack_rehearsal_failed", "critical",
-                              "Matching full-stack restore evidence is failed or unavailable.",
-                              "Rehearse the exact recovery generation on a disposable host.")
+        add_operational_alert(
+            snapshot,
+            "stack_rehearsal_failed",
+            "critical",
+            "Matching full-stack restore evidence is failed or unavailable.",
+            "Rehearse the exact recovery generation on a disposable host.",
+        )
     if result["key_usability"] == "failed":
-        add_operational_alert(snapshot, "stack_key_unusable", "critical",
-                              "Full-stack replacement key cannot decrypt required components.",
-                              "Preserve original and replacement keys; check isolated custodian.")
+        add_operational_alert(
+            snapshot,
+            "stack_key_unusable",
+            "critical",
+            "Full-stack replacement key cannot decrypt required components.",
+            "Preserve original and replacement keys; check isolated custodian.",
+        )
     elif result["key_usability"] != "verified":
         preserve_alerts(snapshot, ("stack_key_unusable",))
 
@@ -466,24 +635,40 @@ def add_retention_health(snapshot, path, maximum_age, now):
     result = read_retention_health(path, now, maximum_age)
     if result is None:
         preserve_alerts(snapshot, RETENTION_CODES[1:])
-        add_operational_alert(snapshot, "retention_health_stale", "critical",
-                              "Retention review receipt missing, stale or invalid.",
-                              "Suspend retention and key retirement until a fresh review is verified.")
+        add_operational_alert(
+            snapshot,
+            "retention_health_stale",
+            "critical",
+            "Retention review receipt missing, stale or invalid.",
+            "Suspend retention and key retirement until a fresh review is verified.",
+        )
         return
     if result["inventory"] != "verified":
         preserve_alerts(snapshot, RETENTION_CODES[2:])
-        add_operational_alert(snapshot, "retention_inventory_failed", "critical",
-                              "Registered recovery dependencies could not be verified.",
-                              "Preserve all sets and keys; inspect the private inventory and custody locks.")
+        add_operational_alert(
+            snapshot,
+            "retention_inventory_failed",
+            "critical",
+            "Registered recovery dependencies could not be verified.",
+            "Preserve all sets and keys; inspect the private inventory and custody locks.",
+        )
         return
     if result["redundancy"] != "verified":
-        add_operational_alert(snapshot, "retention_redundancy_failed", "critical",
-                              "Registered recovery sets lack verified independent redundancy.",
-                              "Suspend retention; establish a verified independent surviving copy.")
+        add_operational_alert(
+            snapshot,
+            "retention_redundancy_failed",
+            "critical",
+            "Registered recovery sets lack verified independent redundancy.",
+            "Suspend retention; establish a verified independent surviving copy.",
+        )
     if result["key_review"] == "referenced":
-        add_operational_alert(snapshot, "retention_key_referenced", "critical",
-                              "A proposed retirement key is still required by a registered recovery set.",
-                              "Do not retire the key; retain dependent sets and obtain independent recovery evidence.")
+        add_operational_alert(
+            snapshot,
+            "retention_key_referenced",
+            "critical",
+            "A proposed retirement key is still required by a registered recovery set.",
+            "Do not retire the key; retain dependent sets and obtain independent recovery evidence.",
+        )
     elif result["key_review"] in ("not_requested", "unknown"):
         preserve_alerts(snapshot, ("retention_key_referenced",))
 
@@ -501,28 +686,47 @@ def collect_and_publish(args):
                         check_wal_archiver(db, snapshot, args.max_wal_archive_age_seconds)
                 except SQLAlchemyError:
                     preserve_alerts(snapshot, WAL_CODES[1:])
-                    add_operational_alert(snapshot, "wal_archive_unavailable", "critical",
-                                          "Required WAL archive status unavailable.",
-                                          "Check database connectivity and archive status permissions.")
+                    add_operational_alert(
+                        snapshot,
+                        "wal_archive_unavailable",
+                        "critical",
+                        "Required WAL archive status unavailable.",
+                        "Check database connectivity and archive status permissions.",
+                    )
     except Exception:  # noqa: BLE001 - preserve alerts on any unavailable snapshot
-        snapshot = {"status": "unavailable", "alerts": [{
-            "code": "database_unavailable", "severity": "critical",
-            "message": "Operational snapshot unavailable.",
-            "action": "Check database connectivity and schema readiness."
-        }]}
+        snapshot = {
+            "status": "unavailable",
+            "alerts": [
+                {
+                    "code": "database_unavailable",
+                    "severity": "critical",
+                    "message": "Operational snapshot unavailable.",
+                    "action": "Check database connectivity and schema readiness.",
+                }
+            ],
+        }
     if args.recovery_health_file:
-        add_recovery_health(snapshot, args.recovery_health_file,
-                            args.max_recovery_health_age_seconds, int(time.time()))
+        add_recovery_health(
+            snapshot,
+            args.recovery_health_file,
+            args.max_recovery_health_age_seconds,
+            int(time.time()),
+        )
     else:
         preserve_alerts(snapshot, RECOVERY_CODES)
     if args.retention_health_file:
-        add_retention_health(snapshot, args.retention_health_file,
-                             args.max_recovery_health_age_seconds, int(time.time()))
+        add_retention_health(
+            snapshot,
+            args.retention_health_file,
+            args.max_recovery_health_age_seconds,
+            int(time.time()),
+        )
     else:
         preserve_alerts(snapshot, RETENTION_CODES)
     if args.stack_health_file:
-        add_stack_health(snapshot, args.stack_health_file,
-                         args.max_recovery_health_age_seconds, int(time.time()))
+        add_stack_health(
+            snapshot, args.stack_health_file, args.max_recovery_health_age_seconds, int(time.time())
+        )
     else:
         preserve_alerts(snapshot, STACK_CODES)
     if not args.require_wal_archive:
@@ -532,15 +736,30 @@ def collect_and_publish(args):
             if args.outbox_file:
                 pending = update_outbox(args.outbox_file, snapshot, args.repeat_seconds)
                 snapshot["pending_events"] = pending
-                snapshot["handoff"] = handoff_summary(pending, int(time.time()), args.max_unacknowledged_seconds)
+                snapshot["handoff"] = handoff_summary(
+                    pending, int(time.time()), args.max_unacknowledged_seconds
+                )
             else:
-                snapshot["transitions"] = update_state(args.state_file, snapshot, args.repeat_seconds)
+                snapshot["transitions"] = update_state(
+                    args.state_file, snapshot, args.repeat_seconds
+                )
         except (OSError, ValueError):
-            snapshot["state_error"] = "Unable to update monitor state; inspect the private state directory."
+            snapshot["state_error"] = (
+                "Unable to update monitor state; inspect the private state directory."
+            )
             print(json.dumps(snapshot))
             return 2
     print(json.dumps(snapshot))
-    return 2 if snapshot["status"] == "unavailable" or snapshot.get("handoff", {}).get("status") == "overdue" else 1 if snapshot["alerts"] or snapshot.get("pending_events") or snapshot.get("unconfirmed_alert_codes") else 0
+    return (
+        2
+        if snapshot["status"] == "unavailable"
+        or snapshot.get("handoff", {}).get("status") == "overdue"
+        else 1
+        if snapshot["alerts"]
+        or snapshot.get("pending_events")
+        or snapshot.get("unconfirmed_alert_codes")
+        else 0
+    )
 
 
 if __name__ == "__main__":

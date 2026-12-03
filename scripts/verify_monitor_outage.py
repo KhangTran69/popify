@@ -1,4 +1,5 @@
 """Disposable Compose monitor/acknowledgement drill across a real database outage."""
+
 import argparse
 import json
 import os
@@ -19,8 +20,13 @@ RECEIPTS = ROOT / "receipts"
 
 
 def poll(*args):
-    result = subprocess.run([sys.executable, "-m", "scripts.check_operations", "--outbox-file", str(STATE), *args],
-                            capture_output=True, text=True, timeout=30, check=False)
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.check_operations", "--outbox-file", str(STATE), *args],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
     return result.returncode, json.loads(result.stdout)
 
 
@@ -46,8 +52,10 @@ def run():
         sink = LocalReceiptSink(RECEIPTS)
         sink(event)
         assert poll("--list-pending")[1]["pending_events"] == first["pending_events"]
+
         def unavailable(item):
             raise TemporaryDeliveryError("synthetic unavailable receiver")
+
         failed = relay_with_retry(STATE, unavailable, limit=1, now=lambda: 1000)
         assert failed["status"] == "temporary_failure" and failed["attempts"] == 1
         assert relay_with_retry(STATE, sink, limit=1, now=lambda: 1001)["status"] == "deferred"
@@ -58,7 +66,9 @@ def run():
         assert code == 0 and listed["pending_events"] == []
         assert poll()[1]["pending_events"] == []
         MARKER.write_text(event["event_id"])
-        print("PASS: real database outage alert persisted, deduplicated and acknowledged without database")
+        print(
+            "PASS: real database outage alert persisted, deduplicated and acknowledged without database"
+        )
     else:
         assert MARKER.is_file()
         code, result = poll()
@@ -68,12 +78,16 @@ def run():
         assert resolved[0]["event_id"] != MARKER.read_text()
         assert result["handoff"]["pending_count"] >= 1
         assert relay_with_retry(STATE, LocalReceiptSink(RECEIPTS), limit=500)["delivered"] >= 1
-        assert json.loads((RECEIPTS / (resolved[0]["event_id"] + ".json")).read_text()) == resolved[0]
+        assert (
+            json.loads((RECEIPTS / (resolved[0]["event_id"] + ".json")).read_text()) == resolved[0]
+        )
         assert not any(e["code"] == "database_unavailable" for e in poll()[1]["pending_events"])
         for receipt in RECEIPTS.iterdir():
             receipt.unlink()
         RECEIPTS.rmdir()
-        print("PASS: recovered database generates distinct durable resolution event and acknowledgement")
+        print(
+            "PASS: recovered database generates distinct durable resolution event and acknowledgement"
+        )
         STATE.unlink()
         for suffix in (".lock", ".poll.lock", ".relay.lock", ".retry.json", ".retry.json.lock"):
             STATE.with_name(STATE.name + suffix).unlink()

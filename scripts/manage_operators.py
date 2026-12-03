@@ -2,6 +2,7 @@
 
 No password is accepted on the command line or printed.
 """
+
 import argparse
 import getpass
 
@@ -11,7 +12,9 @@ from app.identity import ROLES, manage_account
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("create", "password", "role", "disable", "enable", "revoke"))
+    parser.add_argument(
+        "action", choices=("create", "password", "role", "disable", "enable", "revoke")
+    )
     parser.add_argument("username")
     parser.add_argument("--role", choices=ROLES)
     args = parser.parse_args()

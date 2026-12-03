@@ -1,4 +1,5 @@
 """Database-backed identity and sessions for the single-store operator console."""
+
 import hashlib
 import hmac
 import re
@@ -16,7 +17,17 @@ WINDOW_SECONDS = 900
 MAX_FAILURES = 5
 MAX_BUCKETS = 10_000
 USERNAME = re.compile(r"[a-z][a-z0-9_.-]{2,63}")
-RESERVED = {"system", "preview", "n8n", "shopify", "integration", "worker", "mock", "unknown", "deployment_admin"}
+RESERVED = {
+    "system",
+    "preview",
+    "n8n",
+    "shopify",
+    "integration",
+    "worker",
+    "mock",
+    "unknown",
+    "deployment_admin",
+}
 DUMMY_HASH = "pbkdf2_sha256$600000$" + "00" * 16 + "$" + "00" * 32
 
 
@@ -44,7 +55,9 @@ def verify_password(password, encoded):
         scheme, rounds, salt, expected = encoded.split("$")
         if scheme != "pbkdf2_sha256" or int(rounds) != ITERATIONS:
             return False
-        actual = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), ITERATIONS)
+        actual = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), bytes.fromhex(salt), ITERATIONS
+        )
         return hmac.compare_digest(actual, bytes.fromhex(expected))
     except (ValueError, UnicodeError):
         return False
@@ -59,8 +72,16 @@ def _aware(value):
 
 
 def _event(db, account, event, actor):
-    db.add(Audit(entity_type="operator", entity_id=account.id, event=event,
-                 actor=actor, correlation_id=secrets.token_hex(16), details={}))
+    db.add(
+        Audit(
+            entity_type="operator",
+            entity_id=account.id,
+            event=event,
+            actor=actor,
+            correlation_id=secrets.token_hex(16),
+            details={},
+        )
+    )
 
 
 def purge_expired_identity(db, *, apply=False, now=None):
@@ -69,7 +90,10 @@ def purge_expired_identity(db, *, apply=False, now=None):
     if apply and db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
     results = {}
-    for name, model in (("expired_sessions", OperatorSession), ("expired_login_buckets", LoginBucket)):
+    for name, model in (
+        ("expired_sessions", OperatorSession),
+        ("expired_login_buckets", LoginBucket),
+    ):
         predicate = model.expires_at <= now
         if apply:
             results[name] = db.execute(delete(model).where(predicate)).rowcount
@@ -92,16 +116,26 @@ def managed_login(db, username, password, client_address, *, previous_token=None
     db.execute(delete(LoginBucket).where(LoginBucket.expires_at <= now))
     normalized = canonical_username(username)
     bucket_account = normalized if USERNAME.fullmatch(normalized) else "invalid-username"
-    keys = [hmac.new(settings.app_secret.encode("utf-8"), value.encode("utf-8"), hashlib.sha256).hexdigest()
-            for value in ("ip:" + client_address, "account:" + bucket_account)]
+    keys = [
+        hmac.new(
+            settings.app_secret.encode("utf-8"), value.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        for value in ("ip:" + client_address, "account:" + bucket_account)
+    ]
     buckets = [db.get(LoginBucket, key) for key in keys]
-    waits = [max(1, int((_aware(b.expires_at) - now).total_seconds()) + 1)
-             for b in buckets if b and b.failures >= MAX_FAILURES]
+    waits = [
+        max(1, int((_aware(b.expires_at) - now).total_seconds()) + 1)
+        for b in buckets
+        if b and b.failures >= MAX_FAILURES
+    ]
     if waits:
         db.commit()
         return None, None, max(waits)
-    account = db.scalar(select(OperatorAccount).where(
-        OperatorAccount.username == normalized)) if USERNAME.fullmatch(normalized) else None
+    account = (
+        db.scalar(select(OperatorAccount).where(OperatorAccount.username == normalized))
+        if USERNAME.fullmatch(normalized)
+        else None
+    )
     valid = verify_password(password, account.password_hash if account else DUMMY_HASH)
     if not account or not account.active or not valid:
         count = db.scalar(select(func.count()).select_from(LoginBucket)) or 0
@@ -109,9 +143,13 @@ def managed_login(db, username, password, client_address, *, previous_token=None
         if count + missing > MAX_BUCKETS:
             db.commit()
             return None, None, WINDOW_SECONDS
-        for key, bucket in zip(keys, buckets):
+        for key, bucket in zip(keys, buckets, strict=False):
             if bucket is None:
-                db.add(LoginBucket(key=key, failures=1, expires_at=now + timedelta(seconds=WINDOW_SECONDS)))
+                db.add(
+                    LoginBucket(
+                        key=key, failures=1, expires_at=now + timedelta(seconds=WINDOW_SECONDS)
+                    )
+                )
             else:
                 bucket.failures += 1
         db.commit()
@@ -121,18 +159,34 @@ def managed_login(db, username, password, client_address, *, previous_token=None
         db.delete(buckets[1])
     db.execute(delete(OperatorSession).where(OperatorSession.expires_at <= now))
     # Successful reauthentication replaces the presented session, even on account switch.
-    if isinstance(previous_token, str) and previous_token.isascii() and 32 <= len(previous_token) <= 128:
-        db.execute(delete(OperatorSession).where(OperatorSession.token_hash == _digest(previous_token)))
+    if (
+        isinstance(previous_token, str)
+        and previous_token.isascii()
+        and 32 <= len(previous_token) <= 128
+    ):
+        db.execute(
+            delete(OperatorSession).where(OperatorSession.token_hash == _digest(previous_token))
+        )
     # Keep the most recently expiring sessions, with deterministic ties.
     # Configuration only tightens the existing five-session maximum.
-    older = list(db.scalars(select(OperatorSession.token_hash).where(
-        OperatorSession.account_id == account.id).order_by(
-        OperatorSession.expires_at.desc(), OperatorSession.token_hash).offset(settings.operator_max_sessions - 1)))
+    older = list(
+        db.scalars(
+            select(OperatorSession.token_hash)
+            .where(OperatorSession.account_id == account.id)
+            .order_by(OperatorSession.expires_at.desc(), OperatorSession.token_hash)
+            .offset(settings.operator_max_sessions - 1)
+        )
+    )
     if older:
         db.execute(delete(OperatorSession).where(OperatorSession.token_hash.in_(older)))
     token = secrets.token_urlsafe(32)
-    db.add(OperatorSession(token_hash=_digest(token), account_id=account.id,
-                           expires_at=utcnow() + timedelta(minutes=settings.operator_session_minutes)))
+    db.add(
+        OperatorSession(
+            token_hash=_digest(token),
+            account_id=account.id,
+            expires_at=utcnow() + timedelta(minutes=settings.operator_session_minutes),
+        )
+    )
     _event(db, account, "operator_signed_in", account.username)
     db.commit()
     return account, token, 0
@@ -147,21 +201,37 @@ def session_account(db, token, *, refresh=False, lock_mutation=False):
     if not isinstance(token, str) or not 32 <= len(token) <= 128 or not token.isascii():
         return None
     digest = _digest(token)
-    query = select(OperatorAccount).join(
-        OperatorSession, OperatorSession.account_id == OperatorAccount.id
-    ).where(OperatorSession.token_hash == digest, OperatorSession.expires_at > utcnow(),
-            OperatorAccount.active.is_(True)).execution_options(populate_existing=True)
+    query = (
+        select(OperatorAccount)
+        .join(OperatorSession, OperatorSession.account_id == OperatorAccount.id)
+        .where(
+            OperatorSession.token_hash == digest,
+            OperatorSession.expires_at > utcnow(),
+            OperatorAccount.active.is_(True),
+        )
+        .execution_options(populate_existing=True)
+    )
     account = db.scalar(query)
     if account is None or not lock_mutation or db.get_bind().dialect.name != "postgresql":
         return account
-    account = db.scalar(select(OperatorAccount).where(OperatorAccount.id == account.id)
-                        .with_for_update(read=True).execution_options(populate_existing=True))
+    account = db.scalar(
+        select(OperatorAccount)
+        .where(OperatorAccount.id == account.id)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
     if not account or not account.active:
         return None
-    session = db.scalar(select(OperatorSession).where(
-        OperatorSession.token_hash == digest, OperatorSession.account_id == account.id,
-        OperatorSession.expires_at > utcnow()
-    ).with_for_update(read=True).execution_options(populate_existing=True))
+    session = db.scalar(
+        select(OperatorSession)
+        .where(
+            OperatorSession.token_hash == digest,
+            OperatorSession.account_id == account.id,
+            OperatorSession.expires_at > utcnow(),
+        )
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
     # PostgreSQL can wait on the row lock after the query's expiry predicate
     # was bound. Recheck the wall clock after the lock is actually acquired.
     return account if session and _aware(session.expires_at) > utcnow() else None
@@ -169,13 +239,27 @@ def session_account(db, token, *, refresh=False, lock_mutation=False):
 
 def revoke_session(db, token, account):
     if isinstance(token, str) and token.isascii() and len(token) <= 128:
-        db.execute(delete(OperatorSession).where(OperatorSession.token_hash == _digest(token),
-                                                 OperatorSession.account_id == account.id))
+        db.execute(
+            delete(OperatorSession).where(
+                OperatorSession.token_hash == _digest(token),
+                OperatorSession.account_id == account.id,
+            )
+        )
     _event(db, account, "operator_signed_out", account.username)
     db.commit()
 
 
-def manage_account(db, username, action, role=None, password=None, *, actor="deployment_admin", protect_last_admin=False, administrator_token=None):
+def manage_account(
+    db,
+    username,
+    action,
+    role=None,
+    password=None,
+    *,
+    actor="deployment_admin",
+    protect_last_admin=False,
+    administrator_token=None,
+):
     """Manage a stable operator identity under a trusted administrator boundary."""
     validate_username(username)
     # Serialize with login to prevent account changes racing new sessions.
@@ -188,12 +272,25 @@ def manage_account(db, username, action, role=None, password=None, *, actor="dep
         administrator = session_account(db, administrator_token, lock_mutation=True)
         if not administrator or administrator.role != "admin" or administrator.username != actor:
             raise PermissionError("Administrator session no longer authorized.")
-    account = db.scalar(select(OperatorAccount).where(OperatorAccount.username == username).with_for_update())
-    if protect_last_admin and account and account.active and account.role == "admin" and (
-        action == "disable" or (action == "role" and role != "admin")
+    account = db.scalar(
+        select(OperatorAccount).where(OperatorAccount.username == username).with_for_update()
+    )
+    if (
+        protect_last_admin
+        and account
+        and account.active
+        and account.role == "admin"
+        and (action == "disable" or (action == "role" and role != "admin"))
     ):
-        remaining = db.scalar(select(func.count()).select_from(OperatorAccount).where(
-            OperatorAccount.active.is_(True), OperatorAccount.role == "admin", OperatorAccount.id != account.id))
+        remaining = db.scalar(
+            select(func.count())
+            .select_from(OperatorAccount)
+            .where(
+                OperatorAccount.active.is_(True),
+                OperatorAccount.role == "admin",
+                OperatorAccount.id != account.id,
+            )
+        )
         if not remaining:
             raise ValueError("At least one active administrator must remain.")
     if action == "create":
@@ -201,7 +298,9 @@ def manage_account(db, username, action, role=None, password=None, *, actor="dep
             raise ValueError("Account already exists; usernames cannot be reused.")
         if role not in ROLES:
             raise ValueError("Invalid role.")
-        account = OperatorAccount(username=username, role=role, password_hash=password_hash(password), active=True)
+        account = OperatorAccount(
+            username=username, role=role, password_hash=password_hash(password), active=True
+        )
         db.add(account)
         db.flush()
     elif not account:
