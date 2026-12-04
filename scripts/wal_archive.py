@@ -3,6 +3,7 @@
 Use a dedicated public-only GPG keyring and an independently mounted custody
 filesystem. Never acknowledge an incomplete or conflicting archive.
 """
+
 import argparse
 import json
 import os
@@ -36,8 +37,13 @@ def validate_name(name):
 
 
 def command(*args, **kwargs):
-    return subprocess.run(["gpg", "--batch", "--no-tty", *args], check=True,
-                          stderr=subprocess.DEVNULL, timeout=120, **kwargs)
+    return subprocess.run(
+        ["gpg", "--batch", "--no-tty", *args],
+        check=True,
+        stderr=subprocess.DEVNULL,
+        timeout=120,
+        **kwargs,
+    )
 
 
 def require_public_keyring(recipient):
@@ -61,22 +67,37 @@ def inspect_entry(root, name):
         receipt = strict_json(source.read(4097))
         if fingerprint(os.fstat(source.fileno())) != fingerprint(info):
             raise ValueError("WAL receipt changed while reading")
-    if (not isinstance(receipt, dict)
-            or set(receipt) != {"version", "name", "recipient", "source", "ciphertext"}
-            or type(receipt["version"]) is not int or receipt["version"] != 1
-            or receipt["name"] != name or not isinstance(receipt["recipient"], str)
-            or not RECIPIENT.fullmatch(receipt["recipient"])):
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != {"version", "name", "recipient", "source", "ciphertext"}
+        or type(receipt["version"]) is not int
+        or receipt["version"] != 1
+        or receipt["name"] != name
+        or not isinstance(receipt["recipient"], str)
+        or not RECIPIENT.fullmatch(receipt["recipient"])
+    ):
         raise ValueError("Invalid WAL receipt")
     for key in ("source", "ciphertext"):
         item = receipt[key]
-        if (not isinstance(item, dict) or set(item) != {"bytes", "sha256"}
-                or type(item["bytes"]) is not int or item["bytes"] <= 0
-                or not isinstance(item["sha256"], str) or not DIGEST.fullmatch(item["sha256"])):
+        if (
+            not isinstance(item, dict)
+            or set(item) != {"bytes", "sha256"}
+            or type(item["bytes"]) is not int
+            or item["bytes"] <= 0
+            or not isinstance(item["sha256"], str)
+            or not DIGEST.fullmatch(item["sha256"])
+        ):
             raise ValueError("Invalid WAL receipt digest")
     source_bound = MAX_WAL_BYTES if len(name) == 24 else MAX_METADATA_BYTES
-    if receipt["source"]["bytes"] > source_bound or receipt["ciphertext"]["bytes"] > MAX_CIPHERTEXT_BYTES:
+    if (
+        receipt["source"]["bytes"] > source_bound
+        or receipt["ciphertext"]["bytes"] > MAX_CIPHERTEXT_BYTES
+    ):
         raise ValueError("WAL receipt exceeds configured size bound")
-    if read_digest(entry / "segment.gpg", maximum_bytes=MAX_CIPHERTEXT_BYTES) != receipt["ciphertext"]:
+    if (
+        read_digest(entry / "segment.gpg", maximum_bytes=MAX_CIPHERTEXT_BYTES)
+        != receipt["ciphertext"]
+    ):
         raise ValueError("Archived WAL ciphertext integrity mismatch")
     return receipt
 
@@ -114,14 +135,29 @@ def archive(source, name, root, recipient, *, require_distinct_device=True):
             encrypted = stage / "segment.gpg"
             with encrypted.open("xb") as output:
                 os.fchmod(output.fileno(), 0o600)
-                command("--trust-model", "always", "--recipient", recipient, "--encrypt",
-                        stdin=handle, stdout=output)
+                command(
+                    "--trust-model",
+                    "always",
+                    "--recipient",
+                    recipient,
+                    "--encrypt",
+                    stdin=handle,
+                    stdout=output,
+                )
                 output.flush()
                 os.fsync(output.fileno())
-            if fingerprint(os.fstat(handle.fileno())) != fingerprint(before) or read_digest(source, maximum_bytes=source_bound) != measured:
+            if (
+                fingerprint(os.fstat(handle.fileno())) != fingerprint(before)
+                or read_digest(source, maximum_bytes=source_bound) != measured
+            ):
                 raise ValueError("WAL source changed during encryption")
-            receipt = {"version": 1, "name": name, "recipient": recipient,
-                       "source": measured, "ciphertext": read_digest(encrypted, maximum_bytes=MAX_CIPHERTEXT_BYTES)}
+            receipt = {
+                "version": 1,
+                "name": name,
+                "recipient": recipient,
+                "source": measured,
+                "ciphertext": read_digest(encrypted, maximum_bytes=MAX_CIPHERTEXT_BYTES),
+            }
             with (stage / "receipt.json").open("xb") as output:
                 os.fchmod(output.fileno(), 0o600)
                 output.write((json.dumps(receipt, sort_keys=True) + "\n").encode("ascii"))
@@ -152,7 +188,9 @@ def restore(root, name, destination, expected_sha256):
         raise ValueError("WAL differs from independently recorded ciphertext digest")
     destination = Path(destination)
     private_dir(destination.parent)
-    with tempfile.NamedTemporaryFile(dir=destination.parent, prefix=".wal-restore-", delete=False) as output:
+    with tempfile.NamedTemporaryFile(
+        dir=destination.parent, prefix=".wal-restore-", delete=False
+    ) as output:
         temporary = Path(output.name)
         try:
             with private_reader(Path(root) / name / "segment.gpg") as (source, before):
@@ -186,11 +224,18 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.mode == "archive":
-            if args.confirm_disposable and not (os.environ.get("CI") == "true"
-                    and os.environ.get("POPIFY_CONFIRM_DISPOSABLE") == "1"):
+            if args.confirm_disposable and not (
+                os.environ.get("CI") == "true"
+                and os.environ.get("POPIFY_CONFIRM_DISPOSABLE") == "1"
+            ):
                 parser.error("Same-filesystem simulation is disposable CI only")
-            archive(args.source, args.name, args.root, args.recipient,
-                    require_distinct_device=not args.confirm_disposable)
+            archive(
+                args.source,
+                args.name,
+                args.root,
+                args.recipient,
+                require_distinct_device=not args.confirm_disposable,
+            )
         else:
             restore(args.root, args.name, args.destination, args.expected_sha256)
         return 0

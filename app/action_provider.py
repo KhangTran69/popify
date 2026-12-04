@@ -41,27 +41,20 @@ class MockActionAdapter:
         self.outcome = outcome
 
     def execute(self, request: ActionRequest) -> ActionResult:
-        if self.outcome == "ambiguous" or (
-            self.outcome is None and settings.mock_action_ambiguous
-        ):
+        if self.outcome == "ambiguous" or (self.outcome is None and settings.mock_action_ambiguous):
             return ActionResult(
                 "ambiguous",
                 "Simulated timeout after submission. Confirm provider state before resolving; automatic retry is blocked.",
             )
         if self.outcome in ("retryable", "exhausted"):
+            state: ActionState = self.outcome
             return ActionResult(
-                self.outcome,
+                state,
                 "Simulated transient failure; no external request was made.",
             )
         if self.outcome is None and request.attempt <= settings.mock_action_failures:
-            state = (
-                "retryable"
-                if request.attempt < settings.max_action_attempts
-                else "exhausted"
-            )
-            return ActionResult(
-                state, "Simulated transient failure; no external request was made."
-            )
+            state = "retryable" if request.attempt < settings.max_action_attempts else "exhausted"
+            return ActionResult(state, "Simulated transient failure; no external request was made.")
         return ActionResult("succeeded", "Mock action completed; no external API called.")
 
 

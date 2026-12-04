@@ -1,4 +1,5 @@
 """Managed identity tests use isolated data; the existing demo remains unchanged."""
+
 import re
 from datetime import timedelta
 
@@ -19,12 +20,16 @@ PASSWORD = "synthetic-test-password"
 
 @pytest.fixture
 def identity_db(monkeypatch):
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
+
     def get_session():
         with sessions() as db:
             yield db
+
     monkeypatch.setenv("POPIFY_ENV", "development")
     monkeypatch.setattr(settings, "managed_identity", True)
     monkeypatch.setattr(settings, "preview_mode", False)
@@ -41,20 +46,26 @@ def csrf(client):
 
 
 def login(client, role):
-    response = client.post("/login", data={"username": "test-" + role,
-        "password": PASSWORD, "csrf_token": csrf(client)}, follow_redirects=False)
+    response = client.post(
+        "/login",
+        data={"username": "test-" + role, "password": PASSWORD, "csrf_token": csrf(client)},
+        follow_redirects=False,
+    )
     assert response.status_code == 303
     return csrf(client)
 
 
-@pytest.mark.parametrize("role,path,data", [
-    ("auditor", "/support", {"message": "test", "request_key": "no"}),
-    ("support", "/approvals/1/decision", {"decision": "approved"}),
-    ("reviewer", "/support", {"message": "test", "request_key": "no"}),
-    ("auditor", "/deliveries/1/retry", {}),
-    ("support", "/demo/start", {}),
-    ("auditor", "/approvals/1/reconcile", {"outcome": "still_unknown", "explanation": "test"}),
-])
+@pytest.mark.parametrize(
+    "role,path,data",
+    [
+        ("auditor", "/support", {"message": "test", "request_key": "no"}),
+        ("support", "/approvals/1/decision", {"decision": "approved"}),
+        ("reviewer", "/support", {"message": "test", "request_key": "no"}),
+        ("auditor", "/deliveries/1/retry", {}),
+        ("support", "/demo/start", {}),
+        ("auditor", "/approvals/1/reconcile", {"outcome": "still_unknown", "explanation": "test"}),
+    ],
+)
 def test_roles_denied_before_mutation(identity_db, role, path, data):
     client = TestClient(main.app, follow_redirects=False)
     token = login(client, role)
@@ -65,13 +76,17 @@ def test_support_attribution_and_logout_replay(identity_db):
     client = TestClient(main.app, follow_redirects=False)
     token = login(client, "support")
     cookie = client.cookies.get("session")
-    result = client.post("/support", data={"message": "Synthetic inquiry", "request_key": "attribution",
-                                          "csrf_token": token})
+    result = client.post(
+        "/support",
+        data={"message": "Synthetic inquiry", "request_key": "attribution", "csrf_token": token},
+    )
     assert result.status_code == 303
     with identity_db() as db:
         event = db.scalar(select(Audit).where(Audit.event == "inquiry_queued"))
         assert event.actor == "test-support"
-        account = db.scalar(select(OperatorAccount).where(OperatorAccount.username == "test-support"))
+        account = db.scalar(
+            select(OperatorAccount).where(OperatorAccount.username == "test-support")
+        )
         assert PASSWORD not in account.password_hash
     assert client.post("/logout", data={"csrf_token": token}).status_code == 303
     replay = TestClient(main.app, follow_redirects=False)
@@ -128,7 +143,12 @@ def test_admin_account_controls_and_audit(identity_db):
     auditor = TestClient(main.app, follow_redirects=False)
     auditor_token = login(auditor, "auditor")
     assert auditor.get("/operators").status_code == 403
-    assert auditor.post("/operators/test-support", data={"action": "revoke", "csrf_token": auditor_token}).status_code == 403
+    assert (
+        auditor.post(
+            "/operators/test-support", data={"action": "revoke", "csrf_token": auditor_token}
+        ).status_code
+        == 403
+    )
     admin = TestClient(main.app, follow_redirects=False)
     token = login(admin, "admin")
     page = admin.get("/operators")
@@ -136,17 +156,39 @@ def test_admin_account_controls_and_audit(identity_db):
     assert "pbkdf2_sha256" not in page.text
     support = TestClient(main.app, follow_redirects=False)
     login(support, "support")
-    assert admin.post("/operators/test-support", data={"action": "role", "role": "reviewer",
-        "csrf_token": "invalid"}).status_code == 403
-    assert admin.post("/operators/test-support", data={"action": "role", "role": "reviewer",
-        "csrf_token": token}).status_code == 303
+    assert (
+        admin.post(
+            "/operators/test-support",
+            data={"action": "role", "role": "reviewer", "csrf_token": "invalid"},
+        ).status_code
+        == 403
+    )
+    assert (
+        admin.post(
+            "/operators/test-support",
+            data={"action": "role", "role": "reviewer", "csrf_token": token},
+        ).status_code
+        == 303
+    )
     assert support.get("/").status_code == 401
-    assert admin.post("/operators/test-admin", data={"action": "disable", "csrf_token": token}).status_code == 409
+    assert (
+        admin.post(
+            "/operators/test-admin", data={"action": "disable", "csrf_token": token}
+        ).status_code
+        == 409
+    )
     with identity_db() as db:
-        account = db.scalar(select(OperatorAccount).where(OperatorAccount.username == "test-support"))
+        account = db.scalar(
+            select(OperatorAccount).where(OperatorAccount.username == "test-support")
+        )
         assert account.role == "reviewer"
-        event = db.scalar(select(Audit).where(Audit.entity_type == "operator",
-                    Audit.entity_id == account.id, Audit.event == "operator_account_role"))
+        event = db.scalar(
+            select(Audit).where(
+                Audit.entity_type == "operator",
+                Audit.entity_id == account.id,
+                Audit.event == "operator_account_role",
+            )
+        )
         assert event.actor == "test-admin"
 
 
@@ -166,20 +208,31 @@ def test_admin_mutation_rechecks_revoked_session(identity_db):
         _, token, _ = managed_login(db, "test-admin", PASSWORD, "synthetic-admin")
         manage_account(db, "test-admin", "revoke")
         with pytest.raises(PermissionError):
-            manage_account(db, "test-support", "disable", actor="test-admin",
-                           protect_last_admin=True, administrator_token=token)
+            manage_account(
+                db,
+                "test-support",
+                "disable",
+                actor="test-admin",
+                protect_last_admin=True,
+                administrator_token=token,
+            )
         db.rollback()
-        account = db.scalar(select(OperatorAccount).where(OperatorAccount.username == "test-support"))
+        account = db.scalar(
+            select(OperatorAccount).where(OperatorAccount.username == "test-support")
+        )
         assert account.active
 
 
 def test_managed_cross_site_form_denied_even_with_valid_token(identity_db):
     from app.models import Case
+
     client = TestClient(main.app, follow_redirects=False)
     token = login(client, "support")
-    response = client.post("/support", headers={"Sec-Fetch-Site": "cross-site"},
-                           data={"csrf_token": token, "message": "Synthetic",
-                                 "request_key": "cross-site"})
+    response = client.post(
+        "/support",
+        headers={"Sec-Fetch-Site": "cross-site"},
+        data={"csrf_token": token, "message": "Synthetic", "request_key": "cross-site"},
+    )
     assert response.status_code == 403
     with identity_db() as db:
         assert db.scalar(select(Case).where(Case.request_key == "cross-site")) is None
@@ -196,6 +249,7 @@ def test_session_lookup_refreshes_role_and_revocation(identity_db):
 
 def test_configurable_session_lifetime_and_cap(identity_db, monkeypatch):
     from app.identity import _digest
+
     monkeypatch.setattr(settings, "operator_session_minutes", 30)
     monkeypatch.setattr(settings, "operator_max_sessions", 2)
     tokens = []
@@ -208,7 +262,11 @@ def test_configurable_session_lifetime_and_cap(identity_db, monkeypatch):
         for token in tokens[1:]:
             assert session_account(db, token)
             expiry = db.get(OperatorSession, _digest(token)).expires_at
-            assert 29 * 60 <= (expiry.replace(tzinfo=utcnow().tzinfo) - utcnow()).total_seconds() <= 30 * 60
+            assert (
+                29 * 60
+                <= (expiry.replace(tzinfo=utcnow().tzinfo) - utcnow()).total_seconds()
+                <= 30 * 60
+            )
         assert len(list(db.scalars(select(OperatorSession)))) == 2
     monkeypatch.setattr(settings, "operator_max_sessions", 1)
     with identity_db() as db:
@@ -218,18 +276,25 @@ def test_configurable_session_lifetime_and_cap(identity_db, monkeypatch):
         assert len(list(db.scalars(select(OperatorSession)))) == 1
 
 
-@pytest.mark.parametrize("headers", [
-    [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "cross-site")],
-    [("Origin", "null")],
-    [("Origin", "https://one.example.test"), ("Origin", "https://two.example.test")],
-    [("Sec-Fetch-Site", "unknown")],
-])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [("Sec-Fetch-Site", "same-origin"), ("Sec-Fetch-Site", "cross-site")],
+        [("Origin", "null")],
+        [("Origin", "https://one.example.test"), ("Origin", "https://two.example.test")],
+        [("Sec-Fetch-Site", "unknown")],
+    ],
+)
 def test_ambiguous_cross_origin_headers_denied(identity_db, headers):
     from app.models import Case
+
     client = TestClient(main.app, follow_redirects=False)
     token = login(client, "support")
-    response = client.post("/support", headers=headers,
-        data={"csrf_token": token, "message": "Synthetic", "request_key": "ambiguous-origin"})
+    response = client.post(
+        "/support",
+        headers=headers,
+        data={"csrf_token": token, "message": "Synthetic", "request_key": "ambiguous-origin"},
+    )
     assert response.status_code == 403
     with identity_db() as db:
         assert db.scalar(select(Case).where(Case.request_key == "ambiguous-origin")) is None

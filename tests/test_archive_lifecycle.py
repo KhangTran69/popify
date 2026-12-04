@@ -42,7 +42,9 @@ def test_prune_recovers_after_ciphertext_unlink(tmp_path):
     assert prune_redundant(local, remote, digest, apply=True, **options)["status"] == "pruned"
     assert not manifest_path(local).exists()
     assert verify(remote, digest)["sha256"] == digest
-    assert prune_redundant(local, remote, digest, apply=True, **options)["status"] == "already_absent"
+    assert (
+        prune_redundant(local, remote, digest, apply=True, **options)["status"] == "already_absent"
+    )
 
 
 def test_prune_does_not_remove_young_or_hardlinked_copy(tmp_path):
@@ -58,22 +60,41 @@ def test_prune_does_not_remove_young_or_hardlinked_copy(tmp_path):
 
 
 def gpg(home, *args, input_bytes=None):
-    return subprocess.run(["gpg", "--homedir", str(home), "--batch", *args],
-                          input=input_bytes, check=True, capture_output=True, timeout=30).stdout
+    return subprocess.run(
+        ["gpg", "--homedir", str(home), "--batch", *args],
+        input=input_bytes,
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
 
 
 def key(home, label):
-    gpg(home, "--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",
-        f"Synthetic {label} <{label}@example.test>", "rsa2048", "encr", "1d")
-    return next(line.split(":")[9] for line in gpg(home, "--with-colons", "--list-keys").decode().splitlines()
-                if line.startswith("fpr:"))
+    gpg(
+        home,
+        "--pinentry-mode",
+        "loopback",
+        "--passphrase",
+        "",
+        "--quick-generate-key",
+        f"Synthetic {label} <{label}@example.test>",
+        "rsa2048",
+        "encr",
+        "1d",
+    )
+    return next(
+        line.split(":")[9]
+        for line in gpg(home, "--with-colons", "--list-keys").decode().splitlines()
+        if line.startswith("fpr:")
+    )
 
 
 def test_rotation_real_keys_replay_and_independent_decryption(tmp_path, gpg_home_factory):
     if not shutil.which("gpg"):
         pytest.skip("GPG executable required")
-    old, new, public = (gpg_home_factory(prefix) for prefix in (
-        "popify-old-", "popify-new-", "popify-public-"))
+    old, new, public = (
+        gpg_home_factory(prefix) for prefix in ("popify-old-", "popify-new-", "popify-public-")
+    )
     original, custody, destination = [tmp_path / name for name in ("source", "custody", "rotated")]
     for folder in (original, custody, destination):
         folder.mkdir(mode=0o700)
@@ -81,7 +102,17 @@ def test_rotation_real_keys_replay_and_independent_decryption(tmp_path, gpg_home
     gpg(public, "--import", input_bytes=gpg(new, "--export", new_recipient))
     plaintext = b"synthetic backup contents" * 100
     raw = original / "backup.gpg"
-    raw.write_bytes(gpg(old, "--trust-model", "always", "--recipient", old_recipient, "--encrypt", input_bytes=plaintext))
+    raw.write_bytes(
+        gpg(
+            old,
+            "--trust-model",
+            "always",
+            "--recipient",
+            old_recipient,
+            "--encrypt",
+            input_bytes=plaintext,
+        )
+    )
     raw.chmod(0o600)
     receipt = copy_archive(raw, custody, require_distinct_device=False)
     source = custody / raw.name
@@ -100,8 +131,15 @@ def test_rotation_real_keys_replay_and_independent_decryption(tmp_path, gpg_home
     with pytest.raises(subprocess.CalledProcessError):
         gpg(old, "--decrypt", str(archive))
     assert verify(source, receipt["sha256"]) == receipt
-    assert rotate(source, receipt["sha256"], destination, "version-2", old, public, new_recipient) == result
-    assert {p.name for p in (destination / "version-2").iterdir()} == {"rotated.gpg", "rotated.gpg.manifest.json", "rotation.json"}
+    assert (
+        rotate(source, receipt["sha256"], destination, "version-2", old, public, new_recipient)
+        == result
+    )
+    assert {p.name for p in (destination / "version-2").iterdir()} == {
+        "rotated.gpg",
+        "rotated.gpg.manifest.json",
+        "rotation.json",
+    }
     with pytest.raises(ValueError, match="independently recorded"):
         rotate(source, "0" * 64, destination, "other", old, public, new_recipient)
 
@@ -109,8 +147,15 @@ def test_rotation_real_keys_replay_and_independent_decryption(tmp_path, gpg_home
 def test_prune_cannot_run_while_retained_store_is_locked(tmp_path):
     local, remote, digest = copies(tmp_path)
     with custody_lock(remote.parent), pytest.raises(BlockingIOError):
-        prune_redundant(local, remote, digest, minimum_receipt_age_days=1, now=100000,
-                        require_distinct_device=False, apply=True)
+        prune_redundant(
+            local,
+            remote,
+            digest,
+            minimum_receipt_age_days=1,
+            now=100000,
+            require_distinct_device=False,
+            apply=True,
+        )
     assert verify(local, digest) == verify(remote, digest)
 
 
@@ -125,8 +170,15 @@ def test_opposing_prune_requests_cannot_remove_both_copies(tmp_path):
     def remove(source, retained):
         barrier.wait(timeout=5)
         try:
-            return prune_redundant(source, retained, digest, minimum_receipt_age_days=1,
-                                   now=100000, require_distinct_device=False, apply=True)["status"]
+            return prune_redundant(
+                source,
+                retained,
+                digest,
+                minimum_receipt_age_days=1,
+                now=100000,
+                require_distinct_device=False,
+                apply=True,
+            )["status"]
         except (OSError, ValueError):
             return "refused"
 
@@ -147,8 +199,15 @@ def test_prune_refuses_recovery_set_base_even_with_verified_copy(tmp_path):
     # reserved name prevents component-level pruning.
     (local.parent / "catalog.json").touch(mode=0o600)
     with pytest.raises(ValueError, match="Recovery-set components"):
-        prune_redundant(local, remote, digest, minimum_receipt_age_days=1, now=100000,
-                        require_distinct_device=False, apply=True)
+        prune_redundant(
+            local,
+            remote,
+            digest,
+            minimum_receipt_age_days=1,
+            now=100000,
+            require_distinct_device=False,
+            apply=True,
+        )
     assert verify(local, digest) == verify(remote, digest)
 
 
@@ -156,13 +215,17 @@ def test_failed_complete_rotation_never_publishes_partial_set(tmp_path, monkeypa
     from scripts import recovery_rotation
     from scripts.recovery_chain import write_private
 
-    original, destination, old, public = [tmp_path / name for name in ("original", "destination", "old", "public")]
+    original, destination, old, public = [
+        tmp_path / name for name in ("original", "destination", "old", "public")
+    ]
     for folder in (original, destination, old, public):
         folder.mkdir(mode=0o700)
     # Inject failure after the first successfully staged object. The real GPG
     # pipeline is covered separately and the real fork drill rotates all objects.
-    catalog = {"base": {"sha256": "a" * 64}, "wal": [{"name": "000000010000000000000001",
-                "ciphertext": {"sha256": "b" * 64}}]}
+    catalog = {
+        "base": {"sha256": "a" * 64},
+        "wal": [{"name": "000000010000000000000001", "ciphertext": {"sha256": "b" * 64}}],
+    }
     monkeypatch.setattr(recovery_rotation, "verify_set", lambda *args: catalog)
     monkeypatch.setattr(recovery_rotation, "gpg_check", lambda *args: b"")
 
@@ -174,7 +237,11 @@ def test_failed_complete_rotation_never_publishes_partial_set(tmp_path, monkeypa
         return {"bytes": 10, "sha256": "c" * 64}
 
     monkeypatch.setattr(recovery_rotation, "stream_reencrypt", fail_after_base)
-    monkeypatch.setattr(recovery_rotation, "publish_manifest", lambda path, data: write_private(path.with_suffix(".json"), data))
+    monkeypatch.setattr(
+        recovery_rotation,
+        "publish_manifest",
+        lambda path, data: write_private(path.with_suffix(".json"), data),
+    )
     with pytest.raises(OSError):
         recovery_rotation.rotate_set(original, destination / "new", "d" * 64, old, public, "E" * 40)
     assert not (destination / "new").exists()

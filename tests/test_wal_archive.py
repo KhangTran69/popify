@@ -7,7 +7,9 @@ from scripts.wal_archive import archive, inspect_entry, restore
 
 
 def gpg(*args):
-    return subprocess.run(["gpg", "--batch", *args], check=True, capture_output=True, timeout=30).stdout
+    return subprocess.run(
+        ["gpg", "--batch", *args], check=True, capture_output=True, timeout=30
+    ).stdout
 
 
 def test_wal_encryption_replay_conflict_and_rotation(tmp_path, monkeypatch, gpg_home_factory):
@@ -18,10 +20,22 @@ def test_wal_encryption_replay_conflict_and_rotation(tmp_path, monkeypatch, gpg_
     for folder in (root, restored):
         folder.mkdir(mode=0o700)
     monkeypatch.setenv("GNUPGHOME", str(recovery))
-    gpg("--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",
-        "Synthetic WAL <wal@example.test>", "rsa2048", "encr", "1d")
-    recipient = next(line.split(":")[9] for line in gpg("--with-colons", "--list-keys").decode().splitlines()
-                     if line.startswith("fpr:"))
+    gpg(
+        "--pinentry-mode",
+        "loopback",
+        "--passphrase",
+        "",
+        "--quick-generate-key",
+        "Synthetic WAL <wal@example.test>",
+        "rsa2048",
+        "encr",
+        "1d",
+    )
+    recipient = next(
+        line.split(":")[9]
+        for line in gpg("--with-colons", "--list-keys").decode().splitlines()
+        if line.startswith("fpr:")
+    )
     public = gpg("--export", recipient)
     pubfile = tmp_path / "public.gpg"
     pubfile.write_bytes(public)
@@ -60,9 +74,13 @@ def test_wal_receipt_duplicate_fields_rejected(tmp_path):
     root.mkdir(mode=0o700)
     entry = root / name
     entry.mkdir(mode=0o700)
-    receipt = {"version": 1, "name": name, "recipient": "A" * 40,
-               "source": {"bytes": 1, "sha256": "1" * 64},
-               "ciphertext": {"bytes": 1, "sha256": "2" * 64}}
+    receipt = {
+        "version": 1,
+        "name": name,
+        "recipient": "A" * 40,
+        "source": {"bytes": 1, "sha256": "1" * 64},
+        "ciphertext": {"bytes": 1, "sha256": "2" * 64},
+    }
     path = entry / "receipt.json"
     path.write_text(json.dumps(receipt).replace('"version": 1', '"version": 1, "version": 1'))
     path.chmod(0o600)

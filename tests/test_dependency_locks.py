@@ -19,9 +19,7 @@ def test_runtime_lock_matches_every_exact_project_dependency():
 
     mismatches = []
     for requirement in project["project"]["dependencies"]:
-        match = re.fullmatch(
-            r"([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^;\s]+)", requirement
-        )
+        match = re.fullmatch(r"([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?==([^;\s]+)", requirement)
         assert match, f"dependency must use an exact version pin: {requirement}"
         name, expected = match.groups()
         actual = locked_versions.get(_normalized(name))

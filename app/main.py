@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 import httpx
 from fastapi import Depends, FastAPI, Form, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -45,6 +45,7 @@ from app.models import (
     Order,
     utcnow,
 )
+from app.observability import PROM_CONTENT_TYPE, render_metrics
 from app.operations import operational_snapshot, workflow_activity
 from app.presentation import record_navigation, retry_guidance, snapshot_utc
 from app.preview_scenarios import (
@@ -104,7 +105,9 @@ templates.env.filters["utc"] = lambda value: (
 )
 templates.env.filters["snapshot_utc"] = snapshot_utc
 templates.env.globals["preview_mode"] = settings.preview_mode
-templates.env.globals["demo_enabled"] = settings.preview_mode or not (settings.managed_identity and os.environ.get("POPIFY_ENV", "production").lower() == "production")
+templates.env.globals["demo_enabled"] = settings.preview_mode or not (
+    settings.managed_identity and os.environ.get("POPIFY_ENV", "production").lower() == "production"
+)
 
 _LOGIN_WINDOW_SECONDS = 15 * 60
 _LOGIN_MAX_FAILURES = 5
@@ -133,9 +136,9 @@ def _check_login_attempt(
                 _LOGIN_ATTEMPTS[key] = recent
             else:
                 del _LOGIN_ATTEMPTS[key]
-        valid = secure_equal(
-            username, settings.operator_username
-        ) and secure_equal(password, settings.operator_password)
+        valid = secure_equal(username, settings.operator_username) and secure_equal(
+            password, settings.operator_password
+        )
         if valid:
             for key in keys:
                 _LOGIN_ATTEMPTS.pop(key, None)
@@ -185,23 +188,21 @@ async def lifespan(app):
         }
         missing = [name for name, value in required.items() if not value or value in placeholders]
         if missing:
-            raise RuntimeError("Production requires non-placeholder values for: " + ", ".join(missing))
+            raise RuntimeError(
+                "Production requires non-placeholder values for: " + ", ".join(missing)
+            )
         minimum_lengths = {
             "APP_SECRET": (settings.app_secret, 32),
             "N8N_WEBHOOK_SECRET": (settings.n8n_webhook_secret, 32),
             "N8N_ENCRYPTION_KEY": (os.environ.get("N8N_ENCRYPTION_KEY", ""), 32),
         }
-        weak = [
-            name
-            for name, (value, minimum) in minimum_lengths.items()
-            if len(value) < minimum
-        ]
+        weak = [name for name, (value, minimum) in minimum_lengths.items() if len(value) < minimum]
         if weak:
-            raise RuntimeError(
-                "Production values are too short for: " + ", ".join(weak)
-            )
+            raise RuntimeError("Production values are too short for: " + ", ".join(weak))
         if len(set(required.values())) != len(required):
-            raise RuntimeError("Production application, worker and n8n encryption secrets must be distinct.")
+            raise RuntimeError(
+                "Production application, worker and n8n encryption secrets must be distinct."
+            )
         if os.environ.get("COOKIE_SECURE", "false").lower() != "true":
             raise RuntimeError("COOKIE_SECURE=true is required in production.")
     with engine.connect() as connection:
@@ -209,10 +210,13 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="CommerceOps", lifespan=lifespan,
-              docs_url=None if settings.managed_identity else "/docs",
-              redoc_url=None if settings.managed_identity else "/redoc",
-              openapi_url=None if settings.managed_identity else "/openapi.json")
+app = FastAPI(
+    title="CommerceOps",
+    lifespan=lifespan,
+    docs_url=None if settings.managed_identity else "/docs",
+    redoc_url=None if settings.managed_identity else "/redoc",
+    openapi_url=None if settings.managed_identity else "/openapi.json",
+)
 app.add_middleware(
     SessionMiddleware,
     secret_key=settings.app_secret,
@@ -228,17 +232,21 @@ app.add_middleware(RequestBodyLimitMiddleware)
 @app.middleware("http")
 async def block_live_integrations_in_preview(request: Request, call_next):
     if settings.preview_mode and (
-        request.url.path.startswith("/api/n8n/")
-        or request.url.path.startswith("/webhooks/")
+        request.url.path.startswith("/api/n8n/") or request.url.path.startswith("/webhooks/")
     ):
         return JSONResponse(
             {"detail": "Live integrations are disabled in the isolated preview."},
             status_code=409,
         )
-    if settings.managed_identity and not settings.preview_mode and os.environ.get("POPIFY_ENV", "production").lower() == "production" and (
-        request.url.path == "/demo" or request.url.path.startswith(("/demo/", "/api/demo/"))
+    if (
+        settings.managed_identity
+        and not settings.preview_mode
+        and os.environ.get("POPIFY_ENV", "production").lower() == "production"
+        and (request.url.path == "/demo" or request.url.path.startswith(("/demo/", "/api/demo/")))
     ):
-        return JSONResponse({"detail": "Synthetic demo routes are disabled in production."}, status_code=404)
+        return JSONResponse(
+            {"detail": "Synthetic demo routes are disabled in production."}, status_code=404
+        )
     return await call_next(request)
 
 
@@ -248,8 +256,11 @@ def operator(request: Request, db: Session = Depends(get_db)):
         # business transaction. Account administration uses its own serialized
         # revalidation instead, avoiding inverted account lock order.
         lock_mutation = request.method in {"POST", "PUT", "PATCH", "DELETE"} and not (
-            request.url.path.startswith("/operators/") or request.url.path == "/logout")
-        account = session_account(db, request.session.get("identity_token"), lock_mutation=lock_mutation)
+            request.url.path.startswith("/operators/") or request.url.path == "/logout"
+        )
+        account = session_account(
+            db, request.session.get("identity_token"), lock_mutation=lock_mutation
+        )
         if account:
             request.state.operator_account = account
             request.state.operator_role = account.role
@@ -270,6 +281,7 @@ def require_roles(*roles):
         if request.state.operator_role not in roles:
             raise HTTPException(403, "Your operator role cannot perform this action.")
         return actor
+
     return authorized
 
 
@@ -289,11 +301,18 @@ def csrf(request):
 def verify_csrf(request, token):
     if settings.managed_identity:
         fetch_sites = request.headers.getlist("sec-fetch-site")
-        if len(fetch_sites) > 1 or (fetch_sites and fetch_sites[0].lower() not in {"same-origin", "none"}):
+        if len(fetch_sites) > 1 or (
+            fetch_sites and fetch_sites[0].lower() not in {"same-origin", "none"}
+        ):
             raise HTTPException(403, "Cross-origin form submission denied")
         origins = request.headers.getlist("origin")
-        if len(origins) > 1 or (origins and (origins[0] == "null" or
-                (settings.operator_origin and origins != [settings.operator_origin]))):
+        if len(origins) > 1 or (
+            origins
+            and (
+                origins[0] == "null"
+                or (settings.operator_origin and origins != [settings.operator_origin])
+            )
+        ):
             raise HTTPException(403, "Cross-origin form submission denied")
     expected = request.session.get("csrf", "")
     if not expected or not secure_equal(expected, token):
@@ -305,19 +324,19 @@ def health(db: Session = Depends(get_db)):
     try:
         db.execute(select(1))
     except Exception:  # noqa: BLE001 - health boundary returns sanitized failure
-        raise HTTPException(503, "database unavailable")
+        raise HTTPException(503, "database unavailable") from None
     return {
         "status": "ok",
         "mode": "isolated_preview" if settings.preview_mode else "mock_actions",
         "llm": (
-            "openai"
-            if (
-                settings.llm_mode == "openai"
-                and settings.openai_api_key
-            )
-            else "mock"
+            "openai" if (settings.llm_mode == "openai" and settings.openai_api_key) else "mock"
         ),
     }
+
+
+@app.get("/metrics")
+def metrics(db: Session = Depends(get_db)):
+    return PlainTextResponse(render_metrics(db), media_type=PROM_CONTENT_TYPE)
 
 
 @app.get("/live")
@@ -328,7 +347,15 @@ def liveness():
 @app.get("/ready")
 def readiness(db: Session = Depends(get_db)):
     try:
-        for model in (Order, Delivery, Case, Approval, ActionExecution, Audit, ExecutionReconciliation):
+        for model in (
+            Order,
+            Delivery,
+            Case,
+            Approval,
+            ActionExecution,
+            Audit,
+            ExecutionReconciliation,
+        ):
             # Validate mapped columns as well as table existence without reading customer records.
             db.execute(select(model).limit(0))
         if settings.managed_identity and not settings.preview_mode:
@@ -336,7 +363,11 @@ def readiness(db: Session = Depends(get_db)):
                 return JSONResponse({"status": "not_ready"}, status_code=503)
             for model in (OperatorAccount, OperatorSession, LoginBucket):
                 db.execute(select(model).limit(0))
-            if not db.scalar(select(OperatorAccount.id).where(OperatorAccount.active.is_(True), OperatorAccount.role == "admin").limit(1)):
+            if not db.scalar(
+                select(OperatorAccount.id)
+                .where(OperatorAccount.active.is_(True), OperatorAccount.role == "admin")
+                .limit(1)
+            ):
                 return JSONResponse({"status": "not_ready"}, status_code=503)
     except Exception:  # noqa: BLE001 - readiness fails closed without exposing internals
         return JSONResponse({"status": "not_ready"}, status_code=503)
@@ -350,10 +381,17 @@ def operational_status(actor=Depends(operator), db: Session = Depends(get_db)):
 
 @app.get("/operations", response_class=HTMLResponse)
 def operations_page(request: Request, actor=Depends(operator), db: Session = Depends(get_db)):
-    return templates.TemplateResponse(request, "operations.html", {
-        "request": request, "actor": actor, "csrf": csrf(request),
-        "title": "Operational status", "snapshot": operational_snapshot(db, preview=settings.preview_mode),
-    })
+    return templates.TemplateResponse(
+        request,
+        "operations.html",
+        {
+            "request": request,
+            "actor": actor,
+            "csrf": csrf(request),
+            "title": "Operational status",
+            "snapshot": operational_snapshot(db, preview=settings.preview_mode),
+        },
+    )
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -375,13 +413,16 @@ def login(
     now = time.monotonic()
     identity_token = None
     if settings.preview_mode:
-        valid = secure_equal(
-            username, settings.operator_username
-        ) and secure_equal(password, settings.operator_password)
+        valid = secure_equal(username, settings.operator_username) and secure_equal(
+            password, settings.operator_password
+        )
         retry_after = 0
     elif settings.managed_identity:
         account, identity_token, retry_after = managed_login(
-            db, username, password, request.client.host if request.client else "unknown",
+            db,
+            username,
+            password,
+            request.client.host if request.client else "unknown",
             previous_token=request.session.get("identity_token"),
         )
         valid = account is not None
@@ -420,7 +461,12 @@ def login(
 
 
 @app.post("/logout")
-def logout(request: Request, csrf_token: str = Form(...), actor=Depends(operator), db: Session = Depends(get_db)):
+def logout(
+    request: Request,
+    csrf_token: str = Form(...),
+    actor=Depends(operator),
+    db: Session = Depends(get_db),
+):
     verify_csrf(request, csrf_token)
     if settings.managed_identity and not settings.preview_mode:
         revoke_session(db, request.session.get("identity_token"), request.state.operator_account)
@@ -429,78 +475,120 @@ def logout(request: Request, csrf_token: str = Form(...), actor=Depends(operator
 
 
 @app.get("/operators", response_class=HTMLResponse)
-def operators_page(request: Request, page: int = Query(1, ge=1, le=1000),
-                   actor=Depends(admin_operator), db: Session = Depends(get_db)):
+def operators_page(
+    request: Request,
+    page: int = Query(1, ge=1, le=1000),
+    actor=Depends(admin_operator),
+    db: Session = Depends(get_db),
+):
     if not settings.managed_identity or settings.preview_mode:
         raise HTTPException(404)
     size = 30
-    rows = db.execute(select(OperatorAccount.id, OperatorAccount.username,
-                             OperatorAccount.role, OperatorAccount.active,
-                             func.count(OperatorSession.token_hash).label("active_sessions"))
-                      .outerjoin(OperatorSession, (OperatorSession.account_id == OperatorAccount.id) &
-                                 (OperatorSession.expires_at > utcnow()))
-                      .group_by(OperatorAccount.id, OperatorAccount.username, OperatorAccount.role, OperatorAccount.active)
-                      .order_by(OperatorAccount.username).offset((page - 1) * size).limit(size + 1)).all()
-    return templates.TemplateResponse(request, "operators.html", {
-        "request": request, "actor": actor, "csrf": csrf(request), "title": "Operator accounts",
-        "operators": rows[:size], "page": page, "has_next": len(rows) > size, "roles": ROLES,
-    })
+    rows = db.execute(
+        select(
+            OperatorAccount.id,
+            OperatorAccount.username,
+            OperatorAccount.role,
+            OperatorAccount.active,
+            func.count(OperatorSession.token_hash).label("active_sessions"),
+        )
+        .outerjoin(
+            OperatorSession,
+            (OperatorSession.account_id == OperatorAccount.id)
+            & (OperatorSession.expires_at > utcnow()),
+        )
+        .group_by(
+            OperatorAccount.id,
+            OperatorAccount.username,
+            OperatorAccount.role,
+            OperatorAccount.active,
+        )
+        .order_by(OperatorAccount.username)
+        .offset((page - 1) * size)
+        .limit(size + 1)
+    ).all()
+    return templates.TemplateResponse(
+        request,
+        "operators.html",
+        {
+            "request": request,
+            "actor": actor,
+            "csrf": csrf(request),
+            "title": "Operator accounts",
+            "operators": rows[:size],
+            "page": page,
+            "has_next": len(rows) > size,
+            "roles": ROLES,
+        },
+    )
 
 
 @app.post("/operators/{username}")
-def operator_update(username: str, request: Request, action: str = Form(...),
-                    role: str = Form(""), csrf_token: str = Form(...),
-                    actor=Depends(admin_operator), db: Session = Depends(get_db)):
+def operator_update(
+    username: str,
+    request: Request,
+    action: str = Form(...),
+    role: str = Form(""),
+    csrf_token: str = Form(...),
+    actor=Depends(admin_operator),
+    db: Session = Depends(get_db),
+):
     verify_csrf(request, csrf_token)
     if not settings.managed_identity or settings.preview_mode:
         raise HTTPException(404)
     if action not in ("role", "disable", "enable", "revoke"):
         raise HTTPException(422, "Unsupported operator action.")
     if username == actor:
-        raise HTTPException(409, "Use sign out for your own session; another administrator must change your account.")
+        raise HTTPException(
+            409,
+            "Use sign out for your own session; another administrator must change your account.",
+        )
     try:
-        manage_account(db, username, action, role=role, actor=actor, protect_last_admin=True,
-                       administrator_token=request.session.get("identity_token"))
+        manage_account(
+            db,
+            username,
+            action,
+            role=role,
+            actor=actor,
+            protect_last_admin=True,
+            administrator_token=request.session.get("identity_token"),
+        )
     except PermissionError:
         db.rollback()
         request.session.clear()
-        raise HTTPException(403, "Administrator authorization changed. Sign in again.")
+        raise HTTPException(403, "Administrator authorization changed. Sign in again.") from None
     except ValueError as exc:
         db.rollback()
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     return RedirectResponse("/operators", status_code=303)
-
-
-
 
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(get_db)):
-    count = (
-        lambda model, *conditions: db.scalar(
-            select(func.count()).select_from(model).where(*conditions)
-        )
-        or 0
-    )
+    def count(model, *conditions):
+        return db.scalar(select(func.count()).select_from(model).where(*conditions)) or 0
+
     now = utcnow()
     recovery = recovery_counts(db, now)
     counts = {
         "orders": count(Order),
         "duplicates": count(Audit, Audit.event == "duplicate_delivery_ignored"),
-        "exceptions": count(
-            Approval, Approval.kind == "exception", Approval.status == "pending"
-        ),
+        "exceptions": count(Approval, Approval.kind == "exception", Approval.status == "pending"),
         "approvals": count(Approval, Approval.status == "pending"),
         "success": db.scalar(
-            select(func.count()).select_from(ActionExecution).join(
+            select(func.count())
+            .select_from(ActionExecution)
+            .join(
                 Approval,
                 ActionExecution.idempotency_key == literal("approval:") + cast(Approval.id, String),
-            ).where(
+            )
+            .where(
                 ActionExecution.state == "succeeded",
                 Approval.status == "approved",
                 Approval.execution_status == "succeeded",
             )
-        ) or 0,
+        )
+        or 0,
         "failures": recovery["total"] - recovery["pending"],
         "queued": count(Delivery, Delivery.status == "received")
         + count(Case, Case.status == "queued")
@@ -532,7 +620,8 @@ def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(g
         + count(Approval, Approval.execution_status == "exhausted")
     )
     counts["exhausted_actions"] = count(
-        Approval, Approval.replacement_approval_id.is_(None),
+        Approval,
+        Approval.replacement_approval_id.is_(None),
         Approval.execution_status == "exhausted",
     )
     counts["needs_operator"] = (
@@ -554,9 +643,7 @@ def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(g
         ),
     )
     counts["case_recovery"] = count(Case, Case.status.in_(["failed", "exhausted"]))
-    counts["delivery_recovery"] = count(
-        Delivery, Delivery.status.in_(["failed", "exhausted"])
-    )
+    counts["delivery_recovery"] = count(Delivery, Delivery.status.in_(["failed", "exhausted"]))
     counts["pending_decisions"] = recovery["pending"]
     counts["scheduled_actions"] = recovery["waiting"]
     counts["eligible_actions"] = recovery["eligible"]
@@ -567,14 +654,18 @@ def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(g
         (
             as_utc(value)
             for value in (
-                db.scalar(select(func.min(Delivery.received_at)).where(Delivery.status == "received")),
+                db.scalar(
+                    select(func.min(Delivery.received_at)).where(Delivery.status == "received")
+                ),
                 db.scalar(select(func.min(Case.created_at)).where(Case.status == "queued")),
             )
             if value is not None
         ),
         default=None,
     )
-    counts["oldest_queue_minutes"] = max(0, int((now - oldest).total_seconds() // 60)) if oldest else None
+    counts["oldest_queue_minutes"] = (
+        max(0, int((now - oldest).total_seconds() // 60)) if oldest else None
+    )
     done = db.execute(
         select(Delivery.received_at, Delivery.processed_at)
         .where(Delivery.processed_at.is_not(None))
@@ -583,8 +674,7 @@ def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(g
     ).all()
     counts["avg_seconds"] = (
         round(
-            sum((as_utc(end) - as_utc(start)).total_seconds() for start, end in done)
-            / len(done),
+            sum((as_utc(end) - as_utc(start)).total_seconds() for start, end in done) / len(done),
             2,
         )
         if done
@@ -599,9 +689,7 @@ def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(g
             "actor": actor,
             "csrf": csrf(request),
             "counts": counts,
-            "orders": db.scalars(
-                select(Order).order_by(Order.id.desc()).limit(5)
-            ).all(),
+            "orders": db.scalars(select(Order).order_by(Order.id.desc()).limit(5)).all(),
             "approvals": db.scalars(
                 select(Approval)
                 .where(Approval.status == "pending")
@@ -646,15 +734,19 @@ def recovery_workspace(
             "total": total,
             "previous": "?" + urlencode({**params, "page": page - 1}),
             "next": "?" + urlencode({**params, "page": page + 1}),
-            "record_query": urlencode({"from_queue": "recovery", "q": q, "status": category, "page": page}),
+            "record_query": urlencode(
+                {"from_queue": "recovery", "q": q, "status": category, "page": page}
+            ),
         },
     )
 
 
 @app.get("/demo", response_class=HTMLResponse)
 def guided_demo_home(
-    request: Request, page: int = Query(1, ge=1),
-    actor=Depends(operator), db: Session = Depends(get_db)
+    request: Request,
+    page: int = Query(1, ge=1),
+    actor=Depends(operator),
+    db: Session = Depends(get_db),
 ):
     preview_scenarios_query = (
         select(Approval)
@@ -662,22 +754,23 @@ def guided_demo_home(
         .where(Approval.replacement_approval_id.is_(None), Case.correlation_id.like("preview:%"))
     )
     preview_total = (
-        db.scalar(select(func.count()).select_from(preview_scenarios_query.subquery())) or 0
-    ) if settings.preview_mode else 0
+        (db.scalar(select(func.count()).select_from(preview_scenarios_query.subquery())) or 0)
+        if settings.preview_mode
+        else 0
+    )
     preview_pages = max(1, ceil(preview_total / 12))
     page = min(page, preview_pages)
     preview_examples = (
         db.scalars(
-            preview_scenarios_query
-            .order_by(Approval.id.desc())
-            .offset((page - 1) * 12)
-            .limit(12)
+            preview_scenarios_query.order_by(Approval.id.desc()).offset((page - 1) * 12).limit(12)
         ).all()
         if settings.preview_mode
         else []
     )
     preview_reconciliations = latest_reconciliations(db, [item.id for item in preview_examples])
-    preview_related_uncertain = unresolved_related_approvals(db, [item.id for item in preview_examples])
+    preview_related_uncertain = unresolved_related_approvals(
+        db, [item.id for item in preview_examples]
+    )
     preview_related_completed = related_approval_ids(
         db, [item.id for item in preview_examples], ("succeeded", "reconciled_completed")
     )
@@ -718,7 +811,7 @@ def preview_scenario_create(
     try:
         approval = start_preview_scenario(db, scenario, actor)
     except ValueError as exc:
-        raise HTTPException(422, str(exc))
+        raise HTTPException(422, str(exc)) from exc
     return RedirectResponse(f"/demo/scenarios/{approval.id}", status_code=303)
 
 
@@ -744,11 +837,18 @@ def preview_scenario_detail(
         raise HTTPException(404, "Synthetic scenario not found")
     view = build_scenario_view(db, scenario)
     return templates.TemplateResponse(
-        request, "demo_scenario.html",
-        {"request": request, "actor": actor, "csrf": csrf(request),
-         "title": f"Scenario · {scenario['name'].title()}", "scenario": scenario,
-         **view},
+        request,
+        "demo_scenario.html",
+        {
+            "request": request,
+            "actor": actor,
+            "csrf": csrf(request),
+            "title": f"Scenario · {scenario['name'].title()}",
+            "scenario": scenario,
+            **view,
+        },
     )
+
 
 @app.post("/demo/start")
 def guided_demo_start(
@@ -812,9 +912,7 @@ def guided_demo_records(delivery, db):
                 Approval.proposed_action == "review_delayed_order",
             )
         )
-        case = db.scalar(
-            select(Case).where(Case.request_key == f"guided-support:{delivery.id}")
-        )
+        case = db.scalar(select(Case).where(Case.request_key == f"guided-support:{delivery.id}"))
         if case:
             reply = db.scalar(
                 select(Approval).where(
@@ -848,9 +946,7 @@ def guided_demo(
     delivery = db.get(Delivery, delivery_id)
     if not delivery or not delivery.webhook_id.startswith("guided-"):
         raise HTTPException(404, "Guided demo run not found")
-    order, exception, case, reply, automatic_work_pending = guided_demo_records(
-        delivery, db
-    )
+    order, exception, case, reply, automatic_work_pending = guided_demo_records(delivery, db)
     source_created = order.created_at if order else parse_dt(delivery.payload.get("created_at"))
     order_age_hours = max(0, int((utcnow() - as_utc(source_created)).total_seconds() // 3600))
     return templates.TemplateResponse(
@@ -881,7 +977,7 @@ def guided_demo_support(
     message: str = Form(...),
     csrf_token: str = Form(...),
     actor=Depends(admin_operator),
-    db: Session=Depends(get_db),
+    db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
     delivery = db.get(Delivery, delivery_id)
@@ -899,10 +995,13 @@ def guided_demo_support(
             message,
             order.order_number,
             order.email,
-            request_key=f"guided-support:{delivery.id}", actor=actor,
+            request_key=f"guided-support:{delivery.id}",
+            actor=actor,
         )
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "This guided run already has a different support inquiry.")
+        raise HTTPException(
+            409, "This guided run already has a different support inquiry."
+        ) from None
     return RedirectResponse(f"/demo/{delivery.id}", status_code=303)
 
 
@@ -913,7 +1012,7 @@ def guided_demo_run_workflow(
     request: Request,
     csrf_token: str = Form(...),
     actor=Depends(admin_operator),
-    db: Session=Depends(get_db),
+    db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
     if settings.preview_mode:
@@ -958,7 +1057,9 @@ def guided_demo_run_workflow(
                 }
             )
         )
-        raise HTTPException(503, "n8n did not respond. Check its health, then retry this step.")
+        raise HTTPException(
+            503, "n8n did not respond. Check its health, then retry this step."
+        ) from None
     return RedirectResponse(f"/demo/{delivery.id}", status_code=303)
 
 
@@ -983,7 +1084,16 @@ def queue_page(
             Case,
             Case.status,
             [cast(Case.id, String), Case.customer_email, Case.category, Case.order_ref],
-            ["queued", "needs_review", "resolved_mock", "failed", "exhausted", "recovery", "scheduled", "eligible"],
+            [
+                "queued",
+                "needs_review",
+                "resolved_mock",
+                "failed",
+                "exhausted",
+                "recovery",
+                "scheduled",
+                "eligible",
+            ],
         ),
         "approvals": (
             Approval,
@@ -1024,20 +1134,27 @@ def queue_page(
     model, state, fields, options = configs[section]
     conditions = []
     if section == "failures":
-        conditions.extend([
-            state.in_(["failed", "retryable", "exhausted", "ambiguous", "evidence_changed", "invalid_action"]),
-            Approval.replacement_approval_id.is_(None),
-        ])
+        conditions.extend(
+            [
+                state.in_(
+                    [
+                        "failed",
+                        "retryable",
+                        "exhausted",
+                        "ambiguous",
+                        "evidence_changed",
+                        "invalid_action",
+                    ]
+                ),
+                Approval.replacement_approval_id.is_(None),
+            ]
+        )
     if q:
         conditions.append(
             or_(
                 *[
                     field.ilike(
-                        "%"
-                        + q.replace("\\", "\\\\")
-                        .replace("%", "\\%")
-                        .replace("_", "\\_")
-                        + "%",
+                        "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",
                         escape="\\",
                     )
                     for field in fields
@@ -1049,7 +1166,12 @@ def queue_page(
         if status == "scheduled":
             conditions.extend([state.in_(["retryable", "queued"]), Approval.next_attempt_at > now])
         elif status == "eligible":
-            conditions.extend([state.in_(["retryable", "queued"]), or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= now)])
+            conditions.extend(
+                [
+                    state.in_(["retryable", "queued"]),
+                    or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= now),
+                ]
+            )
         elif status == "stale":
             conditions.append(state == "evidence_changed")
         elif status == "uncertain":
@@ -1061,7 +1183,12 @@ def queue_page(
     elif status == "scheduled" and section in ("cases", "deliveries"):
         conditions.extend([state == "failed", model.next_attempt_at > now])
     elif status == "eligible" and section in ("cases", "deliveries"):
-        conditions.extend([state.in_(["failed", "queued", "received"]), or_(model.next_attempt_at.is_(None), model.next_attempt_at <= now)])
+        conditions.extend(
+            [
+                state.in_(["failed", "queued", "received"]),
+                or_(model.next_attempt_at.is_(None), model.next_attempt_at <= now),
+            ]
+        )
     elif status:
         conditions.append(state == status)
     total = db.scalar(select(func.count()).select_from(model).where(*conditions)) or 0
@@ -1071,11 +1198,7 @@ def queue_page(
     if section == "cases":
         query = query.options(selectinload(Case.order))
     rows = db.scalars(
-        query
-        .where(*conditions)
-        .order_by(model.id.desc())
-        .offset((page - 1) * 12)
-        .limit(12)
+        query.where(*conditions).order_by(model.id.desc()).offset((page - 1) * 12).limit(12)
     ).all()
     return templates.TemplateResponse(
         request,
@@ -1107,17 +1230,11 @@ def queue_page(
 
 
 def detail_response(kind, record_id, request, actor, db, status_code=200):
-    model = {"order": Order, "case": Case, "approval": Approval, "delivery": Delivery}[
-        kind
-    ]
+    model = {"order": Order, "case": Case, "approval": Approval, "delivery": Delivery}[kind]
     entity = db.get(model, record_id)
     if not entity:
         raise HTTPException(404, "Record not found")
-    title = (
-        f"Order {entity.order_number}"
-        if kind == "order"
-        else f"{kind.title()} #{entity.id}"
-    )
+    title = f"Order {entity.order_number}" if kind == "order" else f"{kind.title()} #{entity.id}"
     detail_query, back_url = record_navigation(request.query_params, kind)
     scenario_context = request.query_params.get("from_scenario", "")
     scenario_id = None
@@ -1126,7 +1243,11 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             scenario_id = int(scenario_context)
         else:
             detail_query, back_url = record_navigation(
-                {key: value for key, value in request.query_params.items() if key != "from_scenario"},
+                {
+                    key: value
+                    for key, value in request.query_params.items()
+                    if key != "from_scenario"
+                },
                 kind,
             )
     try:
@@ -1138,7 +1259,11 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
     except ValueError:
         related_page = 1
     journey = load_record_journey(
-        db, kind, entity, query=detail_query, page=journey_page,
+        db,
+        kind,
+        entity,
+        query=detail_query,
+        page=journey_page,
         related_page=related_page,
     )
     related = journey["related"]
@@ -1166,7 +1291,9 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
     own_action_execution = None
     if kind == "approval":
         subject = db.get(Order if entity.subject_type == "order" else Case, entity.subject_id)
-        current_order = subject if entity.subject_type == "order" else subject.order if subject else None
+        current_order = (
+            subject if entity.subject_type == "order" else subject.order if subject else None
+        )
         freshness_differences = approval_freshness_differences(db, entity)
         prior_execution = db.scalar(
             select(ActionExecution).where(
@@ -1177,17 +1304,25 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
         if prior_execution and prior_execution.state == "ambiguous":
             ambiguous_execution = prior_execution
             try:
-                reconciliation_history_page = int(request.query_params.get("reconciliation_page", "1"))
+                reconciliation_history_page = int(
+                    request.query_params.get("reconciliation_page", "1")
+                )
             except ValueError:
                 reconciliation_history_page = 1
-            (reconciliation_history, reconciliation_history_total,
-             reconciliation_history_page, reconciliation_history_pages) = execution_reconciliation_history(
+            (
+                reconciliation_history,
+                reconciliation_history_total,
+                reconciliation_history_page,
+                reconciliation_history_pages,
+            ) = execution_reconciliation_history(
                 db, prior_execution.id, reconciliation_history_page
             )
             reconciliation = db.scalar(
                 select(ExecutionReconciliation)
                 .where(ExecutionReconciliation.action_execution_id == prior_execution.id)
-                .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
+                .order_by(
+                    ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc()
+                )
                 .limit(1)
             )
             if reconciliation_history_pages > 1:
@@ -1201,22 +1336,33 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
         prior_blocking_execution = prior_terminal_execution(db, entity)
         if prior_blocking_execution:
             blocker_key = prior_blocking_execution.idempotency_key
-            if blocker_key.startswith("approval:") and blocker_key.removeprefix("approval:").isdigit():
+            if (
+                blocker_key.startswith("approval:")
+                and blocker_key.removeprefix("approval:").isdigit()
+            ):
                 prior_blocking_approval = db.get(
                     Approval, int(blocker_key.removeprefix("approval:"))
                 )
         refresh_blocked_by_execution = bool(
-            prior_execution and prior_execution.state in ("started", "succeeded", "ambiguous")
+            prior_execution
+            and prior_execution.state in ("started", "succeeded", "ambiguous")
             and not (reconciliation and reconciliation.outcome == "confirmed_not_executed")
         )
-        refresh_blocked_by_execution = refresh_blocked_by_execution or bool(prior_blocking_execution)
-        approval_history_total = db.scalar(
-            select(func.count()).select_from(Approval).where(
-                Approval.subject_type == entity.subject_type,
-                Approval.subject_id == entity.subject_id,
-                Approval.id != entity.id,
+        refresh_blocked_by_execution = refresh_blocked_by_execution or bool(
+            prior_blocking_execution
+        )
+        approval_history_total = (
+            db.scalar(
+                select(func.count())
+                .select_from(Approval)
+                .where(
+                    Approval.subject_type == entity.subject_type,
+                    Approval.subject_id == entity.subject_id,
+                    Approval.id != entity.id,
+                )
             )
-        ) or 0
+            or 0
+        )
         approval_history_pages = max(1, (approval_history_total + 19) // 20)
         try:
             approval_history_page = max(1, int(request.query_params.get("revision_page", "1")))
@@ -1235,30 +1381,40 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             .limit(20)
         ).all()
         latest_approval = db.scalar(
-            select(Approval).where(
+            select(Approval)
+            .where(
                 Approval.subject_type == entity.subject_type,
                 Approval.subject_id == entity.subject_id,
                 Approval.replacement_approval_id.is_(None),
-            ).order_by(Approval.revision.desc(), Approval.id.desc()).limit(1)
+            )
+            .order_by(Approval.revision.desc(), Approval.id.desc())
+            .limit(1)
         )
-        if latest_approval and latest_approval.id not in {entity.id, *(item.id for item in approval_history)}:
+        if latest_approval and latest_approval.id not in {
+            entity.id,
+            *(item.id for item in approval_history),
+        }:
             approval_history.append(latest_approval)
         prior_approval = db.scalar(
             select(Approval).where(Approval.replacement_approval_id == entity.id)
         )
         revisions = sorted([entity, *approval_history], key=lambda item: (item.revision, item.id))
         replacement_events = db.scalars(
-            select(Audit).where(
+            select(Audit)
+            .where(
                 Audit.entity_type == "approval",
                 Audit.entity_id.in_([item.id for item in revisions]),
                 Audit.event == "approval_replaced_with_fresh_evidence",
-            ).order_by(Audit.id.desc())
+            )
+            .order_by(Audit.id.desc())
         ).all()
         events_by_approval = {}
         for event in replacement_events:
             events_by_approval.setdefault(event.entity_id, event)
         prior_revisions = db.scalars(
-            select(Approval).where(Approval.replacement_approval_id.in_([item.id for item in revisions]))
+            select(Approval).where(
+                Approval.replacement_approval_id.in_([item.id for item in revisions])
+            )
         ).all()
         prior_by_new_revision = {item.replacement_approval_id: item.id for item in prior_revisions}
         approval_revision_rows = [
@@ -1321,7 +1477,9 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "subject": subject,
             "current_order": current_order,
             "freshness_differences": freshness_differences,
-            "freshness_comparison": approval_freshness_comparison(db, entity) if kind == "approval" else [],
+            "freshness_comparison": approval_freshness_comparison(db, entity)
+            if kind == "approval"
+            else [],
             "approval_history": approval_history,
             "approval_history_total": approval_history_total,
             "approval_history_page": approval_history_page,
@@ -1332,9 +1490,12 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "prior_blocking_approval": prior_blocking_approval,
             "prior_outcome_pending": bool(prior_blocking_execution),
             "prior_blocking_state": (
-                "reconciled_completed" if prior_blocking_approval
+                "reconciled_completed"
+                if prior_blocking_approval
                 and prior_blocking_approval.execution_status == "reconciled_completed"
-                else prior_blocking_execution.state if prior_blocking_execution else None
+                else prior_blocking_execution.state
+                if prior_blocking_execution
+                else None
             ),
             "refresh_blocked_by_execution": refresh_blocked_by_execution,
             "reconciliation": reconciliation,
@@ -1350,9 +1511,11 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "scenario_id": scenario_id,
             "refresh_supported": refresh_supported,
             "preview_can_demonstrate_blocked": settings.preview_mode
-            and kind == "approval" and entity.status == "pending"
+            and kind == "approval"
+            and entity.status == "pending"
             and (entity.kind, entity.subject_type, entity.proposed_action) not in ACTION_CONTRACTS
-            and not entity.replacement_approval_id and not refresh_blocked_by_execution,
+            and not entity.replacement_approval_id
+            and not refresh_blocked_by_execution,
         },
         status_code=status_code,
     )
@@ -1407,9 +1570,7 @@ def retry_delivery(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    delivery = db.scalar(
-        select(Delivery).where(Delivery.id == delivery_id).with_for_update()
-    )
+    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if not delivery:
         raise HTTPException(404)
     if delivery.status not in ("failed", "exhausted"):
@@ -1443,17 +1604,24 @@ def approval_decision(
         raise HTTPException(422, "invalid decision")
     try:
         decide_approval(
-            db, approval_id, decision, actor,
+            db,
+            approval_id,
+            decision,
+            actor,
             on_approved=execute_preview_approval if settings.preview_mode else None,
         )
     except LookupError:
-        raise HTTPException(404)
+        raise HTTPException(404) from None
     except ApprovalEvidenceStale:
         return detail_response("approval", approval_id, request, actor, db, status_code=409)
     except ValueError as exc:
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     scenario_id = request.query_params.get("from_scenario")
-    if settings.preview_mode and scenario_id and preview_scenario_contains(db, scenario_id, "approval", approval_id):
+    if (
+        settings.preview_mode
+        and scenario_id
+        and preview_scenario_contains(db, scenario_id, "approval", approval_id)
+    ):
         scenario = load_preview_scenario(db, scenario_id)
         return RedirectResponse(f"/demo/scenarios/{scenario['scenario_id']}", status_code=303)
     suffix, _ = record_navigation(request.query_params, "approval")
@@ -1472,12 +1640,13 @@ def refresh_approval_route(
     try:
         replacement = refresh_approval(db, approval_id, actor)
     except LookupError:
-        raise HTTPException(404)
+        raise HTTPException(404) from None
     except ValueError as exc:
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     candidate = request.query_params.get("from_scenario")
     if (
-        settings.preview_mode and candidate
+        settings.preview_mode
+        and candidate
         and preview_scenario_contains(db, candidate, "approval", replacement.id)
     ):
         scenario = load_preview_scenario(db, candidate)
@@ -1503,16 +1672,22 @@ def reconcile_approval_route(
         raise HTTPException(422, "Invalid reconciliation fields")
     try:
         reconcile_approval_execution(
-            db, approval_id, outcome, explanation, reference, actor,
+            db,
+            approval_id,
+            outcome,
+            explanation,
+            reference,
+            actor,
             synthetic=settings.preview_mode,
         )
     except LookupError:
-        raise HTTPException(404)
+        raise HTTPException(404) from None
     except ValueError as exc:
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     candidate = request.query_params.get("from_scenario") or scenario_id
     if (
-        settings.preview_mode and candidate
+        settings.preview_mode
+        and candidate
         and preview_scenario_contains(db, candidate, "approval", approval_id)
     ):
         scenario = load_preview_scenario(db, candidate)
@@ -1533,9 +1708,9 @@ def retry(
     try:
         queue_approval_retry(db, approval_id, actor)
     except LookupError:
-        raise HTTPException(404)
+        raise HTTPException(404) from None
     except ValueError as exc:
-        raise HTTPException(409, str(exc))
+        raise HTTPException(409, str(exc)) from exc
     suffix, _ = record_navigation(request.query_params, "approval")
     return RedirectResponse(f"/approvals/{approval_id}{suffix}", status_code=303)
 
@@ -1581,33 +1756,45 @@ def acknowledge_existing_delivery(db, existing, *, shop, topic, event_id, payloa
         same_payload = minimized_order_payload(existing.payload) == payload
     except (ValueError, TypeError, UnicodeError):
         same_payload = False
-    if (existing.shop_domain.lower() != shop or existing.topic != topic or not same_payload
-            or (existing.event_id and event_id and existing.event_id != event_id)):
-        audit(db, "delivery", existing.id, "delivery_id_conflict",
-              correlation_id=existing.webhook_id)
+    if (
+        existing.shop_domain.lower() != shop
+        or existing.topic != topic
+        or not same_payload
+        or (existing.event_id and event_id and existing.event_id != event_id)
+    ):
+        audit(
+            db, "delivery", existing.id, "delivery_id_conflict", correlation_id=existing.webhook_id
+        )
         db.commit()
         raise HTTPException(409, "Delivery ID already associated with different order input")
-    audit(db, "delivery", existing.id, "duplicate_delivery_ignored",
-          correlation_id=existing.webhook_id)
+    audit(
+        db,
+        "delivery",
+        existing.id,
+        "duplicate_delivery_ignored",
+        correlation_id=existing.webhook_id,
+    )
     db.commit()
     return JSONResponse({"received": True, "duplicate": True}, status_code=200)
 
 
 @app.post("/webhooks/shopify/orders")
-def shopify_order(request: Request, raw: bytes = Depends(webhook_body), db: Session = Depends(get_db)):
+def shopify_order(
+    request: Request, raw: bytes = Depends(webhook_body), db: Session = Depends(get_db)
+):
     # Database operations run in the sync worker pool, not on the ASGI event loop.
     if not verify_shopify(raw, request.headers.get("x-shopify-hmac-sha256")):
         raise HTTPException(401, "invalid webhook signature")
     try:
         payload = json.loads(raw)
     except (ValueError, RecursionError):
-        raise HTTPException(400, "invalid JSON")
+        raise HTTPException(400, "invalid JSON") from None
     if not isinstance(payload, dict):
         raise HTTPException(422, "Order payload must be an object")
     try:
         payload = minimized_order_payload(payload)
     except (ValueError, UnicodeError):
-        raise HTTPException(422, "Invalid order fields")
+        raise HTTPException(422, "Invalid order fields") from None
     webhook_id = request.headers.get("x-shopify-webhook-id", "")
     topic = request.headers.get("x-shopify-topic", "orders/create")
     shop = request.headers.get("x-shopify-shop-domain")
@@ -1616,22 +1803,25 @@ def shopify_order(request: Request, raw: bytes = Depends(webhook_body), db: Sess
     try:
         shop = canonical_shop_domain(shop or "")
     except ValueError:
-        raise HTTPException(400, "missing or invalid Shopify shop domain")
-    if (
-        settings.shopify_store_domain
-        and shop.lower() != settings.shopify_store_domain.lower()
-    ):
+        raise HTTPException(400, "missing or invalid Shopify shop domain") from None
+    if settings.shopify_store_domain and shop.lower() != settings.shopify_store_domain.lower():
         raise HTTPException(403, "unexpected Shopify shop")
     if topic not in ("orders/create", "orders/updated"):
         raise HTTPException(422, "unsupported Shopify topic")
     event_id = request.headers.get("x-shopify-event-id")
-    if not valid_text_fields(webhook_id, shop, event_id) or len(webhook_id) > 150 or len(shop) > 255 or (event_id and len(event_id) > 150):
+    if (
+        not valid_text_fields(webhook_id, shop, event_id)
+        or len(webhook_id) > 150
+        or len(shop) > 255
+        or (event_id and len(event_id) > 150)
+    ):
         raise HTTPException(422, "Invalid header length")
     shop = shop.lower()
     existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
     if existing:
-        return acknowledge_existing_delivery(db, existing, shop=shop, topic=topic,
-                                             event_id=event_id, payload=payload)
+        return acknowledge_existing_delivery(
+            db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
+        )
     delivery = Delivery(
         webhook_id=webhook_id,
         event_id=event_id,
@@ -1656,8 +1846,9 @@ def shopify_order(request: Request, raw: bytes = Depends(webhook_body), db: Sess
         db.rollback()
         existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
         if existing:
-            return acknowledge_existing_delivery(db, existing, shop=shop, topic=topic,
-                                                 event_id=event_id, payload=payload)
+            return acknowledge_existing_delivery(
+                db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
+            )
         raise
     db.refresh(delivery)
     return JSONResponse({"received": True, "delivery_id": delivery.id}, status_code=202)
@@ -1676,7 +1867,8 @@ def n8n_process(
 
 @app.post("/api/n8n/process-next")
 def n8n_next(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db),
+    x_n8n_secret: str | None = Header(default=None),
+    db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
 ):
     if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
@@ -1699,18 +1891,25 @@ def support_api(
 ):
     if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
         raise HTTPException(401)
-    if not data.message.strip() or not valid_text_fields(data.message, data.order_ref, data.email, data.request_key):
+    if not data.message.strip() or not valid_text_fields(
+        data.message, data.order_ref, data.email, data.request_key
+    ):
         raise HTTPException(422, "Invalid inquiry fields")
     try:
-        case = queue_support(db, data.message, data.order_ref, data.email, data.request_key, actor="integration")
+        case = queue_support(
+            db, data.message, data.order_ref, data.email, data.request_key, actor="integration"
+        )
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "request_key is already associated with different inquiry details")
+        raise HTTPException(
+            409, "request_key is already associated with different inquiry details"
+        ) from None
     return {"case_id": case.id, "status": case.status}
 
 
 @app.post("/api/n8n/triage-next")
 def triage_next(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db),
+    x_n8n_secret: str | None = Header(default=None),
+    db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
     mock_only: bool = Query(False),
 ):
@@ -1721,7 +1920,13 @@ def triage_next(
         return {"status": "disabled", "reason": "mock_only"}
     # External AI can take substantially longer than mock triage. Retain the
     # existing single-item behavior there until a separate capacity test.
-    return run_batch(db, 2, process_next_support, batch_size if settings.llm_mode == "mock" else 1, "needs_review")
+    return run_batch(
+        db,
+        2,
+        process_next_support,
+        batch_size if settings.llm_mode == "mock" else 1,
+        "needs_review",
+    )
 
 
 @app.post("/cases/{case_id}/retry")
@@ -1796,7 +2001,9 @@ def support_submit(
             db, message, order_ref or None, email or None, request_key=request_key, actor=actor
         )
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "This request key is already associated with different inquiry details.")
+        raise HTTPException(
+            409, "This request key is already associated with different inquiry details."
+        ) from None
     return RedirectResponse(f"/cases/{case.id}", status_code=303)
 
 
@@ -1836,9 +2043,7 @@ def demo_order(
 
 
 @app.post("/api/n8n/delayed-exceptions")
-def scan_delayed(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)
-):
+def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)):
     if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
         raise HTTPException(401)
     scanned, new_exceptions, delayed_scan_has_more = scan_delayed_orders(db)
@@ -1850,9 +2055,7 @@ def scan_delayed(
         .where(
             Approval.status == "approved",
             Approval.execution_status.in_(["queued", "retryable"]),
-            or_(
-                Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= utcnow()
-            ),
+            or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= utcnow()),
         )
         .order_by(Approval.id)
         .limit(20)
@@ -1896,7 +2099,9 @@ def scan_delayed(
 
 @app.exception_handler(HTTPException)
 async def http_error(request, exc):
-    if not request.url.path.startswith(("/api/", "/webhooks/")) and "text/html" in request.headers.get("accept", ""):
+    if not request.url.path.startswith(
+        ("/api/", "/webhooks/")
+    ) and "text/html" in request.headers.get("accept", ""):
         if exc.status_code == 401:
             return RedirectResponse("/login", 303)
         return templates.TemplateResponse(
@@ -1919,13 +2124,27 @@ async def http_error(request, exc):
 @app.exception_handler(OperationalError)
 async def database_error(request, exc):
     # Never expose connection strings, SQL parameters or customer records.
-    log.warning(json.dumps({"event": "database_unavailable", "correlation_id": getattr(request.state, "correlation_id", None)}))
-    return await http_error(request, HTTPException(503, "Database temporarily unavailable. Try again later.", headers={"Retry-After": "5"}))
+    log.warning(
+        json.dumps(
+            {
+                "event": "database_unavailable",
+                "correlation_id": getattr(request.state, "correlation_id", None),
+            }
+        )
+    )
+    return await http_error(
+        request,
+        HTTPException(
+            503, "Database temporarily unavailable. Try again later.", headers={"Retry-After": "5"}
+        ),
+    )
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request, exc):
-    if not request.url.path.startswith(("/api/", "/webhooks/")) and "text/html" in request.headers.get("accept", ""):
+    if not request.url.path.startswith(
+        ("/api/", "/webhooks/")
+    ) and "text/html" in request.headers.get("accept", ""):
         return templates.TemplateResponse(
             request,
             "error.html",
@@ -1952,18 +2171,38 @@ async def request_log(request, call_next):
     try:
         response = await call_next(request)
     except Exception as exc:
-        if not settings.managed_identity or os.environ.get("POPIFY_ENV", "production").lower() != "production":
+        if (
+            not settings.managed_identity
+            or os.environ.get("POPIFY_ENV", "production").lower() != "production"
+        ):
             raise
         # Do not let production ASGI exception logging expose request values,
         # SQL parameters or integration payloads. Preserve type and trace ID.
-        log.error(json.dumps({"event": "unexpected_request_failure", "correlation_id": correlation,
-                             "error_type": type(exc).__name__}))
+        log.error(
+            json.dumps(
+                {
+                    "event": "unexpected_request_failure",
+                    "correlation_id": correlation,
+                    "error_type": type(exc).__name__,
+                }
+            )
+        )
         message = "The request could not be completed. Check its recorded state before retrying."
-        if not request.url.path.startswith(("/api/", "/webhooks/")) and "text/html" in request.headers.get("accept", ""):
-            response = templates.TemplateResponse(request, "error.html", {
-                "request": request, "title": "Request unavailable", "message": message,
-                "actor": None, "correlation_id": correlation,
-            }, status_code=500)
+        if not request.url.path.startswith(
+            ("/api/", "/webhooks/")
+        ) and "text/html" in request.headers.get("accept", ""):
+            response = templates.TemplateResponse(
+                request,
+                "error.html",
+                {
+                    "request": request,
+                    "title": "Request unavailable",
+                    "message": message,
+                    "actor": None,
+                    "correlation_id": correlation,
+                },
+                status_code=500,
+            )
         else:
             response = JSONResponse({"detail": message}, status_code=500)
     response.headers["X-Correlation-ID"] = correlation
@@ -1971,7 +2210,10 @@ async def request_log(request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "same-origin"
     response.headers["Cache-Control"] = "no-store"
-    if settings.managed_identity and os.environ.get("POPIFY_ENV", "production").lower() == "production":
+    if (
+        settings.managed_identity
+        and os.environ.get("POPIFY_ENV", "production").lower() == "production"
+    ):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
             "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"

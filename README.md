@@ -240,6 +240,8 @@ For authenticated integration intake, POST a JSON inquiry to `/api/support` with
 
 ## Verification
 
+Every pull request also runs a `static-checks` CI job: ruff lint and format, mypy on the application modules, a coverage floor, and `pip check`. The operator console exposes `/health` (liveness), `/ready` (database readiness; 503 when the database is unreachable), and a content-free Prometheus text `/metrics` (aggregate counts only, no customer or record data).
+
 ```sh
 python -m pip install -r requirements-test.lock -e '.[test]'
 python -m scripts.verify local                 # behavior suite and workflow exports

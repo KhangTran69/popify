@@ -70,12 +70,9 @@ def run():
         db.commit()
         delivery_id = d.id
     with (
-        httpx.Client(
-            base_url="http://localhost:8000", timeout=65, follow_redirects=True
-        ) as api,
+        httpx.Client(base_url="http://localhost:8000", timeout=65, follow_redirects=True) as api,
         httpx.Client(base_url="http://n8n:5678", timeout=65) as n8n,
     ):
-
         # Drain at most 50 queued items so existing work is preserved.
         for _ in range(50):
             _trigger_workflow(n8n, "orders/process")
@@ -83,9 +80,7 @@ def run():
                 if db.get(Delivery, delivery_id).status == "processed":
                     break
         else:
-            raise RuntimeError(
-                "Demo order did not reach processed state within 50 runs"
-            )
+            raise RuntimeError("Demo order did not reach processed state within 50 runs")
         _trigger_workflow(n8n, "exceptions/scan")
         key = "demo-support-" + run_id
         response = api.post(
@@ -131,10 +126,7 @@ def run():
                 )
             )
             approval_id = approval.id
-            assert (
-                approval.status == "pending"
-                and approval.execution_status == "not_started"
-            )
+            assert approval.status == "pending" and approval.execution_status == "not_started"
             exception = db.scalar(
                 select(Approval).where(
                     Approval.subject_type == "order", Approval.subject_id == order_id

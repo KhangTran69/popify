@@ -54,15 +54,24 @@ class Settings(BaseSettings):
     retry_base_seconds: int = Field(default=30, ge=1, le=3600)
     mock_retry_after_seconds: int = Field(default=0, ge=0, le=86400)
     store_policies: dict[str, str] = DEFAULT_STORE_POLICIES.copy()
+
     @field_validator("operator_origin")
     @classmethod
     def validate_operator_origin(cls, value):
         if not value:
             return ""
         parsed = urlsplit(value)
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
-                or parsed.password is not None or parsed.path or parsed.query or parsed.fragment
-                or any(ch.isspace() for ch in value) or value != "https://" + parsed.netloc):
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or any(ch.isspace() for ch in value)
+            or value != "https://" + parsed.netloc
+        ):
             raise ValueError("OPERATOR_ORIGIN must be an HTTPS origin without a path")
         # Accessing port also rejects malformed or out-of-range port numbers.
         port = parsed.port
@@ -80,7 +89,9 @@ class Settings(BaseSettings):
     def validate_store_policies(self):
         expected = {"refund", "cancellation", "damaged_item", "order_status", "other"}
         if set(self.store_policies) != expected:
-            raise ValueError("STORE_POLICIES must define refund, cancellation, damaged_item, order_status, and other")
+            raise ValueError(
+                "STORE_POLICIES must define refund, cancellation, damaged_item, order_status, and other"
+            )
         if any(not value.strip() or len(value) > 2000 for value in self.store_policies.values()):
             raise ValueError("Each STORE_POLICIES entry must contain 1 to 2000 characters")
         return self

@@ -88,16 +88,14 @@ def validate() -> int:
         errors = sorted(validator.iter_errors(workflow), key=lambda e: list(e.path))
         assert not errors, f"{path}: workflow violates JSON schema: {errors[0].message}"
 
-        worker_nodes = [
-            n for n in workflow["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"
-        ]
+        worker_nodes = [n for n in workflow["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"]
         assert worker_nodes, f"{path}: no httpRequest worker node to smoke-load"
         for node in worker_nodes:
             url = node["parameters"]["url"].split("?", 1)[0]
             api_path = "/api/" + url.split("/api/", 1)[1]
-            assert (
-                api_path in registered
-            ), f"{path}: worker '{node['name']}' targets unregistered route {api_path}"
+            assert api_path in registered, (
+                f"{path}: worker '{node['name']}' targets unregistered route {api_path}"
+            )
 
         print(f"{path}: JSON schema ok; smoke-loaded {len(worker_nodes)} worker node(s)")
 

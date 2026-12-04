@@ -4,7 +4,13 @@ from scripts.check_operations import alert_transitions, main, update_state
 
 
 def snapshot(*codes, status="attention"):
-    return {"status": status, "alerts": [{"code": code, "severity": "warning", "message": "Synthetic", "action": "Inspect"} for code in codes]}
+    return {
+        "status": status,
+        "alerts": [
+            {"code": code, "severity": "warning", "message": "Synthetic", "action": "Inspect"}
+            for code in codes
+        ],
+    }
 
 
 def test_deduplicates_and_reminds_and_resolves():
@@ -19,7 +25,9 @@ def test_deduplicates_and_reminds_and_resolves():
 
 
 def test_unavailable_does_not_falsely_resolve_business_alerts():
-    state, events = alert_transitions({"orders_overdue": 100}, snapshot("database_unavailable", status="unavailable"), 120, 60)
+    state, events = alert_transitions(
+        {"orders_overdue": 100}, snapshot("database_unavailable", status="unavailable"), 120, 60
+    )
     assert state == {"orders_overdue": 100, "database_unavailable": 120}
     assert len(events) == 1 and events[0]["code"] == "database_unavailable"
     state, events = alert_transitions(state, snapshot("orders_overdue"), 130, 60)
@@ -37,8 +45,10 @@ def test_private_atomic_state_file(tmp_path):
 
 def test_unavailable_exit_does_not_leak_exception(monkeypatch, capsys):
     from scripts import check_operations
+
     def unavailable():
         raise RuntimeError("private connection details")
+
     monkeypatch.setattr(check_operations, "SessionLocal", unavailable)
     assert main([]) == 2
     result = capsys.readouterr().out
@@ -48,6 +58,7 @@ def test_unavailable_exit_does_not_leak_exception(monkeypatch, capsys):
 
 def test_durable_outbox_replays_until_acknowledged(tmp_path):
     from scripts.check_operations import update_outbox
+
     path = tmp_path / "outbox.json"
     first = update_outbox(path, snapshot("orders_overdue"))
     assert first[0]["transition"] == "opened"
@@ -65,6 +76,7 @@ def test_outbox_full_does_not_discard_unacknowledged_events(tmp_path, monkeypatc
     import pytest
 
     from scripts import check_operations as monitor
+
     monkeypatch.setattr(monitor, "MAX_PENDING_EVENTS", 1)
     path = tmp_path / "outbox.json"
     first = monitor.update_outbox(path, snapshot("orders_overdue"))
@@ -79,10 +91,13 @@ def test_outbox_full_does_not_discard_unacknowledged_events(tmp_path, monkeypatc
 
 def test_ack_command_is_independent_of_database(tmp_path, monkeypatch, capsys):
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     event = monitor.update_outbox(path, snapshot("orders_overdue"))[0]
+
     def unavailable():
         raise AssertionError("ack must not contact database")
+
     monkeypatch.setattr(monitor, "SessionLocal", unavailable)
     assert monitor.main(["--outbox-file", str(path), "--ack-event", event["event_id"]]) == 0
     assert json.loads(capsys.readouterr().out)["pending_count"] == 0
@@ -92,6 +107,7 @@ def test_healthy_snapshot_with_pending_delivery_is_not_clear(tmp_path, monkeypat
     from contextlib import nullcontext
 
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     monitor.update_outbox(path, snapshot("orders_overdue"))
     monkeypatch.setattr(monitor, "SessionLocal", lambda: nullcontext(None))
@@ -108,11 +124,11 @@ def test_healthy_snapshot_with_pending_delivery_is_not_clear(tmp_path, monkeypat
     assert json.loads(capsys.readouterr().out)["handoff"]["status"] == "clear"
 
 
-
 def test_relay_can_drain_full_outbox_without_database(tmp_path, monkeypatch, capsys):
     from contextlib import nullcontext
 
     from scripts import check_operations as monitor
+
     monkeypatch.setattr(monitor, "MAX_PENDING_EVENTS", 1)
     path = tmp_path / "outbox.json"
     first = monitor.update_outbox(path, snapshot("orders_overdue"))
@@ -126,6 +142,7 @@ def test_relay_can_drain_full_outbox_without_database(tmp_path, monkeypatch, cap
 
     def unavailable():
         raise AssertionError("listing must not contact database")
+
     monkeypatch.setattr(monitor, "SessionLocal", unavailable)
     assert monitor.main(["--outbox-file", str(path), "--list-pending"]) == 1
     listed = json.loads(capsys.readouterr().out)
@@ -142,6 +159,7 @@ def test_relay_can_drain_full_outbox_without_database(tmp_path, monkeypatch, cap
 
 def test_missing_or_invalid_relay_state(tmp_path, capsys):
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     assert monitor.main(["--outbox-file", str(path), "--list-pending"]) == 0
     assert not path.exists()
@@ -153,10 +171,13 @@ def test_missing_or_invalid_relay_state(tmp_path, capsys):
     assert path.read_bytes() == before
 
 
-def test_overdue_alert_delivery_escalates_even_when_business_is_healthy(tmp_path, monkeypatch, capsys):
+def test_overdue_alert_delivery_escalates_even_when_business_is_healthy(
+    tmp_path, monkeypatch, capsys
+):
     from contextlib import nullcontext
 
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     monkeypatch.setattr(monitor.time, "time", lambda: 1000)
     original = monitor.update_outbox(path, snapshot("orders_overdue"))
@@ -184,6 +205,7 @@ def test_monitor_rejects_insecure_state_directory_and_files(tmp_path):
     import pytest
 
     from scripts.check_operations import update_outbox
+
     directory = tmp_path / "state"
     directory.mkdir(mode=0o755)
     path = directory / "outbox.json"
@@ -214,6 +236,7 @@ def test_oversized_state_write_preserves_readable_outbox(tmp_path):
     import pytest
 
     from scripts.check_operations import update_outbox
+
     path = tmp_path / "outbox.json"
     first = update_outbox(path, snapshot("orders_overdue"))
     before = path.read_bytes()
@@ -225,8 +248,11 @@ def test_oversized_state_write_preserves_readable_outbox(tmp_path):
     assert update_outbox(path) == first
 
 
-def test_overlapping_poll_does_not_collect_or_publish_and_relay_can_drain(tmp_path, monkeypatch, capsys):
+def test_overlapping_poll_does_not_collect_or_publish_and_relay_can_drain(
+    tmp_path, monkeypatch, capsys
+):
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     original = monitor.update_outbox(path, snapshot("orders_overdue"))
     before = path.read_bytes()
@@ -249,6 +275,7 @@ def test_overlapping_poll_does_not_collect_or_publish_and_relay_can_drain(tmp_pa
 
 def test_busy_state_lock_fails_without_mutating_outbox(tmp_path, monkeypatch, capsys):
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     monitor.update_outbox(path, snapshot("orders_overdue"))
     before = path.read_bytes()
@@ -262,6 +289,7 @@ def test_busy_state_lock_fails_without_mutating_outbox(tmp_path, monkeypatch, ca
 
 def test_null_state_is_corruption_not_an_empty_outbox(tmp_path, capsys):
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     path.write_text("null")
     path.chmod(0o600)
@@ -274,6 +302,7 @@ def test_duplicate_json_keys_and_unknown_fields_preserve_outbox(tmp_path):
     import pytest
 
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     event = monitor.update_outbox(path, snapshot("orders_overdue"))[0]
     valid = path.read_text()
@@ -295,6 +324,7 @@ def test_duplicate_snapshot_codes_do_not_modify_existing_outbox(tmp_path):
     import pytest
 
     from scripts import check_operations as monitor
+
     path = tmp_path / "outbox.json"
     monitor.update_outbox(path, snapshot("orders_overdue"))
     before = path.read_bytes()
