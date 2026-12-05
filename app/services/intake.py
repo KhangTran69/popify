@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import bound_worker_lock_wait
+from app.metrics import record_queue_wait
 from app.models import Delivery, Order, utcnow
 from app.privacy import minimized_order_payload
 from app.services.common import as_utc, audit, parse_dt
@@ -55,6 +56,11 @@ def process_delivery(db: Session, delivery_id: int):
     if delivery.next_attempt_at and as_utc(delivery.next_attempt_at) > utcnow():
         return {"status": "deferred"}
     attempts_before = delivery.attempts
+    if attempts_before == 0 and delivery.received_at is not None:
+        record_queue_wait(
+            "orders",
+            max(0.0, (utcnow() - as_utc(delivery.received_at)).total_seconds()),
+        )
     delivery.attempts += 1
     try:
         data = normalize_order(delivery.payload, delivery.shop_domain)

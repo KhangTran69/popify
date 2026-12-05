@@ -11,9 +11,10 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import bound_worker_lock_wait
 from app.integrations import generate_support_content
+from app.metrics import record_queue_wait
 from app.models import Case, Order, utcnow
 from app.services.approvals import create_approval
-from app.services.common import audit
+from app.services.common import as_utc, audit
 from app.services.execution import retry_delay
 
 log = logging.getLogger("commerceops")
@@ -182,6 +183,11 @@ def _same_support_request(case, message, order_ref, email):
 def process_support(db, case):
     case_id = case.id
     attempts_before = case.attempts
+    if attempts_before == 0 and case.created_at is not None:
+        record_queue_wait(
+            "support",
+            max(0.0, (utcnow() - as_utc(case.created_at)).total_seconds()),
+        )
     case.attempts += 1
     try:
         bound_worker_lock_wait(db)

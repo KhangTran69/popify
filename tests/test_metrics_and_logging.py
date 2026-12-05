@@ -39,3 +39,27 @@ def test_production_logging_renders_single_json_line():
     parsed = json.loads(formatter.format(record))
     assert parsed["level"] == "WARNING" and parsed["message"] == "boom"
     assert parsed["logger"] == "commerceops" and "timestamp" in parsed
+
+
+def test_queue_wait_histogram_is_cumulative():
+    from app.metrics import record_queue_wait, render
+
+    record_queue_wait("hist-test", 0.5)
+    record_queue_wait("hist-test", 200)
+    body = render()
+    assert "# TYPE commerceops_queue_wait_seconds histogram" in body
+    assert 'commerceops_queue_wait_seconds_bucket{kind="hist-test",le="1"} 1' in body
+    assert 'commerceops_queue_wait_seconds_bucket{kind="hist-test",le="120"} 1' in body
+    assert 'commerceops_queue_wait_seconds_bucket{kind="hist-test",le="300"} 2' in body
+    assert 'commerceops_queue_wait_seconds_bucket{kind="hist-test",le="+Inf"} 2' in body
+    assert 'commerceops_queue_wait_seconds_sum{kind="hist-test"} 200.5' in body
+    assert 'commerceops_queue_wait_seconds_count{kind="hist-test"} 2' in body
+
+
+def test_queue_wait_clamps_clock_skew_to_zero():
+    from app.metrics import record_queue_wait, render
+
+    record_queue_wait("clock-skew-test", -5)
+    body = render()
+    assert 'commerceops_queue_wait_seconds_bucket{kind="clock-skew-test",le="1"} 1' in body
+    assert 'commerceops_queue_wait_seconds_sum{kind="clock-skew-test"} 0' in body
