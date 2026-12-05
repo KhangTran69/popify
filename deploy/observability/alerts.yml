@@ -1,0 +1,24 @@
+groups:
+  - name: popify-api
+    rules:
+      - alert: PopifyApiDown
+        expr: 'up{job="popify-api"} == 0'
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: popify-api has been unreachable for 2 minutes.
+      - alert: PopifyHttp5xxRatioHigh
+        expr: 'sum(rate(commerceops_http_requests_total{status=~"5.."}[5m])) / sum(rate(commerceops_http_requests_total[5m])) > 0.05'
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 5% of API requests returned 5xx for 10 minutes.
+      - alert: PopifyQueueWaitP95High
+        expr: 'histogram_quantile(0.95, sum(rate(commerceops_queue_wait_seconds_bucket[10m])) by (le, kind)) > 120'
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: Queue wait p95 exceeds the 120-second objective for 10 minutes.

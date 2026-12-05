@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: popify-api
+    metrics_path: /metrics
+    # `api` is the private Compose service name, not a public host. Scrape
+    # /metrics only from the private network; never expose it through the
+    # public webhook ingress.
+    static_configs:
+      - targets: ["api:8000"]

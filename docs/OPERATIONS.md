@@ -13,6 +13,10 @@ PoPify remains mock-only and single-store. No production deployment is authorize
 - New signed webhook deliveries persist an allowlist of order fields used by PoPify. Full addresses, line items and unrelated notes are excluded. Historical records and approval snapshots are not rewritten. Email, support text and audit evidence remain personal data; establish retention, access and deletion procedures before real data use. OpenAI requests now set store=false; this does not promise zero provider retention or complete anonymization.
 - Before staging, verify managed identity and role changes, login limits with trusted proxy configuration, TLS, private worker access, request timeouts, distributed ingress traffic controls, accessible workflows, restore objectives and workload measurements. Do not expose the local n8n editor. Before real data, approve retention, backup encryption and privacy procedures. Before provider execution, verify provider-specific idempotency and reconciliation. All live actions stay disabled.
 
+### Metrics and alert rules
+
+Scrape `/metrics` only from the private network; never expose it through the public webhook ingress. The Prometheus scrape and alert files in `deploy/observability/` encode the 120-second p95 queue-wait objective. Counters and histograms are per process and reset when the API restarts.
+
 ## Single-replica constraint
 
 Several protections live in the API process itself and are correct only while exactly one API instance serves traffic:
