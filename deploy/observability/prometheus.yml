@@ -1,8 +1,8 @@
 global:
   scrape_interval: 15s
 
-# Rule paths resolve relative to this config file (or Prometheus's working
-# directory), so alerts.yml sits next to the loaded configuration.
+# Rule paths resolve relative to this config file's directory, so alerts.yml
+# sits next to the loaded configuration.
 rule_files:
   - alerts.yml
 
