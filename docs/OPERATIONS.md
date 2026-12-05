@@ -2,6 +2,8 @@
 
 PoPify remains mock-only and single-store. No production deployment is authorized by this repository.
 
+## Operating checks
+
 - GET /live checks application liveness; GET /ready checks order schema access and an active managed admin where applicable. /health retains its existing database health contract. Readiness is not an end-to-end n8n availability assertion.
 - GET /api/ops/status requires an authenticated operator and reports counts, oldest queue age, uncertain approvals and recent persisted worker polls. It contains no customer payloads. A stale poll does not prove the n8n process is down. Poll it through a protected monitor, not a public endpoint.
 - Alert on sustained 503 responses, stale worker polls (three minutes), queue growth, oldest-item age, database pressure and unresolved ambiguous actions. Proposed pilot objectives: p95 webhook acknowledgement <=500 ms and normal queue waiting <=120 seconds under an agreed representative workload. Measure both independently.
@@ -10,6 +12,24 @@ PoPify remains mock-only and single-store. No production deployment is authorize
 - The CI-only scripts/verify_restore.sh creates a unique temporary database in a disposable Compose stack, dumps the source, restores the archive, compares business record counts and removes only its own restore database/archive. This is a basic logical restore drill, not offsite/PITR evidence. Stop mutating workers during a manual consistency drill.
 - New signed webhook deliveries persist an allowlist of order fields used by PoPify. Full addresses, line items and unrelated notes are excluded. Historical records and approval snapshots are not rewritten. Email, support text and audit evidence remain personal data; establish retention, access and deletion procedures before real data use. OpenAI requests now set store=false; this does not promise zero provider retention or complete anonymization.
 - Before staging, verify managed identity and role changes, login limits with trusted proxy configuration, TLS, private worker access, request timeouts, distributed ingress traffic controls, accessible workflows, restore objectives and workload measurements. Do not expose the local n8n editor. Before real data, approve retention, backup encryption and privacy procedures. Before provider execution, verify provider-specific idempotency and reconciliation. All live actions stay disabled.
+
+### Metrics and alert rules
+
+Scrape `/metrics` only from the private network; never expose it through the public webhook ingress. The Prometheus scrape and alert files in `deploy/observability/` encode the 120-second p95 queue-wait objective. Counters and histograms are per process and reset when the API restarts.
+
+### Wake-up dispatch
+
+Wake-up dispatch is disabled by default (`N8N_DISPATCH_ENABLED=false`). When enabled, the API posts a best-effort notice to the existing n8n webhook after durable enqueue. A failed POST is logged as `workflow_dispatch_failed` and never changes the response or rolls back the enqueue. Polling remains the durable path; the notice only shortens wake-up latency. At most one notice is sent per workflow every two seconds per process.
+
+## Single-replica constraint
+
+Several protections live in the API process itself and are correct only while exactly one API instance serves traffic:
+
+- The legacy local-mode login rate limiter (`app/routes/accounts.py`) keeps its failure windows in process memory.
+- `RequestBodyLimitMiddleware` (`app/security.py`) bounds concurrent mutations and sign-ins with in-process semaphores.
+- The `/metrics` counters in `app/metrics.py` count this process's requests only; per-process exposition is normal for Prometheus, but a naive aggregate across replicas must not sum in-process semaphores.
+
+The managed identity login budget already lives in the shared `login_buckets` table, so replicas share one login limit rather than each enforcing its own. Only the legacy local-mode login limiter and the in-process mutation caps remain process-local: pin the legacy local mode to a single instance (or one load-balancer affinity target), and move those mutation caps to shared storage (for example Redis) before scaling `api` horizontally.
 
 ## Ingress and interruption verification
 

@@ -1,6 +1,7 @@
 """Bounded operational summaries and actionable alerts without customer content."""
 
 from math import ceil
+from typing import Any, cast
 
 from sqlalchemy import case, func, or_, select
 
@@ -67,7 +68,7 @@ def workflow_activity(db):
 
 def queue_summary(db):
     now = utcnow()
-    result = {}
+    result: dict[str, Any] = {}
     for label, model, pending, timestamp, exhausted in [
         (
             "orders",
@@ -95,10 +96,9 @@ def queue_summary(db):
             Approval.execution_status == "exhausted",
         ),
     ]:
-        due = or_(model.next_attempt_at.is_(None), model.next_attempt_at <= now)
-        eligible_since = case(
-            (model.next_attempt_at > timestamp, model.next_attempt_at), else_=timestamp
-        )
+        next_attempt_at = cast(Any, model).next_attempt_at
+        due = or_(next_attempt_at.is_(None), next_attempt_at <= now)
+        eligible_since = case((next_attempt_at > timestamp, next_attempt_at), else_=timestamp)
         # One statement per queue gives a consistent count/age snapshot under
         # PostgreSQL READ COMMITTED, including concurrent enqueue and drain.
         total, oldest, due_count, oldest_due, exhausted_count, next_due = db.execute(
@@ -108,7 +108,7 @@ def queue_summary(db):
                 func.count().filter(pending, due),
                 func.min(eligible_since).filter(pending, due),
                 func.count().filter(exhausted),
-                func.min(model.next_attempt_at).filter(pending, ~due),
+                func.min(next_attempt_at).filter(pending, ~due),
             ).select_from(model)
         ).one()
         result[label] = {

@@ -1,0 +1,550 @@
+"""Workflows: reconciliation, ambiguity and exhaustion recovery tests."""
+
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import func, select
+
+from app.config import settings
+from app.models import (
+    ActionExecution,
+    Approval,
+    Case,
+    ExecutionReconciliation,
+    utcnow,
+)
+from app.services import (
+    create_approval as service_create_approval,
+)
+from app.services import (
+    decide_approval,
+    execute_approved,
+    queue_approval_retry,
+    reconcile_approval_execution,
+    refresh_approval,
+)
+from tests.workflows_common import (  # noqa: F401 - shared engine, client and helpers
+    TestingSession,
+    clean_database,
+    client,
+    create_approval,
+    make_ambiguous_approval,
+    run_due,
+    sig,
+    sign_in,
+)
+
+
+def test_exhausted_failure_is_visible_and_manual_retry_is_idempotent(monkeypatch):
+    monkeypatch.setattr(settings, "mock_action_failures", 3)
+    monkeypatch.setattr(settings, "max_action_attempts", 3)
+    with TestingSession() as db:
+        approval = create_approval(
+            db,
+            "exception",
+            "order",
+            456,
+            "review_delayed_order",
+            {"order_number": "#456"},
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        for _ in range(3):
+            run_due(db, approval)
+        assert approval.execution_status == "exhausted" and approval.attempts == 3
+        from app.services import execute_approved
+
+        execute_approved(db, approval)
+        db.commit()
+        assert approval.attempts == 3  # Exhaustion requires explicit operator requeue.
+        approval.execution_status = "queued"
+        run_due(db, approval)
+        assert approval.execution_status == "succeeded" and approval.attempts == 4
+        assert (
+            len(
+                db.scalars(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{approval.id}"
+                    )
+                ).all()
+            )
+            == 1
+        )
+
+
+def test_ambiguous_action_outcome_blocks_blind_retry(monkeypatch):
+    monkeypatch.setattr(settings, "mock_action_ambiguous", True)
+    with TestingSession() as db:
+        approval = create_approval(db, "support", "case", 987, "send_reply", {"draft": "hello"})
+        decide_approval(db, approval.id, "approved", "operator")
+        run_due(db, approval)
+        assert approval.execution_status == "ambiguous" and approval.attempts == 1
+        from app.services import execute_approved
+
+        execute_approved(db, approval)
+        db.commit()
+        assert approval.execution_status == "ambiguous" and approval.attempts == 1
+
+
+def test_reconciliation_records_operator_assertion_without_rewriting_ambiguous_execution():
+    token = sign_in()
+    approval_id = make_ambiguous_approval(2101)
+    form = {
+        "csrf_token": token,
+        "outcome": "confirmed_completed",
+        "explanation": "Operator checked the synthetic completion ledger.",
+        "reference": "SYNTH-LEDGER-2101",
+    }
+    response = client.post(f"/approvals/{approval_id}/reconcile", data=form, follow_redirects=False)
+    assert response.status_code == 303
+    with TestingSession() as db:
+        approval = db.get(Approval, approval_id)
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+        reconciliation = db.scalar(
+            select(ExecutionReconciliation).where(
+                ExecutionReconciliation.approval_id == approval_id
+            )
+        )
+        assert approval.execution_status == "reconciled_completed"
+        assert execution.state == "ambiguous" and execution.attempts == 1
+        assert reconciliation.actor == "operator"
+        assert reconciliation.reference == "SYNTH-LEDGER-2101"
+        assert reconciliation.outcome == "confirmed_completed"
+    detail = client.get(f"/approvals/{approval_id}")
+    assert "Current conclusion · completed" in detail.text
+    assert "no provider was queried" in detail.text
+    assert "Execution outcome reconciled" in detail.text
+
+    # Repeating the same submission is idempotent; a different assertion cannot overwrite it.
+    duplicate = client.post(
+        f"/approvals/{approval_id}/reconcile", data=form, follow_redirects=False
+    )
+    assert duplicate.status_code == 303
+    conflict = client.post(
+        f"/approvals/{approval_id}/reconcile",
+        data={
+            **form,
+            "outcome": "confirmed_not_executed",
+            "reference": "SYNTH-NO-EXEC-2101",
+        },
+        follow_redirects=False,
+    )
+    assert conflict.status_code == 303
+    with TestingSession() as db:
+        approval = db.get(Approval, approval_id)
+        rows = db.scalars(
+            select(ExecutionReconciliation)
+            .where(ExecutionReconciliation.approval_id == approval_id)
+            .order_by(ExecutionReconciliation.revision)
+        ).all()
+        assert len(rows) == 2 and rows[1].outcome == "conflicting_evidence"
+        assert rows[1].asserted_outcome == "confirmed_not_executed"
+        assert approval.execution_status == "disputed"
+
+
+def test_confirmed_nonexecution_requires_fresh_pending_approval_and_never_retries_old_revision():
+    approval_id = make_ambiguous_approval(2102)
+    with TestingSession() as db:
+        original = db.get(Approval, approval_id)
+        reconcile_approval_execution(
+            db,
+            approval_id,
+            "confirmed_not_executed",
+            "Synthetic review confirms no mock action was recorded.",
+            "SYNTH-REVIEW-2102",
+            "operator",
+            synthetic=True,
+        )
+        assert original.execution_status == "reconciled_not_executed"
+        original_execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+        assert original_execution.state == "ambiguous"
+        replacement = refresh_approval(db, approval_id, "operator")
+        replacement_id = replacement.id
+        assert replacement.status == "pending" and replacement.execution_status == "not_started"
+        execute_approved(db, original)
+        db.commit()
+        assert original.execution_status == "reconciled_not_executed"
+        assert original_execution.state == "ambiguous"
+    with TestingSession() as db:
+        replacement = decide_approval(db, replacement_id, "approved", "operator")
+        execute_approved(db, replacement)
+        db.commit()
+        assert replacement.execution_status == "succeeded"
+        original_execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+        assert original_execution.state == "ambiguous" and original_execution.attempts == 1
+        rows, _, _, _ = __import__("app.recovery", fromlist=["recovery_page"]).recovery_page(db)
+        assert all(row["record_id"] != approval_id for row in rows)
+
+
+def test_unknown_reconciliation_keeps_approval_uncertain_and_blocks_recovery_actions():
+    token = sign_in()
+    approval_id = make_ambiguous_approval(2103)
+    response = client.post(
+        f"/approvals/{approval_id}/reconcile",
+        data={
+            "csrf_token": token,
+            "outcome": "still_unknown",
+            "explanation": "Available synthetic information cannot confirm either outcome.",
+            "reference": "",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with TestingSession() as db:
+        approval = db.get(Approval, approval_id)
+        assert approval.execution_status == "ambiguous"
+        rows, _, _, _ = __import__("app.recovery", fromlist=["recovery_page"]).recovery_page(
+            db, category="uncertain"
+        )
+        assert any(row["record_id"] == approval_id for row in rows)
+        with pytest.raises(ValueError, match="Only a pending, stale"):
+            refresh_approval(db, approval_id, "operator")
+    retry_response = client.post(
+        f"/approvals/{approval_id}/retry", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert retry_response.status_code == 409
+    detail = client.get(f"/approvals/{approval_id}")
+    assert "Current conclusion · still unknown" in detail.text
+    assert "retries and replacement approvals remain blocked" in detail.text
+
+
+def test_replaced_stale_revision_leaves_actionable_recovery_queue_and_counts():
+    sign_in()
+    with TestingSession() as db:
+        original = create_approval(db, "support", "case", 467, "send_reply", {"draft": "Old draft"})
+        original.status = "approved"
+        original.execution_status = "evidence_changed"
+        db.get(Case, 467).draft = "Updated grounded draft"
+        db.flush()
+        replacement = refresh_approval(db, original.id, "operator")
+        original_id = original.id
+        replacement_id = replacement.id
+    stale_queue = client.get("/queues/failures?status=stale")
+    dashboard = client.get("/")
+    assert stale_queue.status_code == 200
+    assert f"#{original_id}" not in stale_queue.text
+    assert f"#{replacement_id}" not in stale_queue.text
+    assert "Stale evidence 0" in dashboard.text
+    record = client.get(f"/approvals/{replacement_id}")
+    assert f"approval #{original_id}" in record.text
+    assert "Approval revision history" in record.text
+
+
+def test_action_recovery_filters_separate_scheduled_stale_and_uncertain_states():
+    sign_in()
+    ids = {}
+    with TestingSession() as db:
+        for offset, state in enumerate(("retryable", "evidence_changed", "ambiguous", "exhausted")):
+            approval = create_approval(
+                db,
+                "exception",
+                "order",
+                480 + offset,
+                "review_delayed_order",
+                {},
+            )
+            approval.status = "approved"
+            approval.execution_status = state
+            approval.next_attempt_at = (
+                utcnow() + timedelta(minutes=4) if state == "retryable" else None
+            )
+            ids[state] = approval.id
+        db.commit()
+    for filter_name, expected in (
+        ("scheduled", "retryable"),
+        ("stale", "evidence_changed"),
+        ("uncertain", "ambiguous"),
+        ("exhausted", "exhausted"),
+    ):
+        response = client.get(f"/queues/failures?status={filter_name}")
+        assert response.status_code == 200
+        assert f"#{ids[expected]} · exception" in response.text
+        assert all(
+            f"#{record_id} · exception" not in response.text
+            for state, record_id in ids.items()
+            if state != expected
+        )
+
+
+def test_blocked_approval_links_blocker_and_requeues_after_confirmed_nonexecution():
+    sign_in()
+    with TestingSession() as db:
+        facts = {
+            "draft": "Reviewed refund response",
+            "category": "refund",
+            "confidence": 92,
+            "customer_message": "Please review this refund request.",
+            "policy": settings.store_policies["refund"],
+            "missing_info": "",
+        }
+        blocker = create_approval(db, "support", "case", 2391, "send_reply", facts)
+        decide_approval(db, blocker.id, "approved", "operator")
+        execute_approved(db, blocker, mock_outcome="ambiguous")
+        db.commit()
+        alternate = service_create_approval(
+            db,
+            "exception",
+            "case",
+            blocker.subject_id,
+            "review_refund_request",
+            dict(blocker.supporting_facts),
+            revision=2,
+        )
+        decide_approval(db, alternate.id, "approved", "operator")
+        execute_approved(db, alternate)
+        db.commit()
+        blocker_id, alternate_id = blocker.id, alternate.id
+        assert alternate.execution_status == "blocked_prior_outcome"
+
+    page = client.get(f"/approvals/{alternate_id}")
+    assert f"/approvals/{blocker_id}" in page.text
+    assert "Blocking approval" in page.text
+
+    with TestingSession() as db:
+        reconcile_approval_execution(
+            db,
+            blocker_id,
+            "confirmed_not_executed",
+            "The synthetic ledger confirms the earlier mock did not complete.",
+            "SYNTH-PRIOR-2391",
+            "operator",
+            synthetic=True,
+        )
+        alternate = queue_approval_retry(db, alternate_id, "operator")
+        assert alternate.execution_status == "queued"
+        execute_approved(db, alternate)
+        db.commit()
+        assert alternate.execution_status == "succeeded"
+        original_execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{blocker_id}"
+            )
+        )
+        assert original_execution.state == "ambiguous" and original_execution.attempts == 1
+
+
+def test_new_evidence_on_replaced_execution_blocks_recovery_and_preserves_completion():
+    from app.recovery import recovery_counts, recovery_page
+
+    sign_in()
+    original_id = make_ambiguous_approval(2401)
+    with TestingSession() as db:
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_not_executed",
+            "The first ledger review found no completed action.",
+            "LEDGER-1",
+            "operator",
+        )
+        replacement = refresh_approval(db, original_id, "operator")
+        replacement_id = replacement.id
+        decide_approval(db, replacement_id, "approved", "operator")
+        conflict = reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
+            "New ledger evidence suggests the first action completed.",
+            "LEDGER-2",
+            "operator",
+        )
+        assert conflict.outcome == "conflicting_evidence"
+        assert recovery_counts(db)["uncertain"] == 1
+        rows, _, _, _ = recovery_page(db, category="uncertain")
+        assert any(row["record_id"] == original_id for row in rows)
+        execute_approved(db, replacement)
+        db.commit()
+        assert replacement.execution_status == "blocked_prior_outcome"
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_not_executed",
+            "A further review supports the original non-execution conclusion.",
+            "LEDGER-3",
+            "operator",
+        )
+        queue_approval_retry(db, replacement_id, "operator")
+        execute_approved(db, replacement)
+        db.commit()
+        assert replacement.execution_status == "succeeded" and replacement.attempts == 1
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
+            "A later independent record again indicates completion.",
+            "LEDGER-4",
+            "operator",
+        )
+        assert db.get(Approval, original_id).execution_status == "disputed"
+        assert db.get(Approval, replacement_id).execution_status == "succeeded"
+        assert recovery_counts(db)["uncertain"] == 1
+        execute_approved(db, replacement)
+        db.commit()
+        assert replacement.execution_status == "succeeded" and replacement.attempts == 1
+    page = client.get(f"/approvals/{original_id}?from_recovery=uncertain")
+    assert "New evidence about this execution belongs on this original approval" in page.text
+    assert "Append reconciliation" in page.text
+
+
+def test_completed_prior_execution_guidance_does_not_offer_impossible_reconciliation():
+    from app.recovery import recovery_page
+
+    sign_in()
+    with TestingSession() as db:
+        original = create_approval(db, "support", "case", 994, "send_reply", {"draft": "first"})
+        decide_approval(db, original.id, "approved", "operator")
+        run_due(db, original)
+        alternate = Approval(
+            kind="exception",
+            subject_type="case",
+            subject_id=original.subject_id,
+            proposed_action="review_refund_request",
+            status="approved",
+            execution_status="queued",
+            supporting_facts={},
+        )
+        db.add(alternate)
+        db.flush()
+        execute_approved(db, alternate)
+        db.commit()
+        original_id, alternate_id = original.id, alternate.id
+        assert alternate.execution_status == "blocked_prior_outcome"
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        item = next(row for row in rows if row["record_id"] == alternate_id)
+        assert item["next_action"] == "Inspect the related execution; this revision cannot act"
+    page = client.get(f"/approvals/{alternate_id}")
+    assert "The related mock action already completed" in page.text
+    assert f"/approvals/{original_id}" in page.text
+    assert "Review and reconcile the uncertain execution" not in page.text
+
+
+def test_operator_confirmed_completion_is_not_described_as_unresolved():
+    sign_in()
+    original_id = make_ambiguous_approval(995)
+    with TestingSession() as db:
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
+            "The operator reviewed evidence that the action completed.",
+            "CONFIRMED-995",
+            "operator",
+        )
+        original = db.get(Approval, original_id)
+        alternate = Approval(
+            kind="exception",
+            subject_type="case",
+            subject_id=original.subject_id,
+            proposed_action="review_refund_request",
+            status="approved",
+            execution_status="queued",
+            supporting_facts={},
+        )
+        db.add(alternate)
+        db.flush()
+        execute_approved(db, alternate)
+        db.commit()
+        alternate_id = alternate.id
+    page = client.get(f"/approvals/{alternate_id}")
+    assert "An operator recorded the related execution as completed" in page.text
+    assert "Review and reconcile the uncertain execution" not in page.text
+
+
+def test_reconciliation_appends_unknown_then_definite_evidence_and_preserves_history():
+    approval_id = make_ambiguous_approval(2191)
+    with TestingSession() as db:
+        first = reconcile_approval_execution(
+            db,
+            approval_id,
+            "still_unknown",
+            "The first review cannot establish the provider outcome.",
+            "",
+            "operator",
+            synthetic=True,
+        )
+        first_id = first.id
+        second = reconcile_approval_execution(
+            db,
+            approval_id,
+            "confirmed_not_executed",
+            "A later ledger review confirms no action was completed.",
+            "SYNTH-LATER-2191",
+            "operator2",
+            synthetic=True,
+        )
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+        assert second.revision == 2 and second.previous_reconciliation_id == first_id
+        assert second.outcome == "confirmed_not_executed"
+        assert execution.state == "ambiguous" and execution.attempts == 1
+        assert db.get(Approval, approval_id).execution_status == "reconciled_not_executed"
+        rows = db.scalars(
+            select(ExecutionReconciliation)
+            .where(ExecutionReconciliation.approval_id == approval_id)
+            .order_by(ExecutionReconciliation.revision)
+        ).all()
+        assert [(r.revision, r.outcome, r.actor) for r in rows] == [
+            (1, "still_unknown", "operator"),
+            (2, "confirmed_not_executed", "operator2"),
+        ]
+
+
+def test_conflicting_definite_reconciliation_is_visible_and_can_be_resolved():
+    approval_id = make_ambiguous_approval(2192)
+    with TestingSession() as db:
+        first = reconcile_approval_execution(
+            db,
+            approval_id,
+            "confirmed_completed",
+            "First source indicates the action was completed.",
+            "SYNTH-COMPLETE-2192",
+            "operator",
+            synthetic=True,
+        )
+        conflict = reconcile_approval_execution(
+            db,
+            approval_id,
+            "confirmed_not_executed",
+            "A second source contradicts the first conclusion.",
+            "SYNTH-NOEXEC-2192",
+            "operator2",
+            synthetic=True,
+        )
+        assert conflict.revision == 2 and conflict.previous_reconciliation_id == first.id
+        assert conflict.outcome == "conflicting_evidence"
+        assert conflict.asserted_outcome == "confirmed_not_executed"
+        assert db.get(Approval, approval_id).execution_status == "disputed"
+        resolved = reconcile_approval_execution(
+            db,
+            approval_id,
+            "confirmed_not_executed",
+            "A final reviewed ledger supports the second conclusion.",
+            "SYNTH-FINAL-2192",
+            "operator3",
+            synthetic=True,
+        )
+        assert resolved.revision == 3 and resolved.previous_reconciliation_id == conflict.id
+        assert resolved.outcome == "confirmed_not_executed"
+        assert db.get(Approval, approval_id).execution_status == "reconciled_not_executed"
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(ExecutionReconciliation)
+                .where(ExecutionReconciliation.approval_id == approval_id)
+            )
+            == 3
+        )

@@ -20,9 +20,12 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-test.lock
-      - run: python -m pip install -r requirements-test.lock -e '.[test]'
-      - run: python -m pytest -q
+          cache-dependency-path: |
+            requirements.lock
+            requirements-test.lock
+            requirements-lint.lock
+      - run: python -m pip install -r requirements-test.lock -r requirements-lint.lock -e '.[test]'
+      - run: python -m pytest -q --cov
       - run: python -m scripts.validate_workflows
       - run: python -m scripts.validate_workflow_contract
       - run: node --test scripts/test_n8n_retention.cjs
@@ -35,16 +38,32 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: requirements-test.lock
-      - run: python -m pip install -r requirements-test.lock -e '.[test]'
+          cache-dependency-path: |
+            requirements.lock
+            requirements-test.lock
+            requirements-lint.lock
+      - run: python -m pip install -r requirements-test.lock -r requirements-lint.lock -e '.[test]'
       - run: python -m ruff check .
       - run: python -m ruff format --check .
-      - run: python -m pytest --cov=app --cov-report=term-missing -q
-      - run: python -m pip check
       - run: python -m mypy
-      - name: mypy advisory (legacy operator console)
-        if: always()
-        run: python -m mypy app || true
+      - run: python -m pip check
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.lock
+            requirements-test.lock
+            requirements-lint.lock
+      - run: python -m pip install -r requirements-test.lock -r requirements-lint.lock
+      - run: python -m pip install pip-audit==2.10.1
+      - name: Audit locked dependencies for known CVEs
+        run: python -m pip_audit -r requirements-test.lock -r requirements-lint.lock --strict --progress-spinner off
 
   postgres-concurrency:
     runs-on: ubuntu-latest

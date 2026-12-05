@@ -1,4 +1,4 @@
-"""Provider adapters. Business rules and approval decisions live in services.py."""
+"""Provider adapters. Business rules and approval decisions live in app/services/."""
 
 import base64
 import hashlib

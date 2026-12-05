@@ -11,6 +11,7 @@ from app import main
 from app.config import settings
 from app.db import get_db
 from app.integrations import verify_shopify
+from app.routes import accounts as accounts_module
 from app.security import (
     FORM_API_BODY_LIMIT,
     WEBHOOK_BODY_LIMIT,
@@ -34,7 +35,7 @@ def test_unicode_comparisons_and_empty_integration_secret(monkeypatch):
 @pytest.fixture
 def boundary_client(monkeypatch):
     monkeypatch.setattr(settings, "preview_mode", False)
-    monkeypatch.setattr(main, "_LOGIN_ATTEMPTS", {})
+    monkeypatch.setattr(accounts_module, "_LOGIN_ATTEMPTS", {})
 
     # Rejected requests should never need database operations.
     def no_database():

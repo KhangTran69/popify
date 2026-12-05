@@ -16,6 +16,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: "postgresql+psycopg://${POSTGRES_USER:-commerceops}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-commerceops}"
+      N8N_DISPATCH_ENABLED: "${N8N_DISPATCH_ENABLED:-false}"
     ports: ["127.0.0.1:8001:8000"]
     depends_on:
       db: {condition: service_healthy}

@@ -11,10 +11,27 @@ dependencies = [
   "fastapi==0.165.0", "uvicorn[standard]==0.55.0", "sqlalchemy==2.1.9", "psycopg[binary]==3.3.9", "jinja2==3.1.6", "python-multipart==0.0.34", "httpx==0.29.0", "itsdangerous==2.2.0", "pydantic-settings==2.16.3"
 ]
 [project.optional-dependencies]
-test = ["jsonschema==4.26.0", "pytest==9.2.0", "ruff==0.17.6", "mypy==2.4.1", "pytest-cov==7.1.0"]
+test = ["jsonschema==4.26.0", "pytest==9.2.0", "pytest-cov==7.1.0"]
+lint = ["ruff==0.17.6", "mypy==2.4.1"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["app"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = false
+skip_covered = false
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
+no_implicit_optional = true
+files = ["app"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
@@ -31,16 +48,3 @@ ignore = ["E501"]
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI dependency declarations are intentionally evaluated at route definition.
 extend-immutable-calls = ["fastapi.Depends"]
-
-[tool.coverage.run]
-source = ["app"]
-
-[tool.coverage.report]
-fail_under = 85
-
-[tool.mypy]
-python_version = "3.12"
-ignore_missing_imports = true
-warn_unused_ignores = true
-no_implicit_optional = true
-files = ["app/observability.py", "app/integrations.py"]

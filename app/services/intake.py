@@ -1,0 +1,177 @@
+import hashlib
+import json
+import logging
+from datetime import timedelta
+
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as DatabaseTimeout
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.db import bound_worker_lock_wait
+from app.metrics import record_queue_wait
+from app.models import Delivery, Order, utcnow
+from app.privacy import minimized_order_payload
+from app.services.common import as_utc, audit, parse_dt
+from app.services.execution import retry_delay
+
+log = logging.getLogger("commerceops")
+
+
+def normalize_order(payload, shop="demo.myshopify.com"):
+    oid = payload.get("id") or payload.get("order_id")
+    if oid is None:
+        raise ValueError("order payload is missing id")
+    source_time = payload.get("updated_at") or payload.get("created_at")
+    if not source_time:
+        raise ValueError("order payload is missing source timestamp")
+    fulfillment = payload.get("fulfillment_status") or "unfulfilled"
+    return {
+        "shop_domain": shop,
+        "external_id": str(oid),
+        "order_number": str(payload.get("name") or payload.get("order_number") or oid),
+        "email": payload.get("email"),
+        "currency": payload.get("currency") or "USD",
+        "total": str(payload.get("total_price") or payload.get("total") or "0.00"),
+        "fulfillment_status": str(fulfillment).lower(),
+        "financial_status": str(payload.get("financial_status") or "unknown").lower(),
+        "created_at": parse_dt(payload.get("created_at")),
+        "source_updated_at": parse_dt(payload.get("updated_at") or payload.get("created_at")),
+        "payload": minimized_order_payload(payload),
+    }
+
+
+def process_delivery(db: Session, delivery_id: int):
+    bound_worker_lock_wait(db)
+    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
+    if not delivery or delivery.status == "processed":
+        return {"status": "duplicate"}
+    if delivery.status == "exhausted":
+        return {"status": "exhausted"}
+    if delivery.next_attempt_at and as_utc(delivery.next_attempt_at) > utcnow():
+        return {"status": "deferred"}
+    attempts_before = delivery.attempts
+    if attempts_before == 0 and delivery.received_at is not None:
+        record_queue_wait(
+            "orders",
+            max(0.0, (utcnow() - as_utc(delivery.received_at)).total_seconds()),
+        )
+    delivery.attempts += 1
+    try:
+        data = normalize_order(delivery.payload, delivery.shop_domain)
+        # Serialize even the first insert for an order, across different deliveries.
+        if db.get_bind().dialect.name == "postgresql":
+            lock_key = int.from_bytes(
+                hashlib.sha256(f"{data['shop_domain']}:{data['external_id']}".encode()).digest()[
+                    :8
+                ],
+                "big",
+                signed=True,
+            )
+            db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+        order = db.scalar(
+            select(Order)
+            .where(
+                Order.shop_domain == data["shop_domain"],
+                Order.external_id == data["external_id"],
+            )
+            .with_for_update()
+        )
+        if order:
+            if data["source_updated_at"] > as_utc(order.source_updated_at):
+                for k, v in data.items():
+                    if k == "created_at" and not delivery.payload.get("created_at"):
+                        continue
+                    setattr(order, k, v)
+                audit(
+                    db,
+                    "order",
+                    order.id,
+                    "order_updated",
+                    details={"webhook_id": delivery.webhook_id},
+                    correlation_id=delivery.webhook_id,
+                )
+            else:
+                audit(
+                    db,
+                    "order",
+                    order.id,
+                    "stale_event_ignored",
+                    details={"webhook_id": delivery.webhook_id},
+                    correlation_id=delivery.webhook_id,
+                )
+        else:
+            order = Order(**data)
+            db.add(order)
+            db.flush()
+            audit(
+                db,
+                "order",
+                order.id,
+                "order_created",
+                details={"webhook_id": delivery.webhook_id},
+                correlation_id=delivery.webhook_id,
+            )
+        delivery.status = "processed"
+        delivery.processed_at = utcnow()
+        delivery.error = None
+        delivery.next_attempt_at = None
+        audit(
+            db,
+            "delivery",
+            delivery.id,
+            "delivery_processed",
+            details={"order_id": order.id, "attempt": delivery.attempts},
+            correlation_id=delivery.webhook_id,
+        )
+        db.commit()
+        return {"status": "processed", "order_id": order.id}
+    except (OperationalError, DatabaseTimeout):
+        # Infrastructure failures (including lock timeout) are retried by the
+        # scheduler; they are not evidence of a malformed business record.
+        db.rollback()
+        raise
+    except Exception as exc:  # noqa: BLE001 - persist bounded delivery failure after rollback
+        db.rollback()
+        bound_worker_lock_wait(db)
+        delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
+        if not delivery or delivery.status == "processed":
+            return {"status": "duplicate"}
+        # Rollback releases the row lock. A competing worker can finish or
+        # schedule a retry before we reacquire it; never consume its attempt.
+        if delivery.status == "exhausted":
+            return {"status": "exhausted"}
+        if delivery.attempts != attempts_before or (
+            delivery.next_attempt_at and as_utc(delivery.next_attempt_at) > utcnow()
+        ):
+            return {"status": "deferred"}
+        delivery.attempts += 1
+        delivery.status = (
+            "exhausted" if delivery.attempts >= settings.max_delivery_attempts else "failed"
+        )
+        delivery.next_attempt_at = (
+            utcnow() + timedelta(seconds=retry_delay(delivery.attempts))
+            if delivery.status == "failed"
+            else None
+        )
+        delivery.error = type(exc).__name__
+        audit(
+            db,
+            "delivery",
+            delivery.id,
+            "delivery_processing_failed",
+            details={"error_type": type(exc).__name__, "attempt": delivery.attempts},
+            correlation_id=delivery.webhook_id,
+        )
+        db.commit()
+        log.error(
+            json.dumps(
+                {
+                    "event": "delivery_processing_failed",
+                    "correlation_id": delivery.webhook_id,
+                    "error_type": type(exc).__name__,
+                }
+            )
+        )
+        return {"status": "failed"}
