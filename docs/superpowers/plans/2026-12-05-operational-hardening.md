@@ -240,18 +240,37 @@ import pathlib
 import app.services as services
 
 EXPECTED = {
-    "ACTION_CONTRACTS", "ApprovalEvidenceStale", "SupportRequestKeyConflict",
-    "approval_evidence_hash", "current_approval_evidence_hash", "parse_dt",
-    "as_utc", "normalize_order", "audit", "process_delivery",
-    "create_support_case", "classify", "create_approval",
-    "create_approval_with_status", "current_approval_facts",
-    "lock_approval_sources", "lock_approval_lifecycle",
-    "subject_execution_keys", "prior_terminal_execution",
-    "execution_reconciliation_history", "approval_freshness_differences",
-    "approval_freshness_comparison", "replacement_approval_facts",
-    "refresh_approval", "decide_approval", "retry_delay",
-    "queue_approval_retry", "reconcile_approval_execution",
-    "execute_approved", "queue_support", "process_support",
+    "ACTION_CONTRACTS",
+    "ApprovalEvidenceStale",
+    "SupportRequestKeyConflict",
+    "approval_evidence_hash",
+    "current_approval_evidence_hash",
+    "parse_dt",
+    "as_utc",
+    "normalize_order",
+    "audit",
+    "process_delivery",
+    "create_support_case",
+    "classify",
+    "create_approval",
+    "create_approval_with_status",
+    "current_approval_facts",
+    "lock_approval_sources",
+    "lock_approval_lifecycle",
+    "subject_execution_keys",
+    "prior_terminal_execution",
+    "execution_reconciliation_history",
+    "approval_freshness_differences",
+    "approval_freshness_comparison",
+    "replacement_approval_facts",
+    "refresh_approval",
+    "decide_approval",
+    "retry_delay",
+    "queue_approval_retry",
+    "reconcile_approval_execution",
+    "execute_approved",
+    "queue_support",
+    "process_support",
 }
 
 
@@ -401,14 +420,22 @@ def test_process_delivery_records_orders_queue_wait(monkeypatch):
     from app.services import intake
 
     seen = []
-    monkeypatch.setattr(intake, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds)))
+    monkeypatch.setattr(
+        intake, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds))
+    )
     with TestingSession() as db:
         delivery = Delivery(
-            webhook_id="queue-wait-orders", topic="orders/create",
-            shop_domain="demo.myshopify.com", status="received",
+            webhook_id="queue-wait-orders",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            status="received",
             received_at=utcnow() - timedelta(seconds=90),
-            payload={"id": 9901, "name": "#Q1", "email": "q@example.test",
-                     "updated_at": utcnow().isoformat()},
+            payload={
+                "id": 9901,
+                "name": "#Q1",
+                "email": "q@example.test",
+                "updated_at": utcnow().isoformat(),
+            },
         )
         db.add(delivery)
         db.commit()
@@ -421,10 +448,15 @@ def test_process_support_records_support_queue_wait(monkeypatch):
     from app.services import support as support_services
 
     seen = []
-    monkeypatch.setattr(support_services, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds)))
+    monkeypatch.setattr(
+        support_services, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds))
+    )
     with TestingSession() as db:
-        case = Case(message="Where is my order?", status="queued",
-                    created_at=utcnow() - timedelta(seconds=90))
+        case = Case(
+            message="Where is my order?",
+            status="queued",
+            created_at=utcnow() - timedelta(seconds=90),
+        )
         db.add(case)
         db.commit()
         monkeypatch.setattr(support_services, "create_support_case", lambda *args, **kwargs: case)
@@ -437,14 +469,23 @@ def test_retry_does_not_record_orders_queue_wait(monkeypatch):
     from app.services import intake
 
     seen = []
-    monkeypatch.setattr(intake, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds)))
+    monkeypatch.setattr(
+        intake, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds))
+    )
     with TestingSession() as db:
         delivery = Delivery(
-            webhook_id="queue-wait-retry", topic="orders/create",
-            shop_domain="demo.myshopify.com", status="failed", attempts=1,
+            webhook_id="queue-wait-retry",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            status="failed",
+            attempts=1,
             received_at=utcnow() - timedelta(seconds=900),
-            payload={"id": 9902, "name": "#Q2", "email": "q@example.test",
-                     "updated_at": utcnow().isoformat()},
+            payload={
+                "id": 9902,
+                "name": "#Q2",
+                "email": "q@example.test",
+                "updated_at": utcnow().isoformat(),
+            },
         )
         db.add(delivery)
         db.commit()
@@ -456,10 +497,16 @@ def test_retry_does_not_record_support_queue_wait(monkeypatch):
     from app.services import support as support_services
 
     seen = []
-    monkeypatch.setattr(support_services, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds)))
+    monkeypatch.setattr(
+        support_services, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds))
+    )
     with TestingSession() as db:
-        case = Case(message="Where is my order?", status="queued", attempts=1,
-                    created_at=utcnow() - timedelta(seconds=900))
+        case = Case(
+            message="Where is my order?",
+            status="queued",
+            attempts=1,
+            created_at=utcnow() - timedelta(seconds=900),
+        )
         db.add(case)
         db.commit()
         monkeypatch.setattr(support_services, "create_support_case", lambda *args, **kwargs: case)
@@ -543,8 +590,11 @@ def test_alert_rules_are_actionable():
 def test_every_referenced_metric_exists_in_the_exposition():
     record_request("GET", "/health", 200, 5)
     record_queue_wait("orders", 30)
-    emitted = {line.split("{")[0].split(" ")[0] for line in render().splitlines()
-               if line and not line.startswith("#")}
+    emitted = {
+        line.split("{")[0].split(" ")[0]
+        for line in render().splitlines()
+        if line and not line.startswith("#")
+    }
     referenced = set()
     for rule in _rules():
         referenced.update(re.findall(r"commerceops_[a-z_]+", rule["expr"]))
@@ -755,9 +805,13 @@ def test_order_webhook_schedules_one_dispatch(monkeypatch):
     monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
     monkeypatch.setattr(settings, "n8n_base_url", "http://n8n.test")
     monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
-    monkeypatch.setattr(dispatch.httpx, "post",
-                        lambda url, **kwargs: posts.append(url)
-                        or httpx.Response(200, request=httpx.Request("POST", url)))
+    monkeypatch.setattr(
+        dispatch.httpx,
+        "post",
+        lambda url, **kwargs: (
+            posts.append(url) or httpx.Response(200, request=httpx.Request("POST", url))
+        ),
+    )
     raw = b'{"id": 77, "name": "#77", "updated_at": "2026-11-01T00:00:00Z"}'
     headers = {
         "X-Shopify-Hmac-SHA256": sig(raw, "dispatch-secret"),

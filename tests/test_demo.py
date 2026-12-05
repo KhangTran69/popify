@@ -28,10 +28,12 @@ class FakeN8n:
 
 
 def test_demo_waits_for_workflow_import_to_register_webhook(monkeypatch):
-    n8n = FakeN8n([
-        FakeResponse(404, 'The requested webhook "orders/process" is not registered'),
-        FakeResponse(200, "", {"ok": True}),
-    ])
+    n8n = FakeN8n(
+        [
+            FakeResponse(404, 'The requested webhook "orders/process" is not registered'),
+            FakeResponse(200, "", {"ok": True}),
+        ]
+    )
     sleeps = []
     clock = iter([0, 1])
     monkeypatch.setattr(demo.time, "monotonic", lambda: next(clock))

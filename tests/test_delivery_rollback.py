@@ -1,4 +1,5 @@
 """Regression for a second worker winning the row after a rollback."""
+
 from datetime import timedelta
 
 from sqlalchemy import create_engine
@@ -13,11 +14,14 @@ def test_rollback_does_not_consume_competing_attempt(monkeypatch):
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine) as db:
-        delivery = Delivery(webhook_id="race", topic="orders/create", shop_domain="demo.myshopify.com", payload={})
+        delivery = Delivery(
+            webhook_id="race", topic="orders/create", shop_domain="demo.myshopify.com", payload={}
+        )
         db.add(delivery)
         db.commit()
         key = delivery.id
         rollback = db.rollback
+
         def competing_rollback():
             rollback()
             # Model another worker acquiring the released lock and persisting
@@ -26,8 +30,9 @@ def test_rollback_does_not_consume_competing_attempt(monkeypatch):
                 row = other.get(Delivery, key)
                 row.attempts = 1
                 row.status = "failed"
-                row.next_attempt_at = utcnow()+timedelta(minutes=5)
+                row.next_attempt_at = utcnow() + timedelta(minutes=5)
                 other.commit()
+
         monkeypatch.setattr(db, "rollback", competing_rollback)
         assert services.process_delivery(db, key)["status"] == "deferred"
         db.expire_all()

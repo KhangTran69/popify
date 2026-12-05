@@ -37,18 +37,14 @@ def normalize_order(payload, shop="demo.myshopify.com"):
         "fulfillment_status": str(fulfillment).lower(),
         "financial_status": str(payload.get("financial_status") or "unknown").lower(),
         "created_at": parse_dt(payload.get("created_at")),
-        "source_updated_at": parse_dt(
-            payload.get("updated_at") or payload.get("created_at")
-        ),
+        "source_updated_at": parse_dt(payload.get("updated_at") or payload.get("created_at")),
         "payload": minimized_order_payload(payload),
     }
 
 
 def process_delivery(db: Session, delivery_id: int):
     bound_worker_lock_wait(db)
-    delivery = db.scalar(
-        select(Delivery).where(Delivery.id == delivery_id).with_for_update()
-    )
+    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if not delivery or delivery.status == "processed":
         return {"status": "duplicate"}
     if delivery.status == "exhausted":
@@ -67,9 +63,9 @@ def process_delivery(db: Session, delivery_id: int):
         # Serialize even the first insert for an order, across different deliveries.
         if db.get_bind().dialect.name == "postgresql":
             lock_key = int.from_bytes(
-                hashlib.sha256(
-                    f'{data["shop_domain"]}:{data["external_id"]}'.encode()
-                ).digest()[:8],
+                hashlib.sha256(f"{data['shop_domain']}:{data['external_id']}".encode()).digest()[
+                    :8
+                ],
                 "big",
                 signed=True,
             )
@@ -139,22 +135,20 @@ def process_delivery(db: Session, delivery_id: int):
     except Exception as exc:  # noqa: BLE001 - persist bounded delivery failure after rollback
         db.rollback()
         bound_worker_lock_wait(db)
-        delivery = db.scalar(
-            select(Delivery).where(Delivery.id == delivery_id).with_for_update()
-        )
+        delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
         if not delivery or delivery.status == "processed":
             return {"status": "duplicate"}
         # Rollback releases the row lock. A competing worker can finish or
         # schedule a retry before we reacquire it; never consume its attempt.
         if delivery.status == "exhausted":
             return {"status": "exhausted"}
-        if delivery.attempts != attempts_before or (delivery.next_attempt_at and as_utc(delivery.next_attempt_at) > utcnow()):
+        if delivery.attempts != attempts_before or (
+            delivery.next_attempt_at and as_utc(delivery.next_attempt_at) > utcnow()
+        ):
             return {"status": "deferred"}
         delivery.attempts += 1
         delivery.status = (
-            "exhausted"
-            if delivery.attempts >= settings.max_delivery_attempts
-            else "failed"
+            "exhausted" if delivery.attempts >= settings.max_delivery_attempts else "failed"
         )
         delivery.next_attempt_at = (
             utcnow() + timedelta(seconds=retry_delay(delivery.attempts))

@@ -8,7 +8,16 @@ from app.services import as_utc
 
 QUEUE_STATES = {
     "orders": {"unfulfilled", "fulfilled", "partial"},
-    "cases": {"queued", "needs_review", "resolved_mock", "failed", "exhausted", "recovery", "scheduled", "eligible"},
+    "cases": {
+        "queued",
+        "needs_review",
+        "resolved_mock",
+        "failed",
+        "exhausted",
+        "recovery",
+        "scheduled",
+        "eligible",
+    },
     "approvals": {"pending", "approved", "rejected"},
     "failures": {
         "failed",
@@ -22,22 +31,43 @@ QUEUE_STATES = {
         "stale",
         "uncertain",
     },
-    "deliveries": {"received", "processed", "failed", "exhausted", "recovery", "scheduled", "eligible"},
+    "deliveries": {
+        "received",
+        "processed",
+        "failed",
+        "exhausted",
+        "recovery",
+        "scheduled",
+        "eligible",
+    },
     "recovery": {"pending", "waiting", "eligible", "exhausted", "stale", "uncertain", "blocked"},
 }
 DEFAULT_QUEUE = {
-    "order": "orders", "case": "cases", "approval": "approvals", "delivery": "deliveries"
+    "order": "orders",
+    "case": "cases",
+    "approval": "approvals",
+    "delivery": "deliveries",
 }
 
 
 def record_navigation(query, kind=None):
     """Return safe detail URL suffix and a local back URL."""
     scenario_id = query.get("from_scenario", "")
-    if len(scenario_id) <= 10 and scenario_id.isascii() and scenario_id.isdecimal() and 0 < int(scenario_id) < 2**31:
+    if (
+        len(scenario_id) <= 10
+        and scenario_id.isascii()
+        and scenario_id.isdecimal()
+        and 0 < int(scenario_id) < 2**31
+    ):
         suffix = "?" + urlencode({"from_scenario": str(int(scenario_id))})
         return suffix, f"/demo/scenarios/{int(scenario_id)}"
     demo_id = query.get("from_demo", "")
-    if len(demo_id) <= 10 and demo_id.isascii() and demo_id.isdecimal() and 0 < int(demo_id) < 2**31:
+    if (
+        len(demo_id) <= 10
+        and demo_id.isascii()
+        and demo_id.isdecimal()
+        and 0 < int(demo_id) < 2**31
+    ):
         suffix = "?" + urlencode({"from_demo": demo_id})
         return suffix, f"/demo/{demo_id}"
 
@@ -59,10 +89,7 @@ def record_navigation(query, kind=None):
     back_params = {k: v for k, v in params.items() if k != "from_queue"}
     if section == "recovery" and "status" in back_params:
         back_params["category"] = back_params.pop("status")
-    return suffix, base + (
-        "?" + urlencode(back_params)
-        if len(params) > 1 else ""
-    )
+    return suffix, base + ("?" + urlencode(back_params) if len(params) > 1 else "")
 
 
 def retry_guidance(deadline):
@@ -77,8 +104,6 @@ def snapshot_utc(value):
     if not value:
         return "Not recorded"
     try:
-        return as_utc(datetime.fromisoformat(str(value))).strftime(
-            "%d %b %Y · %H:%M UTC"
-        )
+        return as_utc(datetime.fromisoformat(str(value))).strftime("%d %b %Y · %H:%M UTC")
     except ValueError:
         return str(value)

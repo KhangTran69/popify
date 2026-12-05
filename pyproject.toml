@@ -8,10 +8,10 @@ version = "0.1.0"
 description = "Mock-first e-commerce order and support automation"
 requires-python = ">=3.12"
 dependencies = [
-  "fastapi==0.165.0", "uvicorn[standard]==0.54.0", "sqlalchemy==2.1.9", "psycopg[binary]==3.3.9", "jinja2==3.1.6", "python-multipart==0.0.34", "httpx==0.28.1", "itsdangerous==2.2.0", "pydantic-settings==2.16.3"
+  "fastapi==0.165.0", "uvicorn[standard]==0.55.0", "sqlalchemy==2.1.9", "psycopg[binary]==3.3.9", "jinja2==3.1.6", "python-multipart==0.0.34", "httpx==0.29.0", "itsdangerous==2.2.0", "pydantic-settings==2.16.3"
 ]
 [project.optional-dependencies]
-test = ["jsonschema==4.23.0", "pytest==9.2.0", "pytest-cov==7.1.0"]
+test = ["jsonschema==4.26.0", "pytest==9.2.0", "pytest-cov==7.1.0"]
 lint = ["ruff==0.17.6", "mypy==2.4.1"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
@@ -21,7 +21,7 @@ testpaths = ["tests"]
 source = ["app"]
 
 [tool.coverage.report]
-fail_under = 84
+fail_under = 85
 show_missing = false
 skip_covered = false
 
@@ -30,13 +30,20 @@ python_version = "3.12"
 ignore_missing_imports = true
 check_untyped_defs = true
 warn_unused_ignores = true
+no_implicit_optional = true
 files = ["app"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
 
 [tool.ruff]
+line-length = 100
 target-version = "py312"
+extend-exclude = ["migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = ["E501"]
 
 [tool.ruff.lint.flake8-bugbear]
 # FastAPI dependency declarations are intentionally evaluated at route definition.

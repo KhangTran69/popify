@@ -1,4 +1,5 @@
 """Operator authentication, role and CSRF dependencies shared by all routers."""
+
 import secrets
 
 from fastapi import Depends, HTTPException, Request
@@ -16,8 +17,11 @@ def operator(request: Request, db: Session = Depends(get_db)):
         # business transaction. Account administration uses its own serialized
         # revalidation instead, avoiding inverted account lock order.
         lock_mutation = request.method in {"POST", "PUT", "PATCH", "DELETE"} and not (
-            request.url.path.startswith("/operators/") or request.url.path == "/logout")
-        account = session_account(db, request.session.get("identity_token"), lock_mutation=lock_mutation)
+            request.url.path.startswith("/operators/") or request.url.path == "/logout"
+        )
+        account = session_account(
+            db, request.session.get("identity_token"), lock_mutation=lock_mutation
+        )
         if account:
             request.state.operator_account = account
             request.state.operator_role = account.role
@@ -38,6 +42,7 @@ def require_roles(*roles):
         if request.state.operator_role not in roles:
             raise HTTPException(403, "Your operator role cannot perform this action.")
         return actor
+
     return authorized
 
 
@@ -57,13 +62,19 @@ def csrf(request):
 def verify_csrf(request, token):
     if settings.managed_identity:
         fetch_sites = request.headers.getlist("sec-fetch-site")
-        if len(fetch_sites) > 1 or (fetch_sites and fetch_sites[0].lower() not in {"same-origin", "none"}):
+        if len(fetch_sites) > 1 or (
+            fetch_sites and fetch_sites[0].lower() not in {"same-origin", "none"}
+        ):
             raise HTTPException(403, "Cross-origin form submission denied")
         origins = request.headers.getlist("origin")
-        if len(origins) > 1 or (origins and (origins[0] == "null" or
-                (settings.operator_origin and origins != [settings.operator_origin]))):
+        if len(origins) > 1 or (
+            origins
+            and (
+                origins[0] == "null"
+                or (settings.operator_origin and origins != [settings.operator_origin])
+            )
+        ):
             raise HTTPException(403, "Cross-origin form submission denied")
     expected = request.session.get("csrf", "")
     if not expected or not secure_equal(expected, token):
         raise HTTPException(403, "invalid CSRF token")
-

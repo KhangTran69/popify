@@ -31,7 +31,8 @@ from app.services.common import as_utc, audit
 def subject_execution_keys(subject_type, subject_id, excluding=None):
     """Select execution keys in SQL without loading every subject revision."""
     query = select(literal("approval:") + cast(Approval.id, String)).where(
-        Approval.subject_type == subject_type, Approval.subject_id == subject_id,
+        Approval.subject_type == subject_type,
+        Approval.subject_id == subject_id,
     )
     return query.where(Approval.id != excluding) if excluding is not None else query
 
@@ -40,30 +41,43 @@ def prior_terminal_execution(db, approval):
     latest_reconciliation = aliased(ExecutionReconciliation)
     successor = aliased(ExecutionReconciliation)
     confirmed_nonexecution = exists(
-        select(1).select_from(latest_reconciliation).where(
+        select(1)
+        .select_from(latest_reconciliation)
+        .where(
             latest_reconciliation.action_execution_id == ActionExecution.id,
             latest_reconciliation.outcome == "confirmed_not_executed",
-            ~exists(select(1).select_from(successor).where(
-                successor.previous_reconciliation_id == latest_reconciliation.id
-            )),
+            ~exists(
+                select(1)
+                .select_from(successor)
+                .where(successor.previous_reconciliation_id == latest_reconciliation.id)
+            ),
         )
     )
     return db.scalar(
-        select(ActionExecution).where(
-            ActionExecution.idempotency_key.in_(subject_execution_keys(
-                approval.subject_type, approval.subject_id, excluding=approval.id
-            )),
+        select(ActionExecution)
+        .where(
+            ActionExecution.idempotency_key.in_(
+                subject_execution_keys(
+                    approval.subject_type, approval.subject_id, excluding=approval.id
+                )
+            ),
             ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
             ~confirmed_nonexecution,
-        ).order_by(ActionExecution.id.desc())
+        )
+        .order_by(ActionExecution.id.desc())
     )
 
 
 def execution_reconciliation_history(db, execution_id, page=1):
     """Return a bounded history page and its total for one execution."""
-    total = db.scalar(select(func.count()).select_from(ExecutionReconciliation).where(
-        ExecutionReconciliation.action_execution_id == execution_id
-    )) or 0
+    total = (
+        db.scalar(
+            select(func.count())
+            .select_from(ExecutionReconciliation)
+            .where(ExecutionReconciliation.action_execution_id == execution_id)
+        )
+        or 0
+    )
     pages = max(1, (total + 19) // 20)
     page = min(max(1, int(page or 1)), pages)
     rows = db.scalars(
@@ -83,14 +97,17 @@ def refresh_approval(db, approval_id, actor):
     if approval.replacement_approval_id:
         return db.get(Approval, approval.replacement_approval_id)
     reconciled_not_executed = (
-        approval.status == "approved"
-        and approval.execution_status == "reconciled_not_executed"
+        approval.status == "approved" and approval.execution_status == "reconciled_not_executed"
     )
-    eligible = approval.status == "pending" or (
-        approval.status == "approved" and approval.execution_status == "evidence_changed"
-    ) or reconciled_not_executed
+    eligible = (
+        approval.status == "pending"
+        or (approval.status == "approved" and approval.execution_status == "evidence_changed")
+        or reconciled_not_executed
+    )
     if not eligible:
-        raise ValueError("Only a pending, stale, or confirmed-not-executed approval can be refreshed.")
+        raise ValueError(
+            "Only a pending, stale, or confirmed-not-executed approval can be refreshed."
+        )
     lock_approval_sources(db, approval)
     prior_execution = prior_terminal_execution(db, approval)
     if not reconciled_not_executed:
@@ -109,13 +126,16 @@ def refresh_approval(db, approval_id, actor):
     action, facts = replacement_approval_facts(db, approval, actor)
     if (approval.kind, approval.subject_type, action) not in ACTION_CONTRACTS:
         raise ValueError("The current action has no registered mock adapter.")
-    latest_revision = db.scalar(
-        select(func.max(Approval.revision)).where(
-            Approval.kind == approval.kind,
-            Approval.subject_type == approval.subject_type,
-            Approval.subject_id == approval.subject_id,
+    latest_revision = (
+        db.scalar(
+            select(func.max(Approval.revision)).where(
+                Approval.kind == approval.kind,
+                Approval.subject_type == approval.subject_type,
+                Approval.subject_id == approval.subject_id,
+            )
         )
-    ) or 0
+        or 0
+    )
     replacement = create_approval(
         db,
         approval.kind,
@@ -165,43 +185,67 @@ def queue_approval_retry(db, approval_id, actor):
         raise ValueError("This approval was replaced and cannot be retried")
     is_resolved_block = approval.execution_status == "blocked_prior_outcome"
     if approval.status != "approved" or approval.execution_status not in (
-        "failed", "retryable", "exhausted", "blocked_prior_outcome",
+        "failed",
+        "retryable",
+        "exhausted",
+        "blocked_prior_outcome",
     ):
         raise ValueError("Action is not retryable; ambiguous outcomes require reconciliation")
     current_execution = db.scalar(
-        select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{approval.id}"
-        )
+        select(ActionExecution).where(ActionExecution.idempotency_key == f"approval:{approval.id}")
     )
     if current_execution and current_execution.state in ("started", "succeeded", "ambiguous"):
-        raise ValueError("The recorded execution may have completed; inspect its outcome before retrying")
+        raise ValueError(
+            "The recorded execution may have completed; inspect its outcome before retrying"
+        )
     if prior_terminal_execution(db, approval):
-        raise ValueError("Another approval revision has a terminal or uncertain outcome; inspect it before retrying")
+        raise ValueError(
+            "Another approval revision has a terminal or uncertain outcome; inspect it before retrying"
+        )
     if is_resolved_block:
         lock_approval_sources(db, approval)
         differences = approval_freshness_differences(db, approval)
         if differences:
             approval.execution_status = "evidence_changed"
             approval.failure_detail = "The earlier execution was confirmed not executed, but this approval's evidence is stale. Review current facts before creating a fresh approval."
-            audit(db, "approval", approval.id, "resolved_block_stale_evidence", actor,
-                  details={"differences": differences},
-                  correlation_id=(approval.supporting_facts or {}).get("correlation_id"))
+            audit(
+                db,
+                "approval",
+                approval.id,
+                "resolved_block_stale_evidence",
+                actor,
+                details={"differences": differences},
+                correlation_id=(approval.supporting_facts or {}).get("correlation_id"),
+            )
             db.commit()
             return approval
         if (approval.kind, approval.subject_type, approval.proposed_action) not in ACTION_CONTRACTS:
             approval.execution_status = "invalid_action"
-            approval.failure_detail = "Execution blocked: the approved action has no registered mock adapter."
-            audit(db, "approval", approval.id, "action_execution_invalid_action", actor,
-                  details={"action": approval.proposed_action},
-                  correlation_id=(approval.supporting_facts or {}).get("correlation_id"))
+            approval.failure_detail = (
+                "Execution blocked: the approved action has no registered mock adapter."
+            )
+            audit(
+                db,
+                "approval",
+                approval.id,
+                "action_execution_invalid_action",
+                actor,
+                details={"action": approval.proposed_action},
+                correlation_id=(approval.supporting_facts or {}).get("correlation_id"),
+            )
             db.commit()
             return approval
     approval.execution_status = "queued"
     approval.failure_detail = None
     if approval.next_attempt_at is None:
         approval.next_attempt_at = utcnow()
-    audit(db, "approval", approval.id,
-          "prior_outcome_resolved_requeued" if is_resolved_block else "manual_retry_queued", actor)
+    audit(
+        db,
+        "approval",
+        approval.id,
+        "prior_outcome_resolved_requeued" if is_resolved_block else "manual_retry_queued",
+        actor,
+    )
     db.commit()
     return approval
 
@@ -250,7 +294,10 @@ def reconcile_approval_execution(
     if approval.status != "approved" or execution.state != "ambiguous":
         raise ValueError("Only an approved ambiguous execution can be reconciled")
     if approval.execution_status not in (
-        "ambiguous", "disputed", "reconciled_completed", "reconciled_not_executed"
+        "ambiguous",
+        "disputed",
+        "reconciled_completed",
+        "reconciled_not_executed",
     ):
         raise ValueError("This approval is not in a state that supports reconciliation")
 
@@ -274,7 +321,9 @@ def reconcile_approval_execution(
         outcome = "conflicting_evidence"
     revision = (latest.revision + 1) if latest else 1
 
-    correlation_id = (approval.supporting_facts or {}).get("correlation_id") or f"approval:{approval.id}"
+    correlation_id = (approval.supporting_facts or {}).get(
+        "correlation_id"
+    ) or f"approval:{approval.id}"
     reconciliation = ExecutionReconciliation(
         action_execution_id=execution.id,
         approval_id=approval.id,
@@ -334,13 +383,22 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         raise PermissionError("operator approval is required")
     if approval.replacement_approval_id:
         if approval.execution_status in (
-            "succeeded", "ambiguous", "disputed", "reconciled_completed", "reconciled_not_executed"
+            "succeeded",
+            "ambiguous",
+            "disputed",
+            "reconciled_completed",
+            "reconciled_not_executed",
         ):
             return
         approval.execution_status = "superseded"
-        approval.failure_detail = "Execution blocked: this approval has been replaced by a newer revision."
+        approval.failure_detail = (
+            "Execution blocked: this approval has been replaced by a newer revision."
+        )
         audit(
-            db, "approval", approval.id, "action_execution_blocked_replaced_approval",
+            db,
+            "approval",
+            approval.id,
+            "action_execution_blocked_replaced_approval",
             details={"replacement_approval_id": approval.replacement_approval_id},
             correlation_id=approval.supporting_facts.get("correlation_id"),
         )
@@ -349,9 +407,7 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
     lock_approval_sources(db, approval)
     key = f"approval:{approval.id}"
     execution = db.scalar(
-        select(ActionExecution)
-        .where(ActionExecution.idempotency_key == key)
-        .with_for_update()
+        select(ActionExecution).where(ActionExecution.idempotency_key == key).with_for_update()
     )
     if execution and (
         execution.proposed_action not in (None, approval.proposed_action)
@@ -376,13 +432,22 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         approval.execution_status = "ambiguous"
         approval.failure_detail = execution.detail
         approval.next_attempt_at = None
-        audit(db, "approval", approval.id, "action_execution_ambiguous",
-              details={"reason": "persisted_started_attempt"},
-              correlation_id=(approval.supporting_facts or {}).get("correlation_id"))
+        audit(
+            db,
+            "approval",
+            approval.id,
+            "action_execution_ambiguous",
+            details={"reason": "persisted_started_attempt"},
+            correlation_id=(approval.supporting_facts or {}).get("correlation_id"),
+        )
         db.flush()
         return
     if execution and execution.state in ("succeeded", "ambiguous"):
-        if approval.execution_status not in ("disputed", "reconciled_completed", "reconciled_not_executed"):
+        if approval.execution_status not in (
+            "disputed",
+            "reconciled_completed",
+            "reconciled_not_executed",
+        ):
             approval.execution_status = execution.state
         return
     prior_execution = prior_terminal_execution(db, approval)
@@ -393,8 +458,14 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
             "or ambiguous outcome. Inspect that execution before taking further action."
         )
         audit(
-            db, "approval", approval.id, "action_execution_blocked_prior_outcome",
-            details={"prior_execution_id": prior_execution.id, "prior_state": prior_execution.state},
+            db,
+            "approval",
+            approval.id,
+            "action_execution_blocked_prior_outcome",
+            details={
+                "prior_execution_id": prior_execution.id,
+                "prior_state": prior_execution.state,
+            },
             correlation_id=approval.supporting_facts.get("correlation_id"),
         )
         db.flush()
@@ -403,7 +474,9 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
     current_hash = current_approval_evidence_hash(approval)
     if contract not in ACTION_CONTRACTS:
         approval.execution_status = "invalid_action"
-        approval.failure_detail = "Execution blocked: the approved action has no registered mock adapter."
+        approval.failure_detail = (
+            "Execution blocked: the approved action has no registered mock adapter."
+        )
         audit(
             db,
             "approval",
@@ -477,14 +550,10 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
     execution.detail = result.detail
     execution.updated_at = utcnow()
     approval.execution_status = execution.state
-    approval.failure_detail = (
-        execution.detail if execution.state != "succeeded" else None
-    )
+    approval.failure_detail = execution.detail if execution.state != "succeeded" else None
     approval.next_attempt_at = (
         utcnow()
-        + timedelta(
-            seconds=retry_delay(execution.attempts, settings.mock_retry_after_seconds)
-        )
+        + timedelta(seconds=retry_delay(execution.attempts, settings.mock_retry_after_seconds))
         if execution.state == "retryable"
         else None
     )

@@ -4,16 +4,6 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
-from workflows_common import (  # noqa: F401 - shared engine, client and helpers
-    TestingSession,
-    clean_database,
-    client,
-    create_approval,
-    make_ambiguous_approval,
-    run_due,
-    sig,
-    sign_in,
-)
 
 from app.action_provider import ActionResult
 from app.config import settings
@@ -38,13 +28,21 @@ from app.services import (
 from app.services import (
     create_approval as service_create_approval,
 )
+from tests.workflows_common import (  # noqa: F401 - shared engine, client and helpers
+    TestingSession,
+    clean_database,
+    client,
+    create_approval,
+    make_ambiguous_approval,
+    run_due,
+    sig,
+    sign_in,
+)
 
 
 def test_approval_idempotence_and_retry():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 99, "send_reply", {"draft": "hello"}
-        )
+        approval = create_approval(db, "support", "case", 99, "send_reply", {"draft": "hello"})
         first = decide_approval(db, approval.id, "approved", "operator")
         assert first.execution_status == "queued"
         assert db.scalar(select(ActionExecution)) is None
@@ -115,14 +113,13 @@ def test_provider_neutral_adapter_receives_reviewed_action_and_stable_key():
         rows = db.scalars(select(ActionExecution)).all()
         assert len(rows) == 1 and rows[0].attempts == 2
         assert [request.idempotency_key for request in adapter.requests] == [
-            f"approval:{approval.id}", f"approval:{approval.id}"
+            f"approval:{approval.id}",
+            f"approval:{approval.id}",
         ]
         assert approval.execution_status == "succeeded"
 
 
 @pytest.mark.parametrize("adapter_behavior", ["exception", "malformed", "unhashable-state"])
-
-
 def test_adapter_uncertainty_fails_closed_as_ambiguous(adapter_behavior):
     class UncertainAdapter:
         def execute(self, request):
@@ -164,8 +161,6 @@ def test_pending_approval_does_not_invoke_adapter():
 
 
 @pytest.mark.parametrize("gate", ["not-due", "stale-evidence", "rejected"])
-
-
 def test_ineligible_approval_does_not_invoke_adapter(gate):
     class RecordingAdapter:
         calls = 0
@@ -175,9 +170,7 @@ def test_ineligible_approval_does_not_invoke_adapter(gate):
             return ActionResult("succeeded", "done")
 
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 124, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 124, "send_reply", {"draft": "Reviewed"})
         decision = "rejected" if gate == "rejected" else "approved"
         decide_approval(db, approval.id, decision, "operator")
         adapter = RecordingAdapter()
@@ -195,12 +188,15 @@ def test_ineligible_approval_does_not_invoke_adapter(gate):
         assert adapter.calls == 0
 
 
-@pytest.mark.parametrize("gate", [
-    "replaced-approval", "prior-terminal-execution", "duplicate-terminal-execution",
-    "unsupported-action",
-])
-
-
+@pytest.mark.parametrize(
+    "gate",
+    [
+        "replaced-approval",
+        "prior-terminal-execution",
+        "duplicate-terminal-execution",
+        "unsupported-action",
+    ],
+)
 def test_terminal_and_contract_gates_do_not_invoke_adapter(gate):
     class RecordingAdapter:
         calls = 0
@@ -210,9 +206,7 @@ def test_terminal_and_contract_gates_do_not_invoke_adapter(gate):
             return ActionResult("succeeded", "done")
 
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 125, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 125, "send_reply", {"draft": "Reviewed"})
         decide_approval(db, approval.id, "approved", "operator")
         adapter = RecordingAdapter()
 
@@ -231,9 +225,13 @@ def test_terminal_and_contract_gates_do_not_invoke_adapter(gate):
         elif gate == "prior-terminal-execution":
             execute_approved(db, approval, mock_outcome="ambiguous")
             alternate = Approval(
-                kind="exception", subject_type="case", subject_id=approval.subject_id,
-                proposed_action="review_refund_request", status="approved",
-                execution_status="queued", supporting_facts={},
+                kind="exception",
+                subject_type="case",
+                subject_id=approval.subject_id,
+                proposed_action="review_refund_request",
+                status="approved",
+                execution_status="queued",
+                supporting_facts={},
             )
             db.add(alternate)
             db.flush()
@@ -276,12 +274,8 @@ def test_mock_action_adapter_contract_does_not_call_outbound_http(monkeypatch):
 
 def test_unapproved_action_cannot_execute():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 777, "send_reply", {"draft": "hello"}
-        )
-        assert (
-            approval.status == "pending" and approval.execution_status == "not_started"
-        )
+        approval = create_approval(db, "support", "case", 777, "send_reply", {"draft": "hello"})
+        assert approval.status == "pending" and approval.execution_status == "not_started"
         assert (
             db.scalar(
                 select(ActionExecution).where(
@@ -313,9 +307,7 @@ def test_execution_is_bound_to_reviewed_action_and_evidence():
 
 def test_terminal_execution_contract_mismatch_is_not_reported_as_success():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 441, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 441, "send_reply", {"draft": "Reviewed"})
         decide_approval(db, approval.id, "approved", "operator")
         run_due(db, approval)
         execution = db.scalar(select(ActionExecution))
@@ -372,9 +364,7 @@ def test_changed_evidence_is_reported_as_a_worker_failure():
 def test_changed_pending_evidence_requires_fresh_approval():
     token = sign_in()
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 46, "send_reply", {"draft": "Original"}
-        )
+        approval = create_approval(db, "support", "case", 46, "send_reply", {"draft": "Original"})
         approval.supporting_facts = {"draft": "Changed"}
         db.commit()
         approval_id = approval.id
@@ -392,9 +382,7 @@ def test_changed_pending_evidence_requires_fresh_approval():
 
 def test_order_financial_state_change_invalidates_support_approval():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 462, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 462, "send_reply", {"draft": "Reviewed"})
         case = db.get(Case, 462)
         db.get(Order, case.order_id).financial_status = "refunded"
         db.flush()
@@ -453,9 +441,7 @@ def test_replacement_revision_increments_when_reviewed_action_changes():
 def test_approved_stale_evidence_is_blocked_and_preserves_attempt_history(monkeypatch):
     monkeypatch.setattr(settings, "mock_action_failures", 1)
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 461, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 461, "send_reply", {"draft": "Reviewed"})
         decide_approval(db, approval.id, "approved", "operator")
         decision_at = approval.decision_at
         actor = approval.actor
@@ -477,25 +463,47 @@ def test_approved_stale_evidence_is_blocked_and_preserves_attempt_history(monkey
 def test_legacy_approval_can_be_replaced_without_rewriting_its_decision():
     with TestingSession() as db:
         order = Order(
-            shop_domain="legacy.test", external_id="legacy-approval-order",
-            order_number="#LEGACY", email="legacy@example.test", currency="USD",
-            total="20.00", fulfillment_status="unfulfilled", financial_status="paid",
-            created_at=utcnow() - timedelta(days=2), source_updated_at=utcnow(), payload={},
+            shop_domain="legacy.test",
+            external_id="legacy-approval-order",
+            order_number="#LEGACY",
+            email="legacy@example.test",
+            currency="USD",
+            total="20.00",
+            fulfillment_status="unfulfilled",
+            financial_status="paid",
+            created_at=utcnow() - timedelta(days=2),
+            source_updated_at=utcnow(),
+            payload={},
         )
-        db.add(order); db.flush()
+        db.add(order)
+        db.flush()
         case = Case(
-            order_id=order.id, order_ref=order.order_number, customer_email=order.email,
-            message="Legacy historical request", category="order_status", confidence=80,
-            draft="Legacy historical draft", status="needs_review",
+            order_id=order.id,
+            order_ref=order.order_number,
+            customer_email=order.email,
+            message="Legacy historical request",
+            category="order_status",
+            confidence=80,
+            draft="Legacy historical draft",
+            status="needs_review",
         )
-        db.add(case); db.flush()
+        db.add(case)
+        db.flush()
         legacy = Approval(
-            kind="support", subject_type="case", subject_id=case.id,
-            proposed_action="send_reply", supporting_facts={"draft":"Legacy historical draft"},
-            evidence_hash=None, status="approved", actor="legacy-operator",
-            decision_at=utcnow(), execution_status="evidence_changed", attempts=2,
+            kind="support",
+            subject_type="case",
+            subject_id=case.id,
+            proposed_action="send_reply",
+            supporting_facts={"draft": "Legacy historical draft"},
+            evidence_hash=None,
+            status="approved",
+            actor="legacy-operator",
+            decision_at=utcnow(),
+            execution_status="evidence_changed",
+            attempts=2,
         )
-        db.add(legacy); db.flush()
+        db.add(legacy)
+        db.flush()
         previous_decision_at = legacy.decision_at
         previous_facts = dict(legacy.supporting_facts)
         replacement = refresh_approval(db, legacy.id, "operator")
@@ -508,9 +516,7 @@ def test_legacy_approval_can_be_replaced_without_rewriting_its_decision():
 
 def test_approval_freshness_detects_subsecond_source_timestamp_change():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 466, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 466, "send_reply", {"draft": "Reviewed"})
         case = db.get(Case, 466)
         order = db.get(Order, case.order_id)
         order.source_updated_at = order.source_updated_at + timedelta(microseconds=1)
@@ -553,9 +559,7 @@ def test_preview_approval_persists_local_mock_result_without_workflow(monkeypatc
 
 def test_unregistered_action_contract_is_blocked():
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 47, "delete_order", {"reason": "invalid"}
-        )
+        approval = create_approval(db, "support", "case", 47, "delete_order", {"reason": "invalid"})
         decide_approval(db, approval.id, "approved", "operator")
         run_due(db, approval)
         assert approval.execution_status == "invalid_action"
@@ -588,11 +592,15 @@ def test_executor_rejects_unapproved_and_rejected_records():
 
 def test_freshness_comparison_shows_reviewed_and_current_draft_values():
     with TestingSession() as db:
-        approval = create_approval(db, "support", "case", 991, "send_reply", {"draft": "Original reply"})
+        approval = create_approval(
+            db, "support", "case", 991, "send_reply", {"draft": "Original reply"}
+        )
         case = db.get(Case, 991)
         case.draft = "Updated reply with current policy"
         db.flush()
-        comparison = next(item for item in approval_freshness_comparison(db, approval) if item["field"] == "Draft")
+        comparison = next(
+            item for item in approval_freshness_comparison(db, approval) if item["field"] == "Draft"
+        )
         assert comparison["reviewed"] == "Original reply"
         assert comparison["current"] == "Updated reply with current policy"
 
@@ -614,32 +622,54 @@ def test_replaced_approval_cannot_execute_even_if_original_evidence_returns():
         db.commit()
         assert original.replacement_approval_id == replacement.id
         assert original.execution_status == "superseded"
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{original.id}"
-        )) is None
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{original.id}"
+                )
+            )
+            is None
+        )
 
 
 def test_terminal_execution_blocks_different_approval_kind_for_same_case():
     with TestingSession() as db:
-        original = create_approval(db, "support", "case", 993, "send_reply", {
-            "draft": "first", "category": "refund",
-        })
+        original = create_approval(
+            db,
+            "support",
+            "case",
+            993,
+            "send_reply",
+            {
+                "draft": "first",
+                "category": "refund",
+            },
+        )
         decide_approval(db, original.id, "approved", "operator")
         execute_approved(db, original, mock_outcome="ambiguous")
         case = db.get(Case, original.subject_id)
         alternate = Approval(
-            kind="exception", subject_type="case", subject_id=case.id,
-            proposed_action="review_refund_request", status="approved",
-            execution_status="queued", supporting_facts={},
+            kind="exception",
+            subject_type="case",
+            subject_id=case.id,
+            proposed_action="review_refund_request",
+            status="approved",
+            execution_status="queued",
+            supporting_facts={},
         )
         db.add(alternate)
         db.flush()
         execute_approved(db, alternate)
         db.commit()
         assert alternate.execution_status == "blocked_prior_outcome"
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{alternate.id}"
-        )) is None
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{alternate.id}"
+                )
+            )
+            is None
+        )
 
 
 def test_terminal_execution_on_prior_revision_blocks_new_revision():
@@ -649,16 +679,26 @@ def test_terminal_execution_on_prior_revision_blocks_new_revision():
         execute_approved(db, original, mock_outcome="ambiguous")
         db.commit()
         replacement = service_create_approval(
-            db, original.kind, original.subject_type, original.subject_id,
-            original.proposed_action, dict(original.supporting_facts), revision=2,
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
         )
         decide_approval(db, replacement.id, "approved", "operator")
         execute_approved(db, replacement)
         db.commit()
         assert replacement.execution_status == "blocked_prior_outcome"
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key == f"approval:{replacement.id}"
-        )) is None
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{replacement.id}"
+                )
+            )
+            is None
+        )
 
 
 def test_exhausted_action_recovers_through_authenticated_route_and_worker():
@@ -668,11 +708,7 @@ def test_exhausted_action_recovers_through_authenticated_route_and_worker():
         a.status = "approved"
         a.execution_status = "exhausted"
         a.attempts = 3
-        db.add(
-            ActionExecution(
-                idempotency_key=f"approval:{a.id}", state="exhausted", attempts=3
-            )
-        )
+        db.add(ActionExecution(idempotency_key=f"approval:{a.id}", state="exhausted", attempts=3))
         db.commit()
         aid = a.id
     response = client.post(
@@ -681,10 +717,7 @@ def test_exhausted_action_recovers_through_authenticated_route_and_worker():
     assert response.status_code == 303
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
     for _ in range(2):
-        assert (
-            client.post("/api/n8n/delayed-exceptions", headers=headers).status_code
-            == 200
-        )
+        assert client.post("/api/n8n/delayed-exceptions", headers=headers).status_code == 200
     with TestingSession() as db:
         a = db.get(Approval, aid)
         executions = db.scalars(select(ActionExecution)).all()
@@ -717,19 +750,43 @@ def test_inconsistent_terminal_outcomes_are_visible_and_not_counted_as_success()
         order = Order(external_id="inconsistent-outcomes", order_number="#INCONSISTENT", payload={})
         db.add(order)
         db.flush()
-        missing = Approval(kind="support", subject_type="order", subject_id=order.id,
-                           proposed_action="missing_execution", status="approved", execution_status="succeeded")
-        rejected = Approval(kind="support", subject_type="order", subject_id=order.id,
-                            proposed_action="rejected_execution", status="rejected", execution_status="not_started")
-        completed = Approval(kind="support", subject_type="order", subject_id=order.id,
-                             proposed_action="confirmed_execution", status="approved", execution_status="succeeded")
+        missing = Approval(
+            kind="support",
+            subject_type="order",
+            subject_id=order.id,
+            proposed_action="missing_execution",
+            status="approved",
+            execution_status="succeeded",
+        )
+        rejected = Approval(
+            kind="support",
+            subject_type="order",
+            subject_id=order.id,
+            proposed_action="rejected_execution",
+            status="rejected",
+            execution_status="not_started",
+        )
+        completed = Approval(
+            kind="support",
+            subject_type="order",
+            subject_id=order.id,
+            proposed_action="confirmed_execution",
+            status="approved",
+            execution_status="succeeded",
+        )
         db.add_all([missing, rejected, completed])
         db.flush()
         missing.replacement_approval_id = completed.id
-        db.add_all([
-            ActionExecution(idempotency_key=f"approval:{rejected.id}", state="succeeded", attempts=1),
-            ActionExecution(idempotency_key=f"approval:{completed.id}", state="succeeded", attempts=1),
-        ])
+        db.add_all(
+            [
+                ActionExecution(
+                    idempotency_key=f"approval:{rejected.id}", state="succeeded", attempts=1
+                ),
+                ActionExecution(
+                    idempotency_key=f"approval:{completed.id}", state="succeeded", attempts=1
+                ),
+            ]
+        )
         db.commit()
         missing_id, rejected_id = missing.id, rejected.id
         assert recovery_counts(db)["blocked"] == 2

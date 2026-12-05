@@ -21,7 +21,8 @@ def private_write(path, content):
 
 def test_segment_range_exact_boundary_and_log_rollover():
     assert segment_names(1, "0/FF000000", "1/1000000", 2**24) == [
-        "0000000100000000000000FF", "000000010000000100000000",
+        "0000000100000000000000FF",
+        "000000010000000100000000",
     ]
     assert segment_names(2, "0/1000000", "0/2000000", 2**24) == ["000000020000000000000001"]
     with pytest.raises(ValueError, match="segment count bound"):
@@ -38,23 +39,39 @@ def sample(tmp_path):
     private_write(original / "base.gpg", b"synthetic ciphertext")
     copy_archive(original / "base.gpg", root, require_distinct_device=False)
     manifest = original / "backup_manifest"
-    private_write(manifest, json.dumps({"WAL-Ranges": [{"Timeline": 1, "Start-LSN": "0/100000", "End-LSN": "0/180000"}]}).encode())
+    private_write(
+        manifest,
+        json.dumps(
+            {"WAL-Ranges": [{"Timeline": 1, "Start-LSN": "0/100000", "End-LSN": "0/180000"}]}
+        ).encode(),
+    )
     names = backup_range(manifest, "0/300000", 2**20)[3]
     for name in names:
         entry = root / "wal" / name
         entry.mkdir(mode=0o700)
         data = name.encode()
         private_write(entry / "segment.gpg", data)
-        receipt = {"version": 1, "name": name, "recipient": "A" * 40,
-                   "source": {"bytes": 2**20, "sha256": "1" * 64},
-                   "ciphertext": {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}}
+        receipt = {
+            "version": 1,
+            "name": name,
+            "recipient": "A" * 40,
+            "source": {"bytes": 2**20, "sha256": "1" * 64},
+            "ciphertext": {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+        }
         private_write(entry / "receipt.json", json.dumps(receipt).encode())
     return root, manifest, remote / "recovery", names
 
 
 def seal_sample(root, manifest):
-    return seal(root, manifest, cluster="123", target="restore_here", target_lsn="0/300000",
-                segment_size=2**20, base_recipient="B" * 40)
+    return seal(
+        root,
+        manifest,
+        cluster="123",
+        target="restore_here",
+        target_lsn="0/300000",
+        segment_size=2**20,
+        base_recipient="B" * 40,
+    )
 
 
 def test_complete_catalog_and_replication_replay(tmp_path):
@@ -108,7 +125,9 @@ def test_replication_interruption_never_publishes_partial_set(tmp_path, monkeypa
         replicate(root, destination, digest, require_distinct_device=False)
     assert not destination.exists()
     monkeypatch.setattr(recovery_chain, "copy_private", original)
-    assert replicate(root, destination, digest, require_distinct_device=False) == verify_set(root, digest)
+    assert replicate(root, destination, digest, require_distinct_device=False) == verify_set(
+        root, digest
+    )
 
 
 def test_fork_names_include_both_versions_of_switch_segment_and_history():
@@ -116,8 +135,12 @@ def test_fork_names_include_both_versions_of_switch_segment_and_history():
 
     history = parse_history(b"1\t0/280000\tno recovery target specified\n", 3)
     assert fork_names(1, "0/100000", "0/180000", "0/410000", 2**20, 3, history) == [
-        "00000003.history", "000000010000000000000001", "000000010000000000000002",
-        "000000030000000000000002", "000000030000000000000003", "000000030000000000000004",
+        "00000003.history",
+        "000000010000000000000001",
+        "000000010000000000000002",
+        "000000030000000000000002",
+        "000000030000000000000003",
+        "000000030000000000000004",
     ]
     with pytest.raises(ValueError, match="not an ancestor"):
         fork_names(2, "0/100000", "0/180000", "0/410000", 2**20, 3, history)
@@ -132,13 +155,21 @@ def test_multifork_history_prefix_and_bounds():
 
     history = parse_history(b"1 0/200000 first\n3 0/300000 second\n", 5)
     assert fork_names(1, "0/100000", "0/180000", "0/400000", 2**20, 5, history) == [
-        "00000003.history", "00000005.history", "000000010000000000000001",
-        "000000030000000000000002", "000000050000000000000003",
+        "00000003.history",
+        "00000005.history",
+        "000000010000000000000001",
+        "000000030000000000000002",
+        "000000050000000000000003",
     ]
-    for raw in (b"2 0/100000 absent-root\n", b"1 0/300000 x\n1 0/400000 y\n",
-                b"1 0/300000 x\n3 0/200000 y\n", b"5 0/200000 x\n"):
+    for raw in (
+        b"2 0/100000 absent-root\n",
+        b"1 0/300000 x\n1 0/400000 y\n",
+        b"1 0/300000 x\n3 0/200000 y\n",
+        b"5 0/200000 x\n",
+    ):
         with pytest.raises(ValueError):
             parse_history(raw, 5)
+
 
 def fixture_sets(tmp_path):
     root, manifest, destination, _ = sample(tmp_path)
@@ -167,12 +198,20 @@ def test_quarantine_is_reversible_and_never_deletes_ciphertext(tmp_path):
     options = {"require_distinct_device": False}
     assert retention.quarantine(root, remote, digest, **options)["status"] == "eligible_quarantine"
     assert root.exists()
-    assert retention.quarantine(root, remote, digest, apply=True, **options)["status"] == "quarantined"
+    assert (
+        retention.quarantine(root, remote, digest, apply=True, **options)["status"] == "quarantined"
+    )
     moved = root.with_name(".quarantine-" + root.name)
     assert moved.exists() and not root.exists()
     assert retention.quarantine(root, remote, digest, apply=True, **options)["applied"] is False
-    assert retention.quarantine(root, remote, digest, rollback=True, **options)["status"] == "eligible_rollback"
-    assert retention.quarantine(root, remote, digest, rollback=True, apply=True, **options)["status"] == "active"
+    assert (
+        retention.quarantine(root, remote, digest, rollback=True, **options)["status"]
+        == "eligible_rollback"
+    )
+    assert (
+        retention.quarantine(root, remote, digest, rollback=True, apply=True, **options)["status"]
+        == "active"
+    )
     assert root.exists() and not moved.exists()
 
 
@@ -191,7 +230,10 @@ def test_quarantine_rejects_missing_survivor_and_competing_lock(tmp_path):
 def test_inventory_rejects_duplicate_copy(tmp_path):
     root, remote, digest = fixture_sets(tmp_path)
     path = tmp_path / "inventory.json"
-    data = {"version": 1, "sets": [{"id": "base", "catalog_sha256": digest, "copies": [str(root), str(remote)]}]}
+    data = {
+        "version": 1,
+        "sets": [{"id": "base", "catalog_sha256": digest, "copies": [str(root), str(remote)]}],
+    }
     path.write_text(json.dumps(data))
     path.chmod(0o600)
     assert len(retention.read_inventory(path)) == 1
@@ -203,8 +245,10 @@ def test_inventory_rejects_duplicate_copy(tmp_path):
 
 def test_retention_conflicting_wal_and_shared_dependency_counts(tmp_path):
     root, remote, digest = fixture_sets(tmp_path)
-    entries = [{"id": "first", "catalog_sha256": digest, "copies": [str(root)]},
-               {"id": "second", "catalog_sha256": digest, "copies": [str(remote)]}]
+    entries = [
+        {"id": "first", "catalog_sha256": digest, "copies": [str(root)]},
+        {"id": "second", "catalog_sha256": digest, "copies": [str(remote)]},
+    ]
     result = retention.plan(entries, require_distinct_device=False)
     assert result["shared_wal_objects"] == 2 and result["shared_base_objects"] == 1
     catalog_path = remote / "catalog.json"
@@ -229,8 +273,9 @@ def test_opposing_quarantine_cannot_hide_both_copies(tmp_path):
     def move(source, survivor):
         barrier.wait(timeout=5)
         try:
-            return retention.quarantine(source, survivor, digest, apply=True,
-                                        require_distinct_device=False)["status"]
+            return retention.quarantine(
+                source, survivor, digest, apply=True, require_distinct_device=False
+            )["status"]
         except (OSError, ValueError):
             return "refused"
 
@@ -252,10 +297,12 @@ def test_target_configuration_uses_exact_lsn_and_pauses(tmp_path):
     digest = seal_sample(root, manifest)
     catalog = verify_set(root, digest)
     result = recovery_target_settings(catalog)
-    assert result == ("recovery_target_lsn = '0/300000'\n"
-                      "recovery_target_timeline = '1'\n"
-                      "recovery_target_inclusive = false\n"
-                      "recovery_target_action = 'pause'\n")
+    assert result == (
+        "recovery_target_lsn = '0/300000'\n"
+        "recovery_target_timeline = '1'\n"
+        "recovery_target_inclusive = false\n"
+        "recovery_target_action = 'pause'\n"
+    )
     assert "latest" not in result and "restore_here" not in result
 
 
@@ -264,11 +311,17 @@ def test_post_promotion_base_requires_full_ancestry_without_old_wal():
 
     history = parse_history(b"1 0/180000 first\n2 0/380000 second\n", 4)
     assert post_promotion_names(2, "0/200000", "0/280000", "0/480000", 2**20, 4, history) == [
-        "00000002.history", "00000004.history", "000000020000000000000002",
-        "000000020000000000000003", "000000040000000000000003", "000000040000000000000004",
+        "00000002.history",
+        "00000004.history",
+        "000000020000000000000002",
+        "000000020000000000000003",
+        "000000040000000000000003",
+        "000000040000000000000004",
     ]
     assert post_promotion_names(4, "0/400000", "0/480000", "0/500000", 2**20, 4, history) == [
-        "00000002.history", "00000004.history", "000000040000000000000004",
+        "00000002.history",
+        "00000004.history",
+        "000000040000000000000004",
     ]
     with pytest.raises(ValueError, match="before its timeline"):
         post_promotion_names(2, "0/100000", "0/280000", "0/480000", 2**20, 4, history)
@@ -278,8 +331,12 @@ def test_post_promotion_base_requires_full_ancestry_without_old_wal():
 
 def test_seal_post_promotion_base_without_history_refused(tmp_path):
     root, manifest, _, _ = sample(tmp_path)
-    private_write(manifest, json.dumps({"WAL-Ranges": [
-        {"Timeline": 2, "Start-LSN": "0/100000", "End-LSN": "0/180000"}]}).encode())
+    private_write(
+        manifest,
+        json.dumps(
+            {"WAL-Ranges": [{"Timeline": 2, "Start-LSN": "0/100000", "End-LSN": "0/180000"}]}
+        ).encode(),
+    )
     with pytest.raises(ValueError, match="Post-promotion base requires"):
         seal_sample(root, manifest)
 
@@ -294,7 +351,9 @@ def test_replication_refuses_concurrent_retention_and_nested_targets(tmp_path):
     assert not destination.exists()
     with pytest.raises(ValueError, match="non-nested"):
         replicate(root, root / "child", digest, require_distinct_device=False)
-    assert replicate(root, destination, digest, require_distinct_device=False) == verify_set(root, digest)
+    assert replicate(root, destination, digest, require_distinct_device=False) == verify_set(
+        root, digest
+    )
 
 
 def test_nested_recovery_metadata_rejected_as_validation_error(tmp_path):
@@ -329,7 +388,9 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
         folder.mkdir(mode=0o700)
         digests[name] = copy_archive(source, folder, require_distinct_device=False)["sha256"]
     digest = seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "B" * 40)
-    assert seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "B" * 40) == digest
+    assert (
+        seal_stack(stack, pg_digest, digests["n8n"], digests["configuration"], "B" * 40) == digest
+    )
     assert verify_stack(stack, digest)["postgres_sha256"] == pg_digest
 
     # Exercise the complete custodian workflow without exposing private keys in
@@ -342,8 +403,9 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
     keyring = tmp_path / "replacement-keyring"
     keyring.mkdir(mode=0o700)
     seen = []
-    monkeypatch.setattr(stack_recovery, "check_key_usability",
-                        lambda *args, **kwargs: seen.append("postgres"))
+    monkeypatch.setattr(
+        stack_recovery, "check_key_usability", lambda *args, **kwargs: seen.append("postgres")
+    )
 
     def decrypt(args, **kwargs):
         assert args[0] == "gpg"
@@ -351,13 +413,18 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
         assert kwargs["stderr"] is subprocess.DEVNULL
         assert kwargs["check"] is True and kwargs["timeout"] > 0
         part = ("n8n", "configuration")[len(seen) - 1]
-        assert os.fstat(kwargs["stdin"].fileno()).st_ino == (stack / part / "rotated.gpg").stat().st_ino
+        assert (
+            os.fstat(kwargs["stdin"].fileno()).st_ino
+            == (stack / part / "rotated.gpg").stat().st_ino
+        )
         seen.append(part)
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(stack_recovery.subprocess, "run", decrypt)
     assert stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=30) == {
-        "status": "verified", "components": 3}
+        "status": "verified",
+        "components": 3,
+    }
     assert seen == ["postgres", "n8n", "configuration"]
     with pytest.raises(ValueError, match="budget"):
         stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=0)
@@ -385,7 +452,6 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
         verify_stack(stack, "a" * 64)
 
 
-
 def test_seal_requires_complete_base_and_wal_receipts_before_publication(tmp_path, monkeypatch):
     from scripts import recovery_chain
 
@@ -394,20 +460,36 @@ def test_seal_requires_complete_base_and_wal_receipts_before_publication(tmp_pat
     manifest = tmp_path / "backup_manifest"
     manifest.write_bytes(b"synthetic")
     manifest.chmod(0o600)
-    monkeypatch.setattr(recovery_chain, "backup_range",
-                        lambda *args: (1, "0/100", "0/200", ["000000010000000000000000"]))
-    monkeypatch.setattr(recovery_chain, "verify",
-                        lambda *args: (_ for _ in ()).throw(FileNotFoundError("private base")))
-    kwargs = {"cluster": "123", "target": "synthetic", "target_lsn": "0/300",
-              "segment_size": 2**24, "base_recipient": "A" * 40}
+    monkeypatch.setattr(
+        recovery_chain,
+        "backup_range",
+        lambda *args: (1, "0/100", "0/200", ["000000010000000000000000"]),
+    )
+    monkeypatch.setattr(
+        recovery_chain,
+        "verify",
+        lambda *args: (_ for _ in ()).throw(FileNotFoundError("private base")),
+    )
+    kwargs = {
+        "cluster": "123",
+        "target": "synthetic",
+        "target_lsn": "0/300",
+        "segment_size": 2**24,
+        "base_recipient": "A" * 40,
+    }
     with pytest.raises(ValueError, match="Required encrypted base or custody receipt missing"):
         recovery_chain.seal(root, manifest, **kwargs)
     assert not (root / "catalog.json").exists()
-    monkeypatch.setattr(recovery_chain, "verify",
-                        lambda *args: {"version": 1, "archive": "base.gpg",
-                                      "bytes": 123, "sha256": "a" * 64})
-    monkeypatch.setattr(recovery_chain, "inspect_entry",
-                        lambda *args: (_ for _ in ()).throw(FileNotFoundError("private WAL")))
+    monkeypatch.setattr(
+        recovery_chain,
+        "verify",
+        lambda *args: {"version": 1, "archive": "base.gpg", "bytes": 123, "sha256": "a" * 64},
+    )
+    monkeypatch.setattr(
+        recovery_chain,
+        "inspect_entry",
+        lambda *args: (_ for _ in ()).throw(FileNotFoundError("private WAL")),
+    )
     with pytest.raises(ValueError, match="Required WAL entry directory missing"):
         recovery_chain.seal(root, manifest, **kwargs)
     assert not (root / "catalog.json").exists()

@@ -61,6 +61,7 @@ WORKFLOW_SCHEMA = {
 def fastapi_worker_paths() -> list[str]:
     """Return POST route paths FastAPI registers for the /api/n8n endpoints."""
     import os
+
     os.environ.setdefault("POPIFY_ENV", "development")
     from app.main import app
 
@@ -72,7 +73,8 @@ def fastapi_worker_paths() -> list[str]:
                 yield route
 
     return sorted(
-        route.path for route in flat(app.router.routes)
+        route.path
+        for route in flat(app.router.routes)
         if getattr(route, "path", "").startswith("/api/n8n/")
         and "POST" in getattr(route, "methods", set())
     )
@@ -95,16 +97,14 @@ def validate() -> int:
         errors = sorted(validator.iter_errors(workflow), key=lambda e: list(e.path))
         assert not errors, f"{path}: workflow violates JSON schema: {errors[0].message}"
 
-        worker_nodes = [
-            n for n in workflow["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"
-        ]
+        worker_nodes = [n for n in workflow["nodes"] if n["type"] == "n8n-nodes-base.httpRequest"]
         assert worker_nodes, f"{path}: no httpRequest worker node to smoke-load"
         for node in worker_nodes:
             url = node["parameters"]["url"].split("?", 1)[0]
             api_path = "/api/" + url.split("/api/", 1)[1]
-            assert (
-                api_path in registered
-            ), f"{path}: worker '{node['name']}' targets unregistered route {api_path}"
+            assert api_path in registered, (
+                f"{path}: worker '{node['name']}' targets unregistered route {api_path}"
+            )
 
         print(f"{path}: JSON schema ok; smoke-loaded {len(worker_nodes)} worker node(s)")
 

@@ -10,16 +10,10 @@ def parse_dt(value):
 
 
 def as_utc(value):
-    return (
-        value.replace(tzinfo=UTC)
-        if value.tzinfo is None
-        else value.astimezone(UTC)
-    )
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-def audit(
-    db, entity_type, entity_id, event, actor="system", details=None, correlation_id=None
-):
+def audit(db, entity_type, entity_id, event, actor="system", details=None, correlation_id=None):
     db.add(
         Audit(
             correlation_id=correlation_id or f"{entity_type}:{entity_id}",

@@ -1,4 +1,5 @@
 """Observability contract: metrics expose aggregates only, logging stays structured."""
+
 import json
 import logging
 
@@ -11,6 +12,7 @@ from app.metrics import render, set_gauge
 
 def override_no_db():
     raise AssertionError("metrics must not require a database session")
+
 
 def test_metrics_expose_request_counters_without_database(tmp_path, monkeypatch):
     monkeypatch.setitem(main.app.dependency_overrides, get_db, override_no_db)
@@ -26,16 +28,17 @@ def test_metrics_expose_request_counters_without_database(tmp_path, monkeypatch)
     assert "# TYPE commerceops_process_uptime_seconds gauge" in body
     assert body.endswith("\n")
 
+
 def test_metrics_render_includes_gauges_and_stable_labels():
     set_gauge("commerceops_test_gauge", 3.5, bucket="synthetic")
     body = render()
     assert 'commerceops_test_gauge{bucket="synthetic"} 3.5' in body
     assert "# TYPE commerceops_test_gauge gauge" in body
 
+
 def test_production_logging_renders_single_json_line():
     formatter = main.JsonLogFormatter()
-    record = logging.LogRecord("commerceops", logging.WARNING, __file__, 1,
-                               "boom", None, None)
+    record = logging.LogRecord("commerceops", logging.WARNING, __file__, 1, "boom", None, None)
     parsed = json.loads(formatter.format(record))
     assert parsed["level"] == "WARNING" and parsed["message"] == "boom"
     assert parsed["logger"] == "commerceops" and "timestamp" in parsed

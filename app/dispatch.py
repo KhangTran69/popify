@@ -1,4 +1,5 @@
 """Best-effort n8n wake-up notices after durable enqueue."""
+
 import json
 import logging
 import threading

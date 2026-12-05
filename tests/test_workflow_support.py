@@ -4,17 +4,6 @@ import json
 
 import pytest
 from sqlalchemy import select
-from workflows_common import (  # noqa: F401 - shared engine, client and helpers
-    TestingSession,
-    clean_database,
-    client,
-    create_approval,
-    engine,
-    make_ambiguous_approval,
-    run_due,
-    sig,
-    sign_in,
-)
 
 from app.config import settings
 from app.models import (
@@ -27,6 +16,17 @@ from app.models import (
 from app.services import (
     SupportRequestKeyConflict,
     create_support_case,
+)
+from tests.workflows_common import (  # noqa: F401 - shared engine, client and helpers
+    TestingSession,
+    clean_database,
+    client,
+    create_approval,
+    engine,
+    make_ambiguous_approval,
+    run_due,
+    sig,
+    sign_in,
 )
 
 
@@ -148,18 +148,13 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
         )
         assert case.order_id is not None
         approvals = db.scalars(
-            select(Approval).where(
-                Approval.subject_type == "case", Approval.subject_id == case.id
-            )
+            select(Approval).where(Approval.subject_type == "case", Approval.subject_id == case.id)
         ).all()
         assert {a.proposed_action for a in approvals} == {
             "send_reply",
             "review_refund_request",
         }
-        assert all(
-            a.status == "pending" and a.execution_status == "not_started"
-            for a in approvals
-        )
+        assert all(a.status == "pending" and a.execution_status == "not_started" for a in approvals)
 
 
 def test_form_queues_idempotently_and_n8n_triages():
@@ -267,17 +262,11 @@ def test_support_request_key_conflict_in_service():
     from app.services import queue_support
 
     with TestingSession() as db:
-        first = queue_support(
-            db, "Where is my order?", "#X", "a@example.test", "request-1"
-        )
-        again = queue_support(
-            db, "Where is my order?", "#X", "A@example.test", "request-1"
-        )
+        first = queue_support(db, "Where is my order?", "#X", "a@example.test", "request-1")
+        again = queue_support(db, "Where is my order?", "#X", "A@example.test", "request-1")
         assert first.id == again.id
         with pytest.raises(SupportRequestKeyConflict):
-            queue_support(
-                db, "Refund me", "#X", "a@example.test", "request-1"
-            )
+            queue_support(db, "Refund me", "#X", "a@example.test", "request-1")
 
 
 def test_llm_cannot_erase_required_missing_information(monkeypatch):
@@ -300,8 +289,5 @@ def test_llm_cannot_erase_required_missing_information(monkeypatch):
 
 
 def test_no_public_support_facts_or_demo_mutations():
-    assert (
-        client.post("/api/support", json={"message": "Where is my order?"}).status_code
-        == 401
-    )
+    assert client.post("/api/support", json={"message": "Where is my order?"}).status_code == 401
     assert client.post("/api/demo/order", data={"csrf_token": "x"}).status_code == 401

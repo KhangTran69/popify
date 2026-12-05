@@ -4,10 +4,10 @@ import logging
 import httpx
 import pytest
 from starlette.background import BackgroundTasks
-from workflows_common import client, sig
 
 from app import dispatch
 from app.config import settings
+from tests.workflows_common import client, sig
 
 
 @pytest.fixture(autouse=True)
@@ -77,8 +77,9 @@ def test_order_webhook_schedules_one_dispatch(monkeypatch):
     monkeypatch.setattr(
         dispatch.httpx,
         "post",
-        lambda url, **kwargs: posts.append(url)
-        or httpx.Response(200, request=httpx.Request("POST", url)),
+        lambda url, **kwargs: (
+            posts.append(url) or httpx.Response(200, request=httpx.Request("POST", url))
+        ),
     )
     monkeypatch.setattr(dispatch, "MIN_INTERVAL_SECONDS", 0.0)
     raw = b'{"id": 77, "name": "#77", "updated_at": "2026-11-01T00:00:00Z"}'

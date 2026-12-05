@@ -1,4 +1,5 @@
 """Minimal thread-safe Prometheus exposition without external dependencies."""
+
 import threading
 import time
 
@@ -77,16 +78,13 @@ def render() -> str:
                 )
             count = queue_wait_counts[kind]
             lines.append(
-                "commerceops_queue_wait_seconds_bucket"
-                f'{{kind="{kind}",le="+Inf"}} {count:g}'
+                f'commerceops_queue_wait_seconds_bucket{{kind="{kind}",le="+Inf"}} {count:g}'
             )
             lines.append(
                 f'commerceops_queue_wait_seconds_sum{{kind="{kind}"}} '
                 f"{queue_wait_sums.get(kind, 0.0):g}"
             )
-            lines.append(
-                f'commerceops_queue_wait_seconds_count{{kind="{kind}"}} {count:g}'
-            )
+            lines.append(f'commerceops_queue_wait_seconds_count{{kind="{kind}"}} {count:g}')
     lines.append("# TYPE commerceops_process_uptime_seconds gauge")
     lines.append(f"commerceops_process_uptime_seconds {time.time() - _started_at:.3f}")
     return "\n".join(lines) + "\n"
@@ -100,5 +98,4 @@ def record_request(method: str, route: str, status: int, duration_ms: float) -> 
         route=route,
         status=str(status),
     )
-    observe_duration("commerceops_http_request_duration", duration_ms / 1000.0,
-                     method=method)
+    observe_duration("commerceops_http_request_duration", duration_ms / 1000.0, method=method)

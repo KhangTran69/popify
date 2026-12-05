@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 from datetime import datetime, timedelta
@@ -50,7 +51,9 @@ def current_approval_evidence_hash(approval):
 
 
 def create_approval(db, kind, subject_type, subject_id, action, facts, revision=None):
-    approval, _ = create_approval_with_status(db, kind, subject_type, subject_id, action, facts, revision)
+    approval, _ = create_approval_with_status(
+        db, kind, subject_type, subject_id, action, facts, revision
+    )
     return approval
 
 
@@ -74,18 +77,14 @@ def create_approval_with_status(db, kind, subject_type, subject_id, action, fact
         proposed_action=action,
         revision=revision,
         supporting_facts=dict(facts),
-        evidence_hash=approval_evidence_hash(
-            kind, subject_type, subject_id, action, facts
-        ),
+        evidence_hash=approval_evidence_hash(kind, subject_type, subject_id, action, facts),
     )
     try:
         with db.begin_nested():
             db.add(approval)
             db.flush()
     except IntegrityError:
-        existing = db.scalar(
-            existing_query.order_by(Approval.revision.desc()).limit(1)
-        )
+        existing = db.scalar(existing_query.order_by(Approval.revision.desc()).limit(1))
         if existing:
             return existing, False
         raise
@@ -148,8 +147,7 @@ def current_approval_facts(db, approval):
             "order_financial_status": order.financial_status,
             "order_total": f"{order.currency} {order.total}",
             "order_source_updated_at": order.source_updated_at.isoformat(),
-            "correlation_id": facts.get("correlation_id")
-            or f"order:{order.id}",
+            "correlation_id": facts.get("correlation_id") or f"order:{order.id}",
         }
     return None
 
@@ -162,18 +160,24 @@ def lock_approval_sources(db, approval):
     """
     if approval.subject_type == "case":
         case = db.scalar(
-            select(Case).where(Case.id == approval.subject_id)
-            .with_for_update().execution_options(populate_existing=True)
+            select(Case)
+            .where(Case.id == approval.subject_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if case and case.order_id:
             db.scalar(
-                select(Order).where(Order.id == case.order_id)
-                .with_for_update().execution_options(populate_existing=True)
+                select(Order)
+                .where(Order.id == case.order_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
             )
     elif approval.subject_type == "order":
         db.scalar(
-            select(Order).where(Order.id == approval.subject_id)
-            .with_for_update().execution_options(populate_existing=True)
+            select(Order)
+            .where(Order.id == approval.subject_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
 
 
@@ -192,7 +196,9 @@ def lock_approval_lifecycle(db, approval_id):
     # different kind (for example, a reply approval becoming an exception review).
     identity = f"{candidate.subject_type}:{candidate.subject_id}"
     if db.get_bind().dialect.name == "postgresql":
-        lock_key = int.from_bytes(hashlib.sha256(identity.encode()).digest()[:8], "big", signed=True)
+        lock_key = int.from_bytes(
+            hashlib.sha256(identity.encode()).digest()[:8], "big", signed=True
+        )
         db.execute(text("select pg_advisory_xact_lock(:key)"), {"key": lock_key})
     revisions = db.scalars(
         select(Approval)
@@ -256,15 +262,17 @@ def approval_freshness_differences(db, approval):
         elif snapshot.get(field) != current.get(field):
             same_timestamp = False
             if field.endswith(("_at", "created_at")):
-                try:
-                    same_timestamp = as_utc(datetime.fromisoformat(snapshot[field])) == as_utc(datetime.fromisoformat(current[field]))
-                except (TypeError, ValueError):
-                    pass
+                with contextlib.suppress(TypeError, ValueError):
+                    same_timestamp = as_utc(datetime.fromisoformat(snapshot[field])) == as_utc(
+                        datetime.fromisoformat(current[field])
+                    )
             if not same_timestamp:
                 differences.append(f"{field.replace('_', ' ').capitalize()} changed since review.")
 
     if approval.subject_type == "case" and approval.proposed_action.startswith("review_"):
-        expected_category = approval.proposed_action.removeprefix("review_").removesuffix("_request")
+        expected_category = approval.proposed_action.removeprefix("review_").removesuffix(
+            "_request"
+        )
         if current.get("category") != expected_category:
             differences.append("The current inquiry no longer matches the approved exception type.")
     if approval.proposed_action == "review_delayed_order":
@@ -280,7 +288,11 @@ def approval_freshness_differences(db, approval):
         and approval.execution_status == "succeeded"
         and current.get("case_status") == "resolved_mock"
     ):
-        differences = [difference for difference in differences if not difference.startswith("Case status changed")]
+        differences = [
+            difference
+            for difference in differences
+            if not difference.startswith("Case status changed")
+        ]
     return list(dict.fromkeys(differences))
 
 
@@ -292,43 +304,97 @@ def approval_freshness_comparison(db, approval):
     comparisons = []
     fields = (
         (
-            "order_number", "order_id", "customer_email", "case_order_ref", "order_email",
-            "customer_message", "policy", "order_fulfillment_status", "order_financial_status",
-            "order_total", "order_source_updated_at", "category", "confidence", "draft",
-            "missing_info", "case_status",
+            "order_number",
+            "order_id",
+            "customer_email",
+            "case_order_ref",
+            "order_email",
+            "customer_message",
+            "policy",
+            "order_fulfillment_status",
+            "order_financial_status",
+            "order_total",
+            "order_source_updated_at",
+            "category",
+            "confidence",
+            "draft",
+            "missing_info",
+            "case_status",
         )
         if approval.subject_type == "case"
-        else ("order_number", "order_id", "hours_threshold", "created_at", "order_fulfillment_status", "order_financial_status", "order_total", "order_source_updated_at")
+        else (
+            "order_number",
+            "order_id",
+            "hours_threshold",
+            "created_at",
+            "order_fulfillment_status",
+            "order_financial_status",
+            "order_total",
+            "order_source_updated_at",
+        )
     )
     for field in fields:
         old = snapshot.get(field)
         new = current.get(field)
         same = old == new
         if same and field.endswith(("_at", "created_at")) and old and new:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 same = as_utc(datetime.fromisoformat(old)) == as_utc(datetime.fromisoformat(new))
-            except (TypeError, ValueError):
-                pass
         if field not in snapshot or (current and not same):
             title = field.replace("_", " ").capitalize()
-            reason = next((message for message in differences if message.lower().startswith(title.lower())), None)
-            comparisons.append({
-                "field": title,
-                "reviewed": old if field in snapshot else "Not captured",
-                "current": new if current else "Source unavailable",
-                "reason": reason or ("Missing from the reviewed snapshot" if field not in snapshot else "Changed since review"),
-            })
+            reason = next(
+                (message for message in differences if message.lower().startswith(title.lower())),
+                None,
+            )
+            comparisons.append(
+                {
+                    "field": title,
+                    "reviewed": old if field in snapshot else "Not captured",
+                    "current": new if current else "Source unavailable",
+                    "reason": reason
+                    or (
+                        "Missing from the reviewed snapshot"
+                        if field not in snapshot
+                        else "Changed since review"
+                    ),
+                }
+            )
     represented = {item["reason"] for item in comparisons}
     for message in differences:
         # Rule-level and snapshot-integrity changes are not ordinary source fields.
         if message not in represented:
             if message.startswith("The persisted approval snapshot"):
-                comparisons.append({"field": "Snapshot integrity", "reviewed": approval.evidence_hash or "No hash", "current": current_approval_evidence_hash(approval), "reason": message})
+                comparisons.append(
+                    {
+                        "field": "Snapshot integrity",
+                        "reviewed": approval.evidence_hash or "No hash",
+                        "current": current_approval_evidence_hash(approval),
+                        "reason": message,
+                    }
+                )
             elif "delay" in message.lower() or "rule" in message.lower():
-                order = db.get(Order, approval.subject_id) if approval.subject_type == "order" else None
-                comparisons.append({"field": "Current delay eligibility", "reviewed": "Eligible when reviewed", "current": f"{order.fulfillment_status}; created {order.created_at.isoformat()}" if order else "Not eligible or source unavailable", "reason": message})
+                order = (
+                    db.get(Order, approval.subject_id) if approval.subject_type == "order" else None
+                )
+                comparisons.append(
+                    {
+                        "field": "Current delay eligibility",
+                        "reviewed": "Eligible when reviewed",
+                        "current": f"{order.fulfillment_status}; created {order.created_at.isoformat()}"
+                        if order
+                        else "Not eligible or source unavailable",
+                        "reason": message,
+                    }
+                )
             elif not comparisons:
-                comparisons.append({"field": "Source record", "reviewed": "Captured approval facts", "current": "Unavailable", "reason": message})
+                comparisons.append(
+                    {
+                        "field": "Source record",
+                        "reviewed": "Captured approval facts",
+                        "current": "Unavailable",
+                        "reason": message,
+                    }
+                )
     return comparisons
 
 
@@ -343,7 +409,9 @@ def replacement_approval_facts(db, approval, actor):
         category = case.category
         if approval.kind == "exception":
             if category not in ("refund", "cancellation"):
-                raise ValueError("The current inquiry no longer supports a refund or cancellation review.")
+                raise ValueError(
+                    "The current inquiry no longer supports a refund or cancellation review."
+                )
             action = f"review_{category}_request"
         else:
             action = "send_reply"
@@ -385,7 +453,9 @@ def replacement_approval_facts(db, approval, actor):
             or order.fulfillment_status != "unfulfilled"
             or as_utc(order.created_at) > utcnow() - timedelta(hours=settings.order_delay_hours)
         ):
-            raise ValueError("The order no longer meets the delayed-order rule; no replacement was created.")
+            raise ValueError(
+                "The order no longer meets the delayed-order rule; no replacement was created."
+            )
         action = approval.proposed_action
     current["correlation_id"] = facts.get("correlation_id") or current.get("correlation_id")
     return action, current

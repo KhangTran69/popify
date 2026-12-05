@@ -5,16 +5,6 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select
-from workflows_common import (  # noqa: F401 - shared engine, client and helpers
-    TestingSession,
-    clean_database,
-    client,
-    create_approval,
-    make_ambiguous_approval,
-    run_due,
-    sig,
-    sign_in,
-)
 
 from app.config import settings
 from app.models import (
@@ -29,6 +19,16 @@ from app.services import (
     as_utc,
     process_delivery,
     verify_shopify,
+)
+from tests.workflows_common import (  # noqa: F401 - shared engine, client and helpers
+    TestingSession,
+    clean_database,
+    client,
+    create_approval,
+    make_ambiguous_approval,
+    run_due,
+    sig,
+    sign_in,
 )
 
 
@@ -52,11 +52,20 @@ def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
     r = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
     assert r.status_code == 200 and r.json()["duplicate"] is True
     changed = json.dumps({**json.loads(raw), "name": "#DIFFERENT"}).encode()
-    conflict = client.post("/webhooks/shopify/orders", content=changed,
-                           headers={**headers, "X-Shopify-Hmac-SHA256": sig(changed)})
+    conflict = client.post(
+        "/webhooks/shopify/orders",
+        content=changed,
+        headers={**headers, "X-Shopify-Hmac-SHA256": sig(changed)},
+    )
     assert conflict.status_code == 409 and "#DIFFERENT" not in conflict.text
-    assert client.post("/webhooks/shopify/orders", content=raw,
-                       headers={**headers, "X-Shopify-Topic": "orders/updated"}).status_code == 409
+    assert (
+        client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={**headers, "X-Shopify-Topic": "orders/updated"},
+        ).status_code
+        == 409
+    )
     assert (
         client.post(
             "/webhooks/shopify/orders",
@@ -77,13 +86,20 @@ def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
         == 400
     )
     with TestingSession() as db:
-        delivery = db.scalar(
-            select(Delivery).where(Delivery.webhook_id == "delivery-1")
-        )
+        delivery = db.scalar(select(Delivery).where(Delivery.webhook_id == "delivery-1"))
         assert delivery.status == "received" and delivery.payload["name"] == "#1"
-        conflicts = list(db.scalars(select(Audit).where(Audit.entity_id == delivery.id,
-            Audit.entity_type == "delivery", Audit.event == "delivery_id_conflict")))
-        assert len(conflicts) == 2 and all("#DIFFERENT" not in str(event.details) for event in conflicts)
+        conflicts = list(
+            db.scalars(
+                select(Audit).where(
+                    Audit.entity_id == delivery.id,
+                    Audit.entity_type == "delivery",
+                    Audit.event == "delivery_id_conflict",
+                )
+            )
+        )
+        assert len(conflicts) == 2 and all(
+            "#DIFFERENT" not in str(event.details) for event in conflicts
+        )
         assert db.scalar(select(Order).where(Order.external_id == "1")) is None
         process_delivery(db, delivery.id)
         process_delivery(db, delivery.id)
@@ -103,26 +119,46 @@ def test_isolated_preview_blocks_workflow_and_webhook_routes(monkeypatch):
 def test_delayed_order_scan_is_bounded_and_continues_without_starvation():
     with TestingSession() as db:
         for i in range(105):
-            db.add(Order(
-                shop_domain="scan.test", external_id=f"scan-{i}", order_number=f"#SCAN-{i}",
-                email="scan@example.test", currency="USD", total="1.00",
-                fulfillment_status="unfulfilled", financial_status="paid",
-                created_at=utcnow() - timedelta(days=3), source_updated_at=utcnow(), payload={},
-            ))
+            db.add(
+                Order(
+                    shop_domain="scan.test",
+                    external_id=f"scan-{i}",
+                    order_number=f"#SCAN-{i}",
+                    email="scan@example.test",
+                    currency="USD",
+                    total="1.00",
+                    fulfillment_status="unfulfilled",
+                    financial_status="paid",
+                    created_at=utcnow() - timedelta(days=3),
+                    source_updated_at=utcnow(),
+                    payload={},
+                )
+            )
         db.commit()
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
     first = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
-    assert first["open_delayed_orders"] == 100 and first["new_exceptions"] == 100 and first["delayed_scan_has_more"] is True
+    assert (
+        first["open_delayed_orders"] == 100
+        and first["new_exceptions"] == 100
+        and first["delayed_scan_has_more"] is True
+    )
     second = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
-    assert second["open_delayed_orders"] == 5 and second["new_exceptions"] == 5 and second["delayed_scan_has_more"] is False
+    assert (
+        second["open_delayed_orders"] == 5
+        and second["new_exceptions"] == 5
+        and second["delayed_scan_has_more"] is False
+    )
     third = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
     assert third["new_exceptions"] == 0 and third["open_delayed_orders"] == 0
     with TestingSession() as db:
-        assert db.scalar(
-            select(func.count()).select_from(Approval).where(
-                Approval.proposed_action == "review_delayed_order"
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Approval)
+                .where(Approval.proposed_action == "review_delayed_order")
             )
-        ) == 105
+            == 105
+        )
 
 
 def test_out_of_order_event_does_not_overwrite():
@@ -206,10 +242,7 @@ def test_exhausted_delivery_visible_and_manual_retry(monkeypatch):
             and delivery.status == "processed"
             and delivery.attempts == 4
         )
-        assert (
-            db.scalar(select(Order).where(Order.external_id == "recovered-1"))
-            is not None
-        )
+        assert db.scalar(select(Order).where(Order.external_id == "recovered-1")) is not None
 
 
 def test_delivery_retry_requires_operator():
@@ -328,16 +361,10 @@ def test_manual_requeue_preserves_backoff_and_repeated_click_is_safe(kind):
         model = type(row)
     endpoint = f"/{prefix}/{record_id}/retry"
     assert (
-        client.post(
-            endpoint, data={"csrf_token": token}, follow_redirects=False
-        ).status_code
-        == 303
+        client.post(endpoint, data={"csrf_token": token}, follow_redirects=False).status_code == 303
     )
     assert (
-        client.post(
-            endpoint, data={"csrf_token": token}, follow_redirects=False
-        ).status_code
-        == 409
+        client.post(endpoint, data={"csrf_token": token}, follow_redirects=False).status_code == 409
     )
     with TestingSession() as db:
         row = db.get(model, record_id)
@@ -370,8 +397,6 @@ def test_worker_cannot_retry_exhausted_delivery_without_requeue():
         db.commit()
         assert process_delivery(db, d.id)["status"] == "exhausted"
         assert d.attempts == 3
-
-
 
 
 def test_missing_source_timestamp_cannot_overwrite_order_and_created_time_is_stable():

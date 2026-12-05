@@ -1,4 +1,5 @@
 """Synchronize and publish a private ciphertext file without replacing a backup."""
+
 import os
 import stat
 import sys
@@ -28,4 +29,6 @@ if __name__ == "__main__":
     try:
         publish(*sys.argv[1:])
     except (OSError, ValueError):
-        raise SystemExit("Archive publication failed; inspect the private destination before retrying.")
+        raise SystemExit(
+            "Archive publication failed; inspect the private destination before retrying."
+        ) from None

@@ -88,8 +88,11 @@ def test_api_down_alert_targets_the_scrape_job():
 def test_every_referenced_metric_exists_in_the_exposition():
     record_request("GET", "/health", 200, 5)
     record_queue_wait("orders", 30)
-    emitted = {line.split("{")[0].split(" ")[0] for line in render().splitlines()
-               if line and not line.startswith("#")}
+    emitted = {
+        line.split("{")[0].split(" ")[0]
+        for line in render().splitlines()
+        if line and not line.startswith("#")
+    }
     referenced = set()
     for rule in _rules():
         referenced.update(re.findall(r"commerceops_[a-z_]+", rule["expr"]))

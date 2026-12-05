@@ -3,6 +3,7 @@
 Do not run on live data without an approved retention/key-custody procedure.
 Neither operation removes the last copy or automatically prunes WAL chains.
 """
+
 import argparse
 import fcntl
 import json
@@ -38,7 +39,9 @@ ROTATION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 def custody_lock(directory):
     """Serialize custodian lifecycle operations in an owner-only directory."""
     private_dir(directory)
-    fd = os.open(directory / ".lifecycle.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    fd = os.open(
+        directory / ".lifecycle.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
+    )
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
@@ -49,8 +52,16 @@ def custody_lock(directory):
         os.close(fd)
 
 
-def prune_redundant(source, retained, expected_sha256, *, minimum_receipt_age_days, apply=False,
-                    require_distinct_device=True, now=None):
+def prune_redundant(
+    source,
+    retained,
+    expected_sha256,
+    *,
+    minimum_receipt_age_days,
+    apply=False,
+    require_distinct_device=True,
+    now=None,
+):
     """Delete only an explicitly named verified redundant copy, never a chain.
 
     If interrupted after ciphertext unlink, the remaining receipt allows a
@@ -58,16 +69,24 @@ def prune_redundant(source, retained, expected_sha256, *, minimum_receipt_age_da
     every invocation. Operators must quiesce transfers/retention on both stores.
     """
     source, retained = archive_path(source), archive_path(retained)
-    if (source.name != retained.name or source.parent.resolve() == retained.parent.resolve()
-            or not 1 <= minimum_receipt_age_days <= 36500 or not DIGEST.fullmatch(expected_sha256)):
+    if (
+        source.name != retained.name
+        or source.parent.resolve() == retained.parent.resolve()
+        or not 1 <= minimum_receipt_age_days <= 36500
+        or not DIGEST.fullmatch(expected_sha256)
+    ):
         raise ValueError("Invalid redundant-copy prune request")
-    if require_distinct_device and private_dir(source.parent).st_dev == private_dir(retained.parent).st_dev:
+    if (
+        require_distinct_device
+        and private_dir(source.parent).st_dev == private_dir(retained.parent).st_dev
+    ):
         raise ValueError("Require independently mounted retained copy")
     # Physical recovery-set bases must never be pruned as standalone archives.
     # A matching ciphertext alone cannot prove the surviving WAL chain exists.
-    if source.name == "base.gpg" or any((p.parent / "catalog.json").exists()
-                                       or (p.parent / "catalog.json").is_symlink()
-                                       for p in (source, retained)):
+    if source.name == "base.gpg" or any(
+        (p.parent / "catalog.json").exists() or (p.parent / "catalog.json").is_symlink()
+        for p in (source, retained)
+    ):
         raise ValueError("Recovery-set components cannot be individually pruned")
     current = time.time() if now is None else now
     # Lock both stores in a deterministic order. Otherwise two opposing
@@ -77,7 +96,12 @@ def prune_redundant(source, retained, expected_sha256, *, minimum_receipt_age_da
             locks.enter_context(custody_lock(directory))
         survivor = verify(retained, expected_sha256)
         source_receipt = manifest_path(source)
-        if not source.exists() and not source.is_symlink() and not source_receipt.exists() and not source_receipt.is_symlink():
+        if (
+            not source.exists()
+            and not source.is_symlink()
+            and not source_receipt.exists()
+            and not source_receipt.is_symlink()
+        ):
             return {"status": "already_absent", "applied": False}
         if read_manifest(source) != survivor:
             raise ValueError("Redundant copy does not match retained receipt")
@@ -107,11 +131,18 @@ def gpg_args(keyring, *args):
 
 
 def gpg_check(keyring, *args):
-    return subprocess.run(gpg_args(keyring, *args), check=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, timeout=120).stdout
+    return subprocess.run(
+        gpg_args(keyring, *args),
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=120,
+    ).stdout
 
 
-def stream_reencrypt(source, destination, expected_sha256, old_keyring, new_public_keyring, recipient):
+def stream_reencrypt(
+    source, destination, expected_sha256, old_keyring, new_public_keyring, recipient
+):
     """Call only after validating keyrings; caller owns private staging cleanup."""
     if read_digest(source)["sha256"] != expected_sha256:
         raise ValueError("Original ciphertext differs from expected digest")
@@ -119,13 +150,28 @@ def stream_reencrypt(source, destination, expected_sha256, old_keyring, new_publ
         os.fchmod(output.fileno(), 0o600)
         # No passphrases on the command line; use the custodian's
         # approved GPG agent. Check BOTH processes before publication.
-        with subprocess.Popen(gpg_args(old_keyring, "--decrypt"), stdin=original,
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as decrypt:
+        with subprocess.Popen(
+            gpg_args(old_keyring, "--decrypt"),
+            stdin=original,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as decrypt:
             try:
-                subprocess.run(gpg_args(new_public_keyring, "--trust-model", "always",
-                                       "--recipient", recipient, "--encrypt"),
-                               stdin=decrypt.stdout, stdout=output, stderr=subprocess.DEVNULL,
-                               check=True, timeout=120)
+                subprocess.run(
+                    gpg_args(
+                        new_public_keyring,
+                        "--trust-model",
+                        "always",
+                        "--recipient",
+                        recipient,
+                        "--encrypt",
+                    ),
+                    stdin=decrypt.stdout,
+                    stdout=output,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    timeout=120,
+                )
                 decrypt.stdout.close()
                 if decrypt.wait(timeout=120) != 0:
                     raise ValueError("Original archive decryption failed")
@@ -149,10 +195,16 @@ def verify_rotation(entry, old_digest, recipient):
         if info.st_size > 4096:
             raise ValueError("Invalid rotation receipt")
         receipt = json.loads(source.read(4097))
-    if (not isinstance(receipt, dict) or set(receipt) != {"version", "original_sha256", "recipient", "rotated_sha256"}
-            or type(receipt["version"]) is not int or receipt["version"] != 1
-            or receipt["original_sha256"] != old_digest or receipt["recipient"] != recipient
-            or not isinstance(receipt["rotated_sha256"], str) or not DIGEST.fullmatch(receipt["rotated_sha256"])):
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != {"version", "original_sha256", "recipient", "rotated_sha256"}
+        or type(receipt["version"]) is not int
+        or receipt["version"] != 1
+        or receipt["original_sha256"] != old_digest
+        or receipt["recipient"] != recipient
+        or not isinstance(receipt["rotated_sha256"], str)
+        or not DIGEST.fullmatch(receipt["rotated_sha256"])
+    ):
         raise ValueError("Conflicting rotation receipt")
     verify(entry / "rotated.gpg", receipt["rotated_sha256"])
     return receipt
@@ -169,9 +221,12 @@ def rotate(source, expected_sha256, destination, name, old_keyring, new_public_k
     old_keyring, new_public_keyring = Path(old_keyring), Path(new_public_keyring)
     for directory in (destination, old_keyring, new_public_keyring):
         private_dir(directory)
-    if (old_keyring.resolve() == new_public_keyring.resolve()
-            or not ROTATION_NAME.fullmatch(name) or not FINGERPRINT.fullmatch(recipient)
-            or not DIGEST.fullmatch(expected_sha256)):
+    if (
+        old_keyring.resolve() == new_public_keyring.resolve()
+        or not ROTATION_NAME.fullmatch(name)
+        or not FINGERPRINT.fullmatch(recipient)
+        or not DIGEST.fullmatch(expected_sha256)
+    ):
         raise ValueError("Invalid key rotation configuration")
     recipient = recipient.upper()
     verify(source, expected_sha256)
@@ -186,11 +241,17 @@ def rotate(source, expected_sha256, destination, name, old_keyring, new_public_k
         stage = Path(tempfile.mkdtemp(prefix=".rotation-incomplete-", dir=destination))
         try:
             encrypted = stage / "rotated.gpg"
-            stream_reencrypt(source, encrypted, expected_sha256, old_keyring, new_public_keyring, recipient)
+            stream_reencrypt(
+                source, encrypted, expected_sha256, old_keyring, new_public_keyring, recipient
+            )
             measured = read_digest(encrypted)
             publish_manifest(encrypted, {"version": 1, "archive": encrypted.name, **measured})
-            receipt = {"version": 1, "original_sha256": expected_sha256,
-                       "recipient": recipient, "rotated_sha256": measured["sha256"]}
+            receipt = {
+                "version": 1,
+                "original_sha256": expected_sha256,
+                "recipient": recipient,
+                "rotated_sha256": measured["sha256"],
+            }
             with (stage / "rotation.json").open("xb") as output:
                 os.fchmod(output.fileno(), 0o600)
                 output.write((json.dumps(receipt, sort_keys=True) + "\n").encode("ascii"))
@@ -229,15 +290,34 @@ def main(argv=None):
         parser.error("Applying a prune requires approved retention confirmation")
     try:
         if args.mode == "prune-redundant":
-            result = prune_redundant(args.source, args.retained, args.expected_sha256,
-                                     minimum_receipt_age_days=args.minimum_receipt_age_days, apply=args.apply)
+            result = prune_redundant(
+                args.source,
+                args.retained,
+                args.expected_sha256,
+                minimum_receipt_age_days=args.minimum_receipt_age_days,
+                apply=args.apply,
+            )
         else:
-            result = rotate(args.source, args.expected_sha256, args.destination, args.name,
-                            args.old_keyring, args.new_public_keyring, args.new_recipient)
+            result = rotate(
+                args.source,
+                args.expected_sha256,
+                args.destination,
+                args.name,
+                args.old_keyring,
+                args.new_public_keyring,
+                args.new_recipient,
+            )
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, ValueError, subprocess.SubprocessError):
-        print(json.dumps({"status": "unavailable", "detail": "Custody operation failed; preserve remaining archives and inspect privately."}))
+        print(
+            json.dumps(
+                {
+                    "status": "unavailable",
+                    "detail": "Custody operation failed; preserve remaining archives and inspect privately.",
+                }
+            )
+        )
         return 2
 
 

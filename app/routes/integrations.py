@@ -1,4 +1,5 @@
 """Shopify intake webhooks and n8n worker endpoints."""
+
 import json
 
 from fastapi import (
@@ -51,33 +52,48 @@ def acknowledge_existing_delivery(db, existing, *, shop, topic, event_id, payloa
         same_payload = minimized_order_payload(existing.payload) == payload
     except (ValueError, TypeError, UnicodeError):
         same_payload = False
-    if (existing.shop_domain.lower() != shop or existing.topic != topic or not same_payload
-            or (existing.event_id and event_id and existing.event_id != event_id)):
-        audit(db, "delivery", existing.id, "delivery_id_conflict",
-              correlation_id=existing.webhook_id)
+    if (
+        existing.shop_domain.lower() != shop
+        or existing.topic != topic
+        or not same_payload
+        or (existing.event_id and event_id and existing.event_id != event_id)
+    ):
+        audit(
+            db, "delivery", existing.id, "delivery_id_conflict", correlation_id=existing.webhook_id
+        )
         db.commit()
         raise HTTPException(409, "Delivery ID already associated with different order input")
-    audit(db, "delivery", existing.id, "duplicate_delivery_ignored",
-          correlation_id=existing.webhook_id)
+    audit(
+        db,
+        "delivery",
+        existing.id,
+        "duplicate_delivery_ignored",
+        correlation_id=existing.webhook_id,
+    )
     db.commit()
     return JSONResponse({"received": True, "duplicate": True}, status_code=200)
 
 
 @router.post("/webhooks/shopify/orders")
-def shopify_order(request: Request, background: BackgroundTasks, raw: bytes = Depends(webhook_body), db: Session = Depends(get_db)):
+def shopify_order(
+    request: Request,
+    background: BackgroundTasks,
+    raw: bytes = Depends(webhook_body),
+    db: Session = Depends(get_db),
+):
     # Database operations run in the sync worker pool, not on the ASGI event loop.
     if not verify_shopify(raw, request.headers.get("x-shopify-hmac-sha256")):
         raise HTTPException(401, "invalid webhook signature")
     try:
         payload = json.loads(raw)
     except (ValueError, RecursionError):
-        raise HTTPException(400, "invalid JSON")
+        raise HTTPException(400, "invalid JSON") from None
     if not isinstance(payload, dict):
         raise HTTPException(422, "Order payload must be an object")
     try:
         payload = minimized_order_payload(payload)
     except (ValueError, UnicodeError):
-        raise HTTPException(422, "Invalid order fields")
+        raise HTTPException(422, "Invalid order fields") from None
     webhook_id = request.headers.get("x-shopify-webhook-id", "")
     topic = request.headers.get("x-shopify-topic", "orders/create")
     shop = request.headers.get("x-shopify-shop-domain")
@@ -86,22 +102,25 @@ def shopify_order(request: Request, background: BackgroundTasks, raw: bytes = De
     try:
         shop = canonical_shop_domain(shop or "")
     except ValueError:
-        raise HTTPException(400, "missing or invalid Shopify shop domain")
-    if (
-        settings.shopify_store_domain
-        and shop.lower() != settings.shopify_store_domain.lower()
-    ):
+        raise HTTPException(400, "missing or invalid Shopify shop domain") from None
+    if settings.shopify_store_domain and shop.lower() != settings.shopify_store_domain.lower():
         raise HTTPException(403, "unexpected Shopify shop")
     if topic not in ("orders/create", "orders/updated"):
         raise HTTPException(422, "unsupported Shopify topic")
     event_id = request.headers.get("x-shopify-event-id")
-    if not valid_text_fields(webhook_id, shop, event_id) or len(webhook_id) > 150 or len(shop) > 255 or (event_id and len(event_id) > 150):
+    if (
+        not valid_text_fields(webhook_id, shop, event_id)
+        or len(webhook_id) > 150
+        or len(shop) > 255
+        or (event_id and len(event_id) > 150)
+    ):
         raise HTTPException(422, "Invalid header length")
     shop = shop.lower()
     existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
     if existing:
-        return acknowledge_existing_delivery(db, existing, shop=shop, topic=topic,
-                                             event_id=event_id, payload=payload)
+        return acknowledge_existing_delivery(
+            db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
+        )
     delivery = Delivery(
         webhook_id=webhook_id,
         event_id=event_id,
@@ -126,8 +145,9 @@ def shopify_order(request: Request, background: BackgroundTasks, raw: bytes = De
         db.rollback()
         existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
         if existing:
-            return acknowledge_existing_delivery(db, existing, shop=shop, topic=topic,
-                                                 event_id=event_id, payload=payload)
+            return acknowledge_existing_delivery(
+                db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
+            )
         raise
     db.refresh(delivery)
     notify(background, "orders")
@@ -147,7 +167,8 @@ def n8n_process(
 
 @router.post("/api/n8n/process-next")
 def n8n_next(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db),
+    x_n8n_secret: str | None = Header(default=None),
+    db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
 ):
     if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
@@ -171,19 +192,26 @@ def support_api(
 ):
     if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
         raise HTTPException(401)
-    if not data.message.strip() or not valid_text_fields(data.message, data.order_ref, data.email, data.request_key):
+    if not data.message.strip() or not valid_text_fields(
+        data.message, data.order_ref, data.email, data.request_key
+    ):
         raise HTTPException(422, "Invalid inquiry fields")
     try:
-        case = queue_support(db, data.message, data.order_ref, data.email, data.request_key, actor="integration")
+        case = queue_support(
+            db, data.message, data.order_ref, data.email, data.request_key, actor="integration"
+        )
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "request_key is already associated with different inquiry details")
+        raise HTTPException(
+            409, "request_key is already associated with different inquiry details"
+        ) from None
     notify(background, "support")
     return {"case_id": case.id, "status": case.status}
 
 
 @router.post("/api/n8n/triage-next")
 def triage_next(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db),
+    x_n8n_secret: str | None = Header(default=None),
+    db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
     mock_only: bool = Query(False),
 ):
@@ -194,13 +222,17 @@ def triage_next(
         return {"status": "disabled", "reason": "mock_only"}
     # External AI can take substantially longer than mock triage. Retain the
     # existing single-item behavior there until a separate capacity test.
-    return run_batch(db, 2, process_next_support, batch_size if settings.llm_mode == "mock" else 1, "needs_review")
+    return run_batch(
+        db,
+        2,
+        process_next_support,
+        batch_size if settings.llm_mode == "mock" else 1,
+        "needs_review",
+    )
 
 
 @router.post("/api/n8n/delayed-exceptions")
-def scan_delayed(
-    x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)
-):
+def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)):
     if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
         raise HTTPException(401)
     scanned, new_exceptions, delayed_scan_has_more = scan_delayed_orders(db)
@@ -212,9 +244,7 @@ def scan_delayed(
         .where(
             Approval.status == "approved",
             Approval.execution_status.in_(["queued", "retryable"]),
-            or_(
-                Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= utcnow()
-            ),
+            or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= utcnow()),
         )
         .order_by(Approval.id)
         .limit(20)
@@ -254,4 +284,3 @@ def scan_delayed(
             )
         ),
     )
-

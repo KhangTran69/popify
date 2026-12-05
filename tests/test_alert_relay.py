@@ -7,10 +7,26 @@ from scripts.relay_alerts import LocalReceiptSink, relay_pending
 
 
 def sample_outbox(path):
-    return update_outbox(path, {"status": "attention", "alerts": [
-        {"code": "orders_overdue", "severity": "warning", "message": "Synthetic", "action": "Inspect"},
-        {"code": "support_overdue", "severity": "warning", "message": "Synthetic", "action": "Inspect"},
-    ]})
+    return update_outbox(
+        path,
+        {
+            "status": "attention",
+            "alerts": [
+                {
+                    "code": "orders_overdue",
+                    "severity": "warning",
+                    "message": "Synthetic",
+                    "action": "Inspect",
+                },
+                {
+                    "code": "support_overdue",
+                    "severity": "warning",
+                    "message": "Synthetic",
+                    "action": "Inspect",
+                },
+            ],
+        },
+    )
 
 
 def test_receiver_failure_and_crash_replay(tmp_path):
@@ -57,6 +73,7 @@ def test_receipt_sink_rejects_shared_directory(tmp_path):
     import pytest
 
     from scripts.relay_alerts import LocalReceiptSink
+
     directory = tmp_path / "receipts"
     directory.mkdir(mode=0o755)
     with pytest.raises(ValueError, match="owner-only state directory"):
@@ -65,6 +82,7 @@ def test_receipt_sink_rejects_shared_directory(tmp_path):
 
 def test_retry_backoff_survives_restart_and_preserves_order(tmp_path):
     from scripts.relay_alerts import TemporaryDeliveryError, relay_with_retry
+
     path = tmp_path / "outbox.json"
     events = sample_outbox(path)
     clock = [1000]
@@ -93,6 +111,7 @@ def test_retry_backoff_survives_restart_and_preserves_order(tmp_path):
 
 def test_blocked_receiver_requires_explicit_resume(tmp_path):
     from scripts.relay_alerts import BlockedDeliveryError, relay_with_retry
+
     path = tmp_path / "outbox.json"
     events = sample_outbox(path)
     seen = []
@@ -109,6 +128,7 @@ def test_blocked_receiver_requires_explicit_resume(tmp_path):
 
 def test_crash_after_receipt_replays_same_id_after_backoff(tmp_path):
     from scripts.relay_alerts import relay_with_retry
+
     path = tmp_path / "outbox.json"
     events = sample_outbox(path)
     receipts = tmp_path / "receipts"
@@ -131,9 +151,14 @@ def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_pat
     import hashlib
 
     from scripts import relay_alerts as relay
+
     event = sample_outbox(tmp_path / "outbox.json")[0]
-    receipt = json.dumps({"event_id": event["event_id"],
-                          "sha256": hashlib.sha256(relay.remote_event_bytes(event)).hexdigest()}).encode()
+    receipt = json.dumps(
+        {
+            "event_id": event["event_id"],
+            "sha256": hashlib.sha256(relay.remote_event_bytes(event)).hexdigest(),
+        }
+    ).encode()
     requests = []
     status = [201]
     body = [receipt]
@@ -186,6 +211,7 @@ def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_pat
 
 def test_corrupt_retry_state_and_concurrent_relay_fail_closed(tmp_path):
     from scripts import relay_alerts as relay
+
     path = tmp_path / "outbox.json"
     events = sample_outbox(path)
     retry_path = path.with_name(path.name + ".retry.json")
@@ -195,8 +221,10 @@ def test_corrupt_retry_state_and_concurrent_relay_fail_closed(tmp_path):
         relay.relay_with_retry(path, lambda e: pytest.fail("must not send"))
     assert update_outbox(path) == events
     retry_path.unlink()
-    with (relay.exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0),
-          pytest.raises(ValueError, match="busy")):
+    with (
+        relay.exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0),
+        pytest.raises(ValueError, match="busy"),
+    ):
         relay.relay_with_retry(path, lambda e: pytest.fail("must not send"))
     assert update_outbox(path) == events
 
@@ -214,10 +242,30 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
     if not shutil.which("openssl"):
         pytest.fail("The TLS integration fixture requires openssl")
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
-                    "-keyout", str(key), "-out", str(cert)], check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=20,
+    )
     path = tmp_path / "outbox.json"
     event = sample_outbox(path)[0]
     receipts = tmp_path / "receipts"
@@ -238,7 +286,9 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
                 # Durable receipt exists, but the sender sees a broken connection.
                 self.close_connection = True
                 return
-            response = json.dumps({"event_id": item["event_id"], "sha256": hashlib.sha256(data).hexdigest()}).encode()
+            response = json.dumps(
+                {"event_id": item["event_id"], "sha256": hashlib.sha256(data).hexdigest()}
+            ).encode()
             self.send_response(201)
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()
@@ -259,7 +309,13 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
         result = relay.relay_with_retry(path, receiver, limit=1, now=lambda: 1005)
         assert result["delivered"] == 1 and len(requests) == 2
         assert requests[0] == requests[1]
-        assert set(requests[0][1]) == {"event_id", "code", "severity", "transition", "observed_at_epoch"}
+        assert set(requests[0][1]) == {
+            "event_id",
+            "code",
+            "severity",
+            "transition",
+            "observed_at_epoch",
+        }
         assert len(list(receipts.glob("*.json"))) == 1
         assert b"Synthetic" not in requests[0][2] and b"Inspect" not in requests[0][2]
         untrusted = relay.HTTPSReceiptSink(url, "synthetic-token-123456")
@@ -335,8 +391,9 @@ def test_total_acknowledgement_deadline_retains_head_and_timer_state(tmp_path, m
 
     path = tmp_path / "outbox.json"
     event = sample_outbox(path)[0]
-    sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts",
-                                  "synthetic-token-123456", deadline_seconds=1)
+    sink = relay.HTTPSReceiptSink(
+        "https://receiver.example.test/alerts", "synthetic-token-123456", deadline_seconds=1
+    )
     previous = signal.getsignal(signal.SIGALRM)
 
     def delayed(_event):

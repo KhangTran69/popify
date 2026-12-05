@@ -29,14 +29,17 @@ def create_support_case(
 ):
     order = None
     if order_ref and email:
-        matches = list(db.scalars(
-            select(Order).where(
-                (Order.order_number == order_ref) | (Order.external_id == order_ref),
-                func.lower(Order.email) == email.strip().lower(),
-                Order.shop_domain
-                == (settings.shopify_store_domain or "demo.myshopify.com"),
-            ).limit(2)
-        ))
+        matches = list(
+            db.scalars(
+                select(Order)
+                .where(
+                    (Order.order_number == order_ref) | (Order.external_id == order_ref),
+                    func.lower(Order.email) == email.strip().lower(),
+                    Order.shop_domain == (settings.shopify_store_domain or "demo.myshopify.com"),
+                )
+                .limit(2)
+            )
+        )
         # A reference can match one external ID and another display number.
         # Never disclose facts or bind an approval to an arbitrary match.
         order = matches[0] if len(matches) == 1 else None
@@ -49,10 +52,7 @@ def create_support_case(
     policies = settings.store_policies
     draft = f"Thanks for contacting us. {facts_text} {policies[category]}"
     missing = ""
-    if (
-        settings.llm_mode == "openai"
-        and settings.openai_api_key
-    ):
+    if settings.llm_mode == "openai" and settings.openai_api_key:
         try:
             category, confidence, draft, missing = generate_support_content(
                 message, facts_text, policies
@@ -106,7 +106,9 @@ def create_support_case(
         "order_fulfillment_status": order.fulfillment_status if order else None,
         "order_financial_status": order.financial_status if order else None,
         "order_total": f"{order.currency} {order.total}" if order else None,
-        "order_source_updated_at": order.source_updated_at.isoformat() if order and order.source_updated_at else None,
+        "order_source_updated_at": order.source_updated_at.isoformat()
+        if order and order.source_updated_at
+        else None,
         "category": category,
         "confidence": confidence,
         "draft": draft,
@@ -116,9 +118,7 @@ def create_support_case(
     }
     create_approval(db, "support", "case", case.id, "send_reply", facts)
     if category in ("refund", "cancellation"):
-        create_approval(
-            db, "exception", "case", case.id, f"review_{category}_request", facts
-        )
+        create_approval(db, "exception", "case", case.id, f"review_{category}_request", facts)
     db.commit()
     return case
 
@@ -165,7 +165,7 @@ def queue_support(db, message, order_ref, email, request_key=None, *, actor="sys
             return existing
         raise SupportRequestKeyConflict(
             "request_key is already associated with different inquiry details"
-        )
+        ) from None
     audit(db, "case", case.id, "inquiry_queued", actor=actor, correlation_id=key)
     db.commit()
     return case
@@ -175,8 +175,7 @@ def _same_support_request(case, message, order_ref, email):
     return (
         case.message == message
         and (case.order_ref or None) == (order_ref or None)
-        and (case.customer_email or "").strip().casefold()
-        == (email or "").strip().casefold()
+        and (case.customer_email or "").strip().casefold() == (email or "").strip().casefold()
     )
 
 
@@ -191,9 +190,7 @@ def process_support(db, case):
     case.attempts += 1
     try:
         bound_worker_lock_wait(db)
-        return create_support_case(
-            db, case.message, case.order_ref, case.customer_email, case=case
-        )
+        return create_support_case(db, case.message, case.order_ref, case.customer_email, case=case)
     except (OperationalError, DatabaseTimeout):
         db.rollback()
         raise

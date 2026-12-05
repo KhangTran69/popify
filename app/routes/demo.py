@@ -1,4 +1,5 @@
 """Guided demo and isolated preview scenario routes."""
+
 import json
 import logging
 import uuid
@@ -37,10 +38,13 @@ from app.templating import templates
 log = logging.getLogger("commerceops")
 router = APIRouter()
 
+
 @router.get("/demo", response_class=HTMLResponse)
 def guided_demo_home(
-    request: Request, page: int = Query(1, ge=1),
-    actor=Depends(operator), db: Session = Depends(get_db)
+    request: Request,
+    page: int = Query(1, ge=1),
+    actor=Depends(operator),
+    db: Session = Depends(get_db),
 ):
     preview_scenarios_query = (
         select(Approval)
@@ -48,22 +52,23 @@ def guided_demo_home(
         .where(Approval.replacement_approval_id.is_(None), Case.correlation_id.like("preview:%"))
     )
     preview_total = (
-        db.scalar(select(func.count()).select_from(preview_scenarios_query.subquery())) or 0
-    ) if settings.preview_mode else 0
+        (db.scalar(select(func.count()).select_from(preview_scenarios_query.subquery())) or 0)
+        if settings.preview_mode
+        else 0
+    )
     preview_pages = max(1, ceil(preview_total / 12))
     page = min(page, preview_pages)
     preview_examples = (
         db.scalars(
-            preview_scenarios_query
-            .order_by(Approval.id.desc())
-            .offset((page - 1) * 12)
-            .limit(12)
+            preview_scenarios_query.order_by(Approval.id.desc()).offset((page - 1) * 12).limit(12)
         ).all()
         if settings.preview_mode
         else []
     )
     preview_reconciliations = latest_reconciliations(db, [item.id for item in preview_examples])
-    preview_related_uncertain = unresolved_related_approvals(db, [item.id for item in preview_examples])
+    preview_related_uncertain = unresolved_related_approvals(
+        db, [item.id for item in preview_examples]
+    )
     preview_related_completed = related_approval_ids(
         db, [item.id for item in preview_examples], ("succeeded", "reconciled_completed")
     )
@@ -104,7 +109,7 @@ def preview_scenario_create(
     try:
         approval = start_preview_scenario(db, scenario, actor)
     except ValueError as exc:
-        raise HTTPException(422, str(exc))
+        raise HTTPException(422, str(exc)) from None
     return RedirectResponse(f"/demo/scenarios/{approval.id}", status_code=303)
 
 
@@ -130,11 +135,18 @@ def preview_scenario_detail(
         raise HTTPException(404, "Synthetic scenario not found")
     view = build_scenario_view(db, scenario)
     return templates.TemplateResponse(
-        request, "demo_scenario.html",
-        {"request": request, "actor": actor, "csrf": csrf(request),
-         "title": f"Scenario · {scenario['name'].title()}", "scenario": scenario,
-         **view},
+        request,
+        "demo_scenario.html",
+        {
+            "request": request,
+            "actor": actor,
+            "csrf": csrf(request),
+            "title": f"Scenario · {scenario['name'].title()}",
+            "scenario": scenario,
+            **view,
+        },
     )
+
 
 @router.post("/demo/start")
 def guided_demo_start(
@@ -198,9 +210,7 @@ def guided_demo_records(delivery, db):
                 Approval.proposed_action == "review_delayed_order",
             )
         )
-        case = db.scalar(
-            select(Case).where(Case.request_key == f"guided-support:{delivery.id}")
-        )
+        case = db.scalar(select(Case).where(Case.request_key == f"guided-support:{delivery.id}"))
         if case:
             reply = db.scalar(
                 select(Approval).where(
@@ -234,9 +244,7 @@ def guided_demo(
     delivery = db.get(Delivery, delivery_id)
     if not delivery or not delivery.webhook_id.startswith("guided-"):
         raise HTTPException(404, "Guided demo run not found")
-    order, exception, case, reply, automatic_work_pending = guided_demo_records(
-        delivery, db
-    )
+    order, exception, case, reply, automatic_work_pending = guided_demo_records(delivery, db)
     source_created = order.created_at if order else parse_dt(delivery.payload.get("created_at"))
     order_age_hours = max(0, int((utcnow() - as_utc(source_created)).total_seconds() // 3600))
     return templates.TemplateResponse(
@@ -267,7 +275,7 @@ def guided_demo_support(
     message: str = Form(...),
     csrf_token: str = Form(...),
     actor=Depends(admin_operator),
-    db: Session=Depends(get_db),
+    db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
     delivery = db.get(Delivery, delivery_id)
@@ -285,10 +293,13 @@ def guided_demo_support(
             message,
             order.order_number,
             order.email,
-            request_key=f"guided-support:{delivery.id}", actor=actor,
+            request_key=f"guided-support:{delivery.id}",
+            actor=actor,
         )
     except SupportRequestKeyConflict:
-        raise HTTPException(409, "This guided run already has a different support inquiry.")
+        raise HTTPException(
+            409, "This guided run already has a different support inquiry."
+        ) from None
     return RedirectResponse(f"/demo/{delivery.id}", status_code=303)
 
 
@@ -299,7 +310,7 @@ def guided_demo_run_workflow(
     request: Request,
     csrf_token: str = Form(...),
     actor=Depends(admin_operator),
-    db: Session=Depends(get_db),
+    db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
     if settings.preview_mode:
@@ -344,7 +355,9 @@ def guided_demo_run_workflow(
                 }
             )
         )
-        raise HTTPException(503, "n8n did not respond. Check its health, then retry this step.")
+        raise HTTPException(
+            503, "n8n did not respond. Check its health, then retry this step."
+        ) from None
     return RedirectResponse(f"/demo/{delivery.id}", status_code=303)
 
 
@@ -381,4 +394,3 @@ def demo_order(
     db.commit()
     db.refresh(d)
     return RedirectResponse(f"/deliveries/{d.id}", 303)
-

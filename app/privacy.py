@@ -1,12 +1,21 @@
 """Limit newly persisted webhook payloads to fields used by PoPify."""
+
 import math
 
 # These fields support order identity, timestamp ordering, support matching and policy.
 ORDER_FIELDS = {
-    "id": 100, "order_id": 100, "name": 100, "order_number": 100,
-    "email": 320, "currency": 8, "total_price": 32, "total": 32,
-    "financial_status": 40, "fulfillment_status": 40,
-    "created_at": 80, "updated_at": 80,
+    "id": 100,
+    "order_id": 100,
+    "name": 100,
+    "order_number": 100,
+    "email": 320,
+    "currency": 8,
+    "total_price": 32,
+    "total": 32,
+    "financial_status": 40,
+    "fulfillment_status": 40,
+    "created_at": 80,
+    "updated_at": 80,
 }
 
 
@@ -25,7 +34,13 @@ def minimized_order_payload(payload):
             if len(str(value)) > limit or "\x00" in str(value):
                 raise ValueError("Invalid order field")
             # These fields are consumed as strings by the database or timestamp parser.
-            if key not in {"id", "order_id", "order_number", "total_price", "total"} and not isinstance(value, str):
+            if key not in {
+                "id",
+                "order_id",
+                "order_number",
+                "total_price",
+                "total",
+            } and not isinstance(value, str):
                 raise ValueError("Invalid order field")
         result[key] = value
     return result

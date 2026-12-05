@@ -36,19 +36,23 @@ class RequestBodyLimitMiddleware:
         self._login_slots = threading.BoundedSemaphore(MAX_CONCURRENT_LOGINS)
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] not in {
-            "POST", "PUT", "PATCH", "DELETE"
-        }:
+        if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}:
             return await self.app(scope, receive, send)
 
         login = scope["path"] == "/login"
         if login and not self._login_slots.acquire(blocking=False):
-            return await JSONResponse({"detail": "Sign-in service busy; retry later"}, status_code=503,
-                                      headers={"Retry-After": "1"})(scope, receive, send)
+            return await JSONResponse(
+                {"detail": "Sign-in service busy; retry later"},
+                status_code=503,
+                headers={"Retry-After": "1"},
+            )(scope, receive, send)
         try:
             if not self._slots.acquire(blocking=False):
-                return await JSONResponse({"detail": "Service busy; retry later"}, status_code=503,
-                                          headers={"Retry-After": "1"})(scope, receive, send)
+                return await JSONResponse(
+                    {"detail": "Service busy; retry later"},
+                    status_code=503,
+                    headers={"Retry-After": "1"},
+                )(scope, receive, send)
             try:
                 return await self._bounded_request(scope, receive, send)
             finally:
@@ -68,8 +72,7 @@ class RequestBodyLimitMiddleware:
             await JSONResponse({"detail": detail}, status_code=status)(scope, receive, send)
 
         lengths = [
-            value for name, value in scope.get("headers", [])
-            if name.lower() == b"content-length"
+            value for name, value in scope.get("headers", []) if name.lower() == b"content-length"
         ]
         if lengths:
             if len(lengths) != 1 or not lengths[0].isdigit() or len(lengths[0]) > 20:
