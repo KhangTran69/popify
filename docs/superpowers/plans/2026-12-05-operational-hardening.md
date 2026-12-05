@@ -221,12 +221,14 @@ Module allocation (move functions verbatim, with the imports each one uses):
 | Module | Names |
 |---|---|
 | `common.py` | `parse_dt`, `as_utc`, `audit` |
-| `approvals.py` | `ApprovalEvidenceStale`, `ACTION_CONTRACTS`, `approval_evidence_hash`, `current_approval_evidence_hash`, `create_approval`, `create_approval_with_status`, `current_approval_facts`, `lock_approval_sources`, `lock_approval_lifecycle`, `approval_freshness_differences`, `approval_freshness_comparison`, `replacement_approval_facts`, `refresh_approval`, `decide_approval` |
-| `execution.py` | `subject_execution_keys`, `prior_terminal_execution`, `execution_reconciliation_history`, `retry_delay`, `queue_approval_retry`, `reconcile_approval_execution`, `execute_approved` |
+| `approvals.py` | `ApprovalEvidenceStale`, `ACTION_CONTRACTS`, `approval_evidence_hash`, `current_approval_evidence_hash`, `create_approval`, `create_approval_with_status`, `current_approval_facts`, `lock_approval_sources`, `lock_approval_lifecycle`, `approval_freshness_differences`, `approval_freshness_comparison`, `replacement_approval_facts`, `decide_approval` |
+| `execution.py` | `subject_execution_keys`, `prior_terminal_execution`, `execution_reconciliation_history`, `retry_delay`, `queue_approval_retry`, `reconcile_approval_execution`, `execute_approved`, `refresh_approval` |
 | `support.py` | `SupportRequestKeyConflict`, `classify`, `create_support_case`, `queue_support`, `_same_support_request`, `process_support` |
 | `intake.py` | `normalize_order`, `process_delivery` |
 
-Import direction is one-way: `common` <- `approvals` <- `execution` <- `support` <- `intake`. Modules import siblings directly, for example `from app.services.common import audit`; no module imports `app.services`. `__init__.py` imports and re-exports only.
+Import direction is one-way: `common` <- `approvals` <- `execution` <- `support` <- `intake`. Modules import siblings directly, for example `from app.services.common import audit`; no module imports `app.services`. `__init__.py` imports and re-exports only. `refresh_approval` lives in `execution.py` because it calls `prior_terminal_execution`; keeping it in `approvals.py` would create a cycle.
+
+Moving functions changes module globals. The split must retarget the two support-test monkeypatches in `tests/test_workflow_support.py` (line 256 to `services.support.create_support_case`, line 287 to `app.services.support.generate_support_content`); both tests keep their original assertions and intent.
 
 - [ ] **Step 1: Write the failing surface test**
 
