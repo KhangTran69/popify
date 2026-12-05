@@ -551,6 +551,8 @@ def test_every_referenced_metric_exists_in_the_exposition():
     assert referenced <= emitted
 ```
 
+The committed test strengthens this contract beyond the snippet: it compares each rule to its exact `expr`, `for` and severity, and ties the `PopifyApiDown` job label to the scrape `job_name`. That prevents a substring or name-only match from green-lighting a broken expression.
+
 - [ ] **Step 2: Run it and confirm the config files are missing**
 
 Run: `POPIFY_ENV=development .venv/bin/python -m pytest -q tests/test_observability_config.py`
@@ -558,7 +560,7 @@ Expected: FAIL with `FileNotFoundError` for `deploy/observability/alerts.yml`.
 
 - [ ] **Step 3: Write the scrape config**
 
-`deploy/observability/prometheus.yml`: global `scrape_interval: 15s`; one job `popify-api` with `metrics_path: /metrics` and static target `api:8000`. Add a comment that the target is the private compose service name and that `/metrics` must not be exposed through the public webhook ingress.
+`deploy/observability/prometheus.yml`: global `scrape_interval: 15s`; one job `popify-api` with `metrics_path: /metrics` and static target `api:8000`; top-level `rule_files: [alerts.yml]` so the rules load. Add a comment that the target is the private compose service name and that `/metrics` must not be exposed through the public webhook ingress.
 
 - [ ] **Step 4: Write the alert rules**
 
@@ -652,6 +654,8 @@ def test_pending_migrations_requires_a_prefix(tmp_path, monkeypatch):
     assert schema.ledger_is_current(Ledger(names))
     assert not schema.ledger_is_current(Ledger(names[:2]))
 ```
+
+The committed test strengthens this characterization: the fake ledger asserts `ORDER BY version`, a reverse-order glob stub proves `sorted()` is applied, and a full-length permuted history must not be current. Those three mutations all survive the snippet above.
 
 - [ ] **Step 2: Run them**
 
@@ -752,7 +756,8 @@ def test_order_webhook_schedules_one_dispatch(monkeypatch):
     monkeypatch.setattr(settings, "n8n_base_url", "http://n8n.test")
     monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
     monkeypatch.setattr(dispatch.httpx, "post",
-                        lambda url, **kwargs: posts.append(url) or httpx.Response(200))
+                        lambda url, **kwargs: posts.append(url)
+                        or httpx.Response(200, request=httpx.Request("POST", url)))
     raw = b'{"id": 77, "name": "#77", "updated_at": "2026-11-01T00:00:00Z"}'
     headers = {
         "X-Shopify-Hmac-SHA256": sig(raw, "dispatch-secret"),
@@ -763,6 +768,8 @@ def test_order_webhook_schedules_one_dispatch(monkeypatch):
     assert posts == ["http://n8n.test/webhook/commerceops/orders/process"]
 ```
 
+The committed webhook test sets `dispatch.MIN_INTERVAL_SECONDS = 0.0` so a duplicate `notify` would produce two POSTs and fail the equality; debounce remains covered by its own test. A focused 500-response test verifies non-2xx is logged and swallowed.
+
 - [ ] **Step 3: Run them and confirm the module is missing**
 
 Run: `POPIFY_ENV=development .venv/bin/python -m pytest -q tests/test_dispatch.py`
@@ -770,7 +777,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named app.dispatch`.
 
 - [ ] **Step 4: Implement `app/dispatch.py`**
 
-`PATHS = {"orders": "orders/process", "support": "support/triage", "approvals": "exceptions/scan"}`. `MIN_INTERVAL_SECONDS = 2.0`. Keep `_last_notice` behind a `threading.Lock`. `notify` returns `False` when the kind is unknown, dispatch is disabled, or preview mode is on. Otherwise it checks and updates the per-kind timestamp under the lock, returns `False` inside the debounce window, and schedules `_post(kind)` with `background.add_task`. `_post` posts `{"event": "work_available", "kind": kind}` with a 2 second timeout to `{n8n_base_url}/webhook/commerceops/{path}` and catches `httpx.HTTPError`, logging one JSON line with event `workflow_dispatch_failed`, the kind and the exception class name.
+`PATHS = {"orders": "orders/process", "support": "support/triage", "approvals": "exceptions/scan"}`. `MIN_INTERVAL_SECONDS = 2.0`. Keep `_last_notice` behind a `threading.Lock`. `notify` returns `False` when the kind is unknown, dispatch is disabled, or preview mode is on. Otherwise it checks and updates the per-kind timestamp under the lock, returns `False` inside the debounce window, and schedules `_post(kind)` with `background.add_task`. `_post` posts `{"event": "work_available", "kind": kind}` with a 2 second timeout to `{n8n_base_url}/webhook/commerceops/{path}`, calls `response.raise_for_status()` so non-2xx counts as failure, and catches `httpx.HTTPError`, logging one JSON line with event `workflow_dispatch_failed`, the kind and the exception class name.
 
 - [ ] **Step 5: Run the unit tests**
 
@@ -814,8 +821,8 @@ git commit -m "feat: wake n8n on enqueue with a best-effort dispatch"
 POPIFY_ENV=development .venv/bin/python -m pytest -q --cov
 .venv/bin/ruff check .
 .venv/bin/mypy
-python -m scripts.validate_workflows
-python -m scripts.validate_workflow_contract
+.venv/bin/python -m scripts.validate_workflows
+.venv/bin/python -m scripts.validate_workflow_contract
 node --test scripts/test_n8n_retention.cjs
 ```
 
