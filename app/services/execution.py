@@ -3,6 +3,7 @@ from datetime import timedelta
 from sqlalchemy import String, cast, exists, func, literal, select
 from sqlalchemy.orm import aliased
 
+from app import services as services_api
 from app.action_provider import (
     ActionRequest,
     MockActionAdapter,
@@ -18,7 +19,6 @@ from app.models import (
 )
 from app.services.approvals import (
     ACTION_CONTRACTS,
-    approval_freshness_differences,
     create_approval,
     current_approval_evidence_hash,
     lock_approval_lifecycle,
@@ -120,7 +120,7 @@ def refresh_approval(db, approval_id, actor):
         raise ValueError(
             "A prior execution is completed, started, or uncertain; inspect its outcome before creating a replacement."
         )
-    differences = approval_freshness_differences(db, approval)
+    differences = services_api.approval_freshness_differences(db, approval)
     if not differences and not reconciled_not_executed:
         raise ValueError("The approval evidence is current; refresh is not needed.")
     action, facts = replacement_approval_facts(db, approval, actor)
@@ -204,7 +204,7 @@ def queue_approval_retry(db, approval_id, actor):
         )
     if is_resolved_block:
         lock_approval_sources(db, approval)
-        differences = approval_freshness_differences(db, approval)
+        differences = services_api.approval_freshness_differences(db, approval)
         if differences:
             approval.execution_status = "evidence_changed"
             approval.failure_detail = "The earlier execution was confirmed not executed, but this approval's evidence is stale. Review current facts before creating a fresh approval."
@@ -487,7 +487,7 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         )
         db.flush()
         return
-    differences = approval_freshness_differences(db, approval)
+    differences = services_api.approval_freshness_differences(db, approval)
     if differences:
         approval.execution_status = "evidence_changed"
         approval.failure_detail = "Execution blocked: evidence changed after the operator decision or source facts became stale. Create a fresh approval from current source facts."
