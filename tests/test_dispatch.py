@@ -80,6 +80,7 @@ def test_order_webhook_schedules_one_dispatch(monkeypatch):
         lambda url, **kwargs: posts.append(url)
         or httpx.Response(200, request=httpx.Request("POST", url)),
     )
+    monkeypatch.setattr(dispatch, "MIN_INTERVAL_SECONDS", 0.0)
     raw = b'{"id": 77, "name": "#77", "updated_at": "2026-11-01T00:00:00Z"}'
     headers = {
         "X-Shopify-Hmac-SHA256": sig(raw, "dispatch-secret"),
