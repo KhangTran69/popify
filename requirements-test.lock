@@ -9,7 +9,7 @@ mypy-extensions==1.2.0
 packaging==25.0
 pathspec==1.1.1
 pluggy==1.6.0
-Pygments==2.19.2
+Pygments==2.20.0
 pytest==9.2.0
 pytest-cov==7.1.0
 ruff==0.17.6
