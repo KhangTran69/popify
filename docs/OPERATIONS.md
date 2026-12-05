@@ -2,6 +2,16 @@
 
 PoPify remains mock-only and single-store. No production deployment is authorized by this repository.
 
+## Single-replica constraint
+
+Several protections live in the API process itself and are correct only while exactly one API instance serves traffic:
+
+- The legacy local-mode login rate limiter (`app/routes/accounts.py`) keeps its failure windows in process memory.
+- `RequestBodyLimitMiddleware` (`app/security.py`) bounds concurrent mutations and sign-ins with in-process semaphores.
+- The `/metrics` counters in `app/metrics.py` count this process's requests only; per-process exposition is normal for Prometheus, but a naive aggregate across replicas must not sum in-process semaphores.
+
+Run exactly one API replica, or front it with a load balancer that pins every client to one instance only for the legacy local mode; managed identity mode must stay single-replica until these limits move to shared storage (for example, the `login_buckets` table or Redis). Horizontal scaling of `api` without this work silently weakens the login limiter and mutation caps.
+
 - GET /live checks application liveness; GET /ready checks order schema access and an active managed admin where applicable. /health retains its existing database health contract. Readiness is not an end-to-end n8n availability assertion.
 - GET /api/ops/status requires an authenticated operator and reports counts, oldest queue age, uncertain approvals and recent persisted worker polls. It contains no customer payloads. A stale poll does not prove the n8n process is down. Poll it through a protected monitor, not a public endpoint.
 - Alert on sustained 503 responses, stale worker polls (three minutes), queue growth, oldest-item age, database pressure and unresolved ambiguous actions. Proposed pilot objectives: p95 webhook acknowledgement <=500 ms and normal queue waiting <=120 seconds under an agreed representative workload. Measure both independently.
