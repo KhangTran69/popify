@@ -4,4 +4,6 @@ packaging==25.0
 pluggy==1.6.0
 Pygments==2.19.2
 pytest==9.2.0
+coverage==7.18.0
+pytest-cov==7.1.0
 jsonschema==4.23.0
