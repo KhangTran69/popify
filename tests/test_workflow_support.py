@@ -1,0 +1,307 @@
+"""Workflows: support triage, inquiry intake and LLM behaviour tests."""
+
+import json
+
+import pytest
+from sqlalchemy import select
+from workflows_common import (  # noqa: F401 - shared engine, client and helpers
+    TestingSession,
+    clean_database,
+    client,
+    create_approval,
+    engine,
+    make_ambiguous_approval,
+    run_due,
+    sig,
+    sign_in,
+)
+
+from app.config import settings
+from app.models import (
+    Approval,
+    Audit,
+    Case,
+    Order,
+    utcnow,
+)
+from app.services import (
+    SupportRequestKeyConflict,
+    create_support_case,
+)
+
+
+def test_support_draft_uses_known_facts_and_policy():
+    with TestingSession() as db:
+        db.add(
+            Order(
+                shop_domain="demo.myshopify.com",
+                external_id="3",
+                order_number="#3",
+                email="x@example.test",
+                currency="USD",
+                total="50.00",
+                fulfillment_status="unfulfilled",
+                source_updated_at=utcnow(),
+                created_at=utcnow(),
+                payload={"demo": True},
+            )
+        )
+        db.commit()
+        case = create_support_case(db, "Where is my order?", "#3", "x@example.test")
+        assert case.category == "order_status" and "$" not in case.draft
+        assert "unfulfilled" in case.draft and case.status == "needs_review"
+        assert (
+            db.scalar(
+                select(Approval).where(
+                    Approval.subject_type == "case",
+                    Approval.subject_id == case.id,
+                    Approval.proposed_action == "send_reply",
+                )
+            )
+            is not None
+        )
+
+
+def test_support_order_match_requires_reference_and_email():
+    with TestingSession() as db:
+        db.add(
+            Order(
+                shop_domain="demo.myshopify.com",
+                external_id="8",
+                order_number="#8",
+                email="right@example.test",
+                currency="USD",
+                total="12",
+                fulfillment_status="fulfilled",
+                source_updated_at=utcnow(),
+                created_at=utcnow(),
+                payload={},
+            )
+        )
+        db.commit()
+        case = create_support_case(db, "Where is my order?", "#8", "wrong@example.test")
+        assert case.order_id is None
+        assert case.missing_info == "Verified order reference"
+
+
+def test_configured_openai_response_uses_structured_triage_and_is_still_approval_gated(
+    monkeypatch,
+):
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": json.dumps(
+                                    {
+                                        "category": "refund",
+                                        "confidence": 72,
+                                        "draft": "Thanks for reaching out.",
+                                        "missing_info": "",
+                                    }
+                                ),
+                            }
+                        ],
+                    }
+                ]
+            }
+
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs))
+        return FakeResponse()
+
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(settings, "mock_action_ambiguous", False)
+    monkeypatch.setattr("app.integrations.httpx.post", fake_post)
+    with TestingSession() as db:
+        db.add(
+            Order(
+                shop_domain="demo.myshopify.com",
+                external_id="9",
+                order_number="#9",
+                email="buyer@example.test",
+                currency="USD",
+                total="20.00",
+                fulfillment_status="unfulfilled",
+                source_updated_at=utcnow(),
+                created_at=utcnow(),
+                payload={},
+            )
+        )
+        db.commit()
+        case = create_support_case(db, "Please refund me", "#9", "buyer@example.test")
+        assert calls and calls[0][0] == "https://api.openai.com/v1/responses"
+        assert (
+            case.category == "refund"
+            and "Refund requests are reviewed by an operator" in case.draft
+            and "order" in case.draft.lower()
+        )
+        assert case.order_id is not None
+        approvals = db.scalars(
+            select(Approval).where(
+                Approval.subject_type == "case", Approval.subject_id == case.id
+            )
+        ).all()
+        assert {a.proposed_action for a in approvals} == {
+            "send_reply",
+            "review_refund_request",
+        }
+        assert all(
+            a.status == "pending" and a.execution_status == "not_started"
+            for a in approvals
+        )
+
+
+def test_form_queues_idempotently_and_n8n_triages():
+    token = sign_in()
+    fields = {
+        "csrf_token": token,
+        "request_key": "same-inquiry",
+        "message": "Where is my order?",
+        "order_ref": "unknown",
+        "email": "x@example.test",
+    }
+    first = client.post("/support", data=fields, follow_redirects=False)
+    assert first.status_code == 303
+    again = client.post("/support", data=fields, follow_redirects=False)
+    assert first.headers["location"] == again.headers["location"]
+    conflicting = client.post(
+        "/support",
+        data={**fields, "message": "Please refund my order."},
+        follow_redirects=False,
+    )
+    assert conflicting.status_code == 409
+    with TestingSession() as db:
+        from app.models import Case
+
+        assert len(db.scalars(select(Case)).all()) == 1
+        assert db.scalar(select(Case)).status == "queued"
+        assert db.scalar(select(Approval)) is None
+    assert client.post("/api/n8n/triage-next").status_code == 401
+    response = client.post(
+        "/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+    )
+    assert response.json()["status"] == "needs_review"
+    assert "Verified order reference" in client.get(first.headers["location"]).text
+
+
+def test_support_api_reuses_an_inquiry_without_an_order_reference():
+    headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    payload = {"message": "A synthetic inquiry", "request_key": "no-order-reference"}
+    first = client.post("/api/support", headers=headers, json={**payload, "order_ref": ""})
+    assert first.status_code == 202
+
+    replay = client.post("/api/support", headers=headers, json=payload)
+
+    assert replay.status_code == 202
+    assert replay.json() == first.json()
+
+
+def test_triage_write_failure_records_a_retryable_attempt():
+    headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    intake = client.post("/api/support", headers=headers, json={"message": "A synthetic inquiry"})
+    assert intake.status_code == 202
+    case_id = intake.json()["case_id"]
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            "CREATE TRIGGER reject_draft BEFORE UPDATE ON support_cases "
+            "WHEN NEW.status = 'needs_review' "
+            "BEGIN SELECT RAISE(ABORT, 'synthetic draft write failure'); END"
+        )
+
+    triage = client.post("/api/n8n/triage-next", headers=headers)
+
+    assert triage.status_code == 200
+    assert triage.json() == {"case_id": case_id, "status": "failed"}
+    assert client.post("/api/n8n/triage-next", headers=headers).json() == {"status": "idle"}
+    with TestingSession() as db:
+        case = db.get(Case, case_id)
+        assert case.attempts == 1
+        assert case.failure_detail == "IntegrityError"
+        assert case.next_attempt_at is not None
+        assert db.scalar(select(Approval)) is None
+        failure = db.scalar(select(Audit).where(Audit.event == "triage_failed"))
+        assert failure.details == {"error_type": "IntegrityError"}
+
+
+def test_triage_rollback_preserves_another_workers_committed_result(monkeypatch):
+    from app import services
+
+    prepare = services.create_support_case
+    with TestingSession() as first, TestingSession() as second:
+        case = services.queue_support(first, "A synthetic inquiry", None, None)
+        case_id = case.id
+        rollback = first.rollback
+
+        def retry_after_rollback():
+            rollback()
+            services.process_support(second, second.get(Case, case_id))
+
+        def fail_first_attempt(db, *args, **kwargs):
+            if db is first:
+                raise RuntimeError("synthetic failure")
+            return prepare(db, *args, **kwargs)
+
+        monkeypatch.setattr(first, "rollback", retry_after_rollback)
+        monkeypatch.setattr(services, "create_support_case", fail_first_attempt)
+
+        result = services.process_support(first, case)
+
+        assert result.status == "needs_review"
+        assert result.attempts == 1
+        approval = first.scalar(select(Approval).where(Approval.subject_id == case_id))
+        assert approval.supporting_facts["case_status"] == result.status
+
+
+def test_support_request_key_conflict_in_service():
+    from app.services import queue_support
+
+    with TestingSession() as db:
+        first = queue_support(
+            db, "Where is my order?", "#X", "a@example.test", "request-1"
+        )
+        again = queue_support(
+            db, "Where is my order?", "#X", "A@example.test", "request-1"
+        )
+        assert first.id == again.id
+        with pytest.raises(SupportRequestKeyConflict):
+            queue_support(
+                db, "Refund me", "#X", "a@example.test", "request-1"
+            )
+
+
+def test_llm_cannot_erase_required_missing_information(monkeypatch):
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "openai_api_key", "test")
+    monkeypatch.setattr(
+        "app.services.generate_support_content",
+        lambda *args: ("damaged_item", 30, "Safe draft", ""),
+    )
+    with TestingSession() as db:
+        case = create_support_case(db, "broken item", "unknown", "x@example.test")
+        assert all(
+            flag in case.missing_info
+            for flag in [
+                "Verified order reference",
+                "Photo or item details",
+                "Uncertain classification",
+            ]
+        )
+
+
+def test_no_public_support_facts_or_demo_mutations():
+    assert (
+        client.post("/api/support", json={"message": "Where is my order?"}).status_code
+        == 401
+    )
+    assert client.post("/api/demo/order", data={"csrf_token": "x"}).status_code == 401

@@ -148,7 +148,7 @@ def process_delivery(db: Session, delivery_id: int):
     try:
         data = normalize_order(delivery.payload, delivery.shop_domain)
         # Serialize even the first insert for an order, across different deliveries.
-        if db.bind.dialect.name == "postgresql":
+        if db.get_bind().dialect.name == "postgresql":
             lock_key = int.from_bytes(
                 hashlib.sha256(
                     f'{data["shop_domain"]}:{data["external_id"]}'.encode()
@@ -283,13 +283,13 @@ def create_support_case(
         # Never disclose facts or bind an approval to an arbitrary match.
         order = matches[0] if len(matches) == 1 else None
     category, confidence = classify(message)
-    facts = (
+    facts_text = (
         f"Order {order.order_number} is {order.fulfillment_status}; total {order.currency} {order.total}."
         if order
         else "No matching order was found."
     )
     policies = settings.store_policies
-    draft = f"Thanks for contacting us. {facts} {policies[category]}"
+    draft = f"Thanks for contacting us. {facts_text} {policies[category]}"
     missing = ""
     if (
         settings.llm_mode == "openai"
@@ -297,7 +297,7 @@ def create_support_case(
     ):
         try:
             category, confidence, draft, missing = generate_support_content(
-                message, facts, policies
+                message, facts_text, policies
             )
         except Exception as exc:  # noqa: BLE001 - fail back to local support policy
             log.warning(
@@ -522,7 +522,7 @@ def lock_approval_lifecycle(db, approval_id):
     # One business subject owns the lifecycle even if an action is revised to a
     # different kind (for example, a reply approval becoming an exception review).
     identity = f"{candidate.subject_type}:{candidate.subject_id}"
-    if db.bind.dialect.name == "postgresql":
+    if db.get_bind().dialect.name == "postgresql":
         lock_key = int.from_bytes(hashlib.sha256(identity.encode()).digest()[:8], "big", signed=True)
         db.execute(text("select pg_advisory_xact_lock(:key)"), {"key": lock_key})
     revisions = db.scalars(
@@ -601,7 +601,7 @@ def approval_freshness_differences(db, approval):
         return differences
 
     if approval.subject_type == "case":
-        required = (
+        required: tuple[str, ...] = (
             "order_number",
             "order_id",
             "customer_email",
@@ -684,7 +684,7 @@ def approval_freshness_comparison(db, approval):
         old = snapshot.get(field)
         new = current.get(field)
         same = old == new
-        if same and field.endswith(("_at", "created_at")) and old:
+        if same and field.endswith(("_at", "created_at")) and old and new:
             try:
                 same = as_utc(datetime.fromisoformat(old)) == as_utc(datetime.fromisoformat(new))
             except (TypeError, ValueError):

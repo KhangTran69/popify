@@ -1,0 +1,41 @@
+"""Observability contract: metrics expose aggregates only, logging stays structured."""
+import json
+import logging
+
+from fastapi.testclient import TestClient
+
+from app import main
+from app.db import get_db
+from app.metrics import render, set_gauge
+
+
+def override_no_db():
+    raise AssertionError("metrics must not require a database session")
+
+def test_metrics_expose_request_counters_without_database(tmp_path, monkeypatch):
+    monkeypatch.setitem(main.app.dependency_overrides, get_db, override_no_db)
+    client = TestClient(main.app, raise_server_exceptions=False)
+    first = client.get("/metrics")
+    assert first.status_code == 200
+    client.get("/metrics")
+    body = client.get("/metrics").text
+    assert body.count('commerceops_http_requests_total{method="GET",route="/metrics"') >= 1
+    # Never expose correlation IDs or raw paths in the exposition.
+    assert "correlation" not in body and "/nope" not in body
+    assert "# TYPE commerceops_http_requests_total counter" in body
+    assert "# TYPE commerceops_process_uptime_seconds gauge" in body
+    assert body.endswith("\n")
+
+def test_metrics_render_includes_gauges_and_stable_labels():
+    set_gauge("commerceops_test_gauge", 3.5, bucket="synthetic")
+    body = render()
+    assert 'commerceops_test_gauge{bucket="synthetic"} 3.5' in body
+    assert "# TYPE commerceops_test_gauge gauge" in body
+
+def test_production_logging_renders_single_json_line():
+    formatter = main.JsonLogFormatter()
+    record = logging.LogRecord("commerceops", logging.WARNING, __file__, 1,
+                               "boom", None, None)
+    parsed = json.loads(formatter.format(record))
+    assert parsed["level"] == "WARNING" and parsed["message"] == "boom"
+    assert parsed["logger"] == "commerceops" and "timestamp" in parsed

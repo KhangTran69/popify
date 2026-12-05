@@ -91,7 +91,7 @@ def load_settings():
         # Ignore .env and neutralize all outbound integration settings for the
         # disposable UI preview. The temporary database URL is supplied by its runner.
         return Settings(
-            _env_file=None,
+            _env_file=None,  # type: ignore[call-arg]
             database_url=os.environ["DATABASE_URL"],
             preview_mode=True,
             managed_identity=False,

@@ -54,7 +54,7 @@ class MockActionAdapter:
                 "Simulated transient failure; no external request was made.",
             )
         if self.outcome is None and request.attempt <= settings.mock_action_failures:
-            state = (
+            state: ActionState = (
                 "retryable"
                 if request.attempt < settings.max_action_attempts
                 else "exhausted"

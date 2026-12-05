@@ -60,15 +60,22 @@ WORKFLOW_SCHEMA = {
 
 def fastapi_worker_paths() -> list[str]:
     """Return POST route paths FastAPI registers for the /api/n8n endpoints."""
-    paths = []
-    with open("app/main.py") as handle:
-        for line in handle:
-            line = line.strip()
-            if line.startswith('@app.post("/api/n8n/'):
-                path = line.split('"', 2)[1]
-                if path not in paths:
-                    paths.append(path)
-    return paths
+    import os
+    os.environ.setdefault("POPIFY_ENV", "development")
+    from app.main import app
+
+    def flat(routes):
+        for route in routes:
+            if type(route).__name__ == "_IncludedRouter":
+                yield from flat(route.original_router.routes)
+            else:
+                yield route
+
+    return sorted(
+        route.path for route in flat(app.router.routes)
+        if getattr(route, "path", "").startswith("/api/n8n/")
+        and "POST" in getattr(route, "methods", set())
+    )
 
 
 def validate() -> int:

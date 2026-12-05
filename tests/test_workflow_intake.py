@@ -1,0 +1,406 @@
+"""Workflows: signed Shopify intake, delivery queue and delay-scan workflow tests."""
+
+import json
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import func, select
+from workflows_common import (  # noqa: F401 - shared engine, client and helpers
+    TestingSession,
+    clean_database,
+    client,
+    create_approval,
+    make_ambiguous_approval,
+    run_due,
+    sig,
+    sign_in,
+)
+
+from app.config import settings
+from app.models import (
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    Order,
+    utcnow,
+)
+from app.services import (
+    as_utc,
+    process_delivery,
+    verify_shopify,
+)
+
+
+def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    raw = json.dumps(
+        {
+            "id": 1,
+            "name": "#1",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+    ).encode()
+    headers = {
+        "X-Shopify-Hmac-SHA256": sig(raw),
+        "X-Shopify-Webhook-Id": "delivery-1",
+        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+    }
+    r = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+    assert r.status_code == 202
+    r = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+    assert r.status_code == 200 and r.json()["duplicate"] is True
+    changed = json.dumps({**json.loads(raw), "name": "#DIFFERENT"}).encode()
+    conflict = client.post("/webhooks/shopify/orders", content=changed,
+                           headers={**headers, "X-Shopify-Hmac-SHA256": sig(changed)})
+    assert conflict.status_code == 409 and "#DIFFERENT" not in conflict.text
+    assert client.post("/webhooks/shopify/orders", content=raw,
+                       headers={**headers, "X-Shopify-Topic": "orders/updated"}).status_code == 409
+    assert (
+        client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={"X-Shopify-Hmac-SHA256": "wrong"},
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": sig(raw),
+                "X-Shopify-Shop-Domain": "demo.myshopify.com",
+            },
+        ).status_code
+        == 400
+    )
+    with TestingSession() as db:
+        delivery = db.scalar(
+            select(Delivery).where(Delivery.webhook_id == "delivery-1")
+        )
+        assert delivery.status == "received" and delivery.payload["name"] == "#1"
+        conflicts = list(db.scalars(select(Audit).where(Audit.entity_id == delivery.id,
+            Audit.entity_type == "delivery", Audit.event == "delivery_id_conflict")))
+        assert len(conflicts) == 2 and all("#DIFFERENT" not in str(event.details) for event in conflicts)
+        assert db.scalar(select(Order).where(Order.external_id == "1")) is None
+        process_delivery(db, delivery.id)
+        process_delivery(db, delivery.id)
+        assert db.scalar(select(Order).where(Order.external_id == "1")) is not None
+        assert len(db.scalars(select(Order).where(Order.external_id == "1")).all()) == 1
+        assert verify_shopify(raw, sig(raw, "test-secret"))
+
+
+def test_isolated_preview_blocks_workflow_and_webhook_routes(monkeypatch):
+    monkeypatch.setattr(settings, "preview_mode", True)
+    for path in ("/api/n8n/order-intake", "/webhooks/shopify/orders"):
+        response = client.post(path)
+        assert response.status_code == 409
+        assert "disabled in the isolated preview" in response.json()["detail"]
+
+
+def test_delayed_order_scan_is_bounded_and_continues_without_starvation():
+    with TestingSession() as db:
+        for i in range(105):
+            db.add(Order(
+                shop_domain="scan.test", external_id=f"scan-{i}", order_number=f"#SCAN-{i}",
+                email="scan@example.test", currency="USD", total="1.00",
+                fulfillment_status="unfulfilled", financial_status="paid",
+                created_at=utcnow() - timedelta(days=3), source_updated_at=utcnow(), payload={},
+            ))
+        db.commit()
+    headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    first = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
+    assert first["open_delayed_orders"] == 100 and first["new_exceptions"] == 100 and first["delayed_scan_has_more"] is True
+    second = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
+    assert second["open_delayed_orders"] == 5 and second["new_exceptions"] == 5 and second["delayed_scan_has_more"] is False
+    third = client.post("/api/n8n/delayed-exceptions", headers=headers).json()
+    assert third["new_exceptions"] == 0 and third["open_delayed_orders"] == 0
+    with TestingSession() as db:
+        assert db.scalar(
+            select(func.count()).select_from(Approval).where(
+                Approval.proposed_action == "review_delayed_order"
+            )
+        ) == 105
+
+
+def test_out_of_order_event_does_not_overwrite():
+    with TestingSession() as db:
+        old = {
+            "id": 2,
+            "name": "#2",
+            "total_price": "12",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        new = {
+            "id": 2,
+            "name": "#2",
+            "total_price": "99",
+            "updated_at": "2026-01-02T00:00:00Z",
+        }
+        d1 = Delivery(
+            webhook_id="old",
+            topic="orders/updated",
+            shop_domain="demo.myshopify.com",
+            payload=old,
+        )
+        db.add(d1)
+        db.commit()
+        db.refresh(d1)
+        process_delivery(db, d1.id)
+        d2 = Delivery(
+            webhook_id="new",
+            topic="orders/updated",
+            shop_domain="demo.myshopify.com",
+            payload=new,
+        )
+        db.add(d2)
+        db.commit()
+        db.refresh(d2)
+        process_delivery(db, d2.id)
+        d3 = Delivery(
+            webhook_id="late",
+            topic="orders/updated",
+            shop_domain="demo.myshopify.com",
+            payload=old,
+        )
+        db.add(d3)
+        db.commit()
+        db.refresh(d3)
+        process_delivery(db, d3.id)
+        order = db.scalar(select(Order).where(Order.external_id == "2"))
+        assert order.total == "99"
+
+
+def test_exhausted_delivery_visible_and_manual_retry(monkeypatch):
+    monkeypatch.setattr(settings, "max_delivery_attempts", 3)
+    with TestingSession() as db:
+        delivery = Delivery(
+            webhook_id="poison",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={"name": "missing id"},
+            status="received",
+        )
+        db.add(delivery)
+        db.commit()
+        db.refresh(delivery)
+        for _ in range(3):
+            delivery.next_attempt_at = None
+            db.commit()
+            result = process_delivery(db, delivery.id)
+        assert result["status"] == "failed"
+        assert delivery.status == "exhausted" and delivery.attempts == 3
+        delivery.payload = {
+            "id": "recovered-1",
+            "name": "#RECOVERED",
+            "updated_at": "2026-10-01T00:00:00Z",
+        }
+        delivery.status = "received"
+        delivery.next_attempt_at = None
+        db.commit()
+        result = process_delivery(db, delivery.id)
+        assert (
+            result["status"] == "processed"
+            and delivery.status == "processed"
+            and delivery.attempts == 4
+        )
+        assert (
+            db.scalar(select(Order).where(Order.external_id == "recovered-1"))
+            is not None
+        )
+
+
+def test_delivery_retry_requires_operator():
+    assert (
+        client.post(
+            "/deliveries/1/retry", data={"csrf_token": "x"}, follow_redirects=False
+        ).status_code
+        == 401
+    )
+
+
+def test_authenticated_dashboard_and_failed_delivery_detail_render():
+    import re
+
+    page = client.get("/login")
+    token = re.search(r'name="csrf_token" value="([^"]+)', page.text).group(1)
+    signed = client.post(
+        "/login",
+        data={
+            "username": settings.operator_username,
+            "password": settings.operator_password,
+            "csrf_token": token,
+        },
+        follow_redirects=True,
+    )
+    assert signed.status_code == 200 and "Commerce operations" in signed.text
+    with TestingSession() as db:
+        delivery = Delivery(
+            webhook_id="visible-failure",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={},
+            status="exhausted",
+            attempts=3,
+            error="ValueError",
+        )
+        db.add(delivery)
+        db.commit()
+        db.refresh(delivery)
+        delivery_id = delivery.id
+    dashboard = client.get("/")
+    detail = client.get(f"/deliveries/{delivery_id}")
+    assert (
+        "Receipt to persistence" in dashboard.text
+        and "visible-failure" in client.get("/queues/deliveries?status=exhausted").text
+    )
+    assert detail.status_code == 200 and "Queue delivery retry" in detail.text
+
+
+def test_failed_delivery_waits_until_due(monkeypatch):
+    with TestingSession() as db:
+        d = Delivery(
+            webhook_id="not-due",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={},
+            status="failed",
+            attempts=1,
+            next_attempt_at=utcnow() + timedelta(hours=1),
+        )
+        db.add(d)
+        db.commit()
+    response = client.post(
+        "/api/n8n/process-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+    )
+    assert response.json()["status"] == "idle"
+
+
+def test_retry_after_lower_bound_and_cap():
+    from app.services import retry_delay
+
+    assert retry_delay(1, 120) >= 120
+    assert retry_delay(50) == 3600
+
+
+@pytest.mark.parametrize("kind", ["delivery", "case", "approval"])
+def test_manual_requeue_preserves_backoff_and_repeated_click_is_safe(kind):
+
+    token = sign_in()
+    deadline = utcnow() + timedelta(minutes=5)
+    with TestingSession() as db:
+        if kind == "delivery":
+            row = Delivery(
+                webhook_id="manual-delay",
+                topic="orders/create",
+                shop_domain="demo.myshopify.com",
+                payload={},
+                status="failed",
+                attempts=1,
+                next_attempt_at=deadline,
+            )
+            prefix = "deliveries"
+        elif kind == "case":
+            row = Case(
+                message="Please help",
+                status="failed",
+                attempts=1,
+                next_attempt_at=deadline,
+            )
+            prefix = "cases"
+        else:
+            row = Approval(
+                kind="exception",
+                subject_type="order",
+                subject_id=99,
+                proposed_action="review_delayed_order",
+                status="approved",
+                execution_status="retryable",
+                attempts=1,
+                next_attempt_at=deadline,
+            )
+            prefix = "approvals"
+        db.add(row)
+        db.commit()
+        record_id = row.id
+        model = type(row)
+    endpoint = f"/{prefix}/{record_id}/retry"
+    assert (
+        client.post(
+            endpoint, data={"csrf_token": token}, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    assert (
+        client.post(
+            endpoint, data={"csrf_token": token}, follow_redirects=False
+        ).status_code
+        == 409
+    )
+    with TestingSession() as db:
+        row = db.get(model, record_id)
+        assert as_utc(row.next_attempt_at) == deadline
+        assert row.attempts == 1
+    worker = {
+        "delivery": "process-next",
+        "case": "triage-next",
+        "approval": "delayed-exceptions",
+    }[kind]
+    result = client.post(
+        "/api/n8n/" + worker, headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+    )
+    assert result.status_code == 200
+    with TestingSession() as db:
+        assert db.get(model, record_id).attempts == 1
+
+
+def test_worker_cannot_retry_exhausted_delivery_without_requeue():
+    with TestingSession() as db:
+        d = Delivery(
+            webhook_id="exhausted-guard",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={"id": "no-auto", "updated_at": utcnow().isoformat()},
+            status="exhausted",
+            attempts=3,
+        )
+        db.add(d)
+        db.commit()
+        assert process_delivery(db, d.id)["status"] == "exhausted"
+        assert d.attempts == 3
+
+
+
+
+def test_missing_source_timestamp_cannot_overwrite_order_and_created_time_is_stable():
+    from app.services import normalize_order
+
+    with pytest.raises(ValueError):
+        normalize_order({"id": "unsafe-update"})
+    with TestingSession() as db:
+        created = utcnow() - timedelta(days=4)
+        order = Order(
+            external_id="stable-created",
+            order_number="#STABLE",
+            created_at=created,
+            source_updated_at=created,
+            payload={},
+        )
+        db.add(order)
+        db.commit()
+        d = Delivery(
+            webhook_id="stable-update",
+            topic="orders/updated",
+            shop_domain="demo.myshopify.com",
+            payload={
+                "id": "stable-created",
+                "updated_at": utcnow().isoformat(),
+                "fulfillment_status": "fulfilled",
+            },
+        )
+        db.add(d)
+        db.commit()
+        assert process_delivery(db, d.id)["status"] == "processed"
+        assert as_utc(order.created_at) == as_utc(created)
