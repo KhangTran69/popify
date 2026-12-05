@@ -253,7 +253,7 @@ def test_triage_rollback_preserves_another_workers_committed_result(monkeypatch)
             return prepare(db, *args, **kwargs)
 
         monkeypatch.setattr(first, "rollback", retry_after_rollback)
-        monkeypatch.setattr(services, "create_support_case", fail_first_attempt)
+        monkeypatch.setattr(services.support, "create_support_case", fail_first_attempt)
 
         result = services.process_support(first, case)
 
@@ -284,7 +284,7 @@ def test_llm_cannot_erase_required_missing_information(monkeypatch):
     monkeypatch.setattr(settings, "llm_mode", "openai")
     monkeypatch.setattr(settings, "openai_api_key", "test")
     monkeypatch.setattr(
-        "app.services.generate_support_content",
+        "app.services.support.generate_support_content",
         lambda *args: ("damaged_item", 30, "Safe draft", ""),
     )
     with TestingSession() as db:
