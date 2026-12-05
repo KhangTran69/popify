@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The project has no published releases yet; versions track the repository.
 
+## [Unreleased]
+
+### Changed
+- `app/services.py` is now the `app/services/` package (`approvals`, `common`, `execution`, `intake`, `support`) behind a stable 31-name surface; behavior is unchanged.
+
+### Added
+- First-attempt queue wait is recorded as a `commerceops_queue_wait_seconds` Prometheus histogram, with a Prometheus scrape configuration and alert rules for API down, 5xx ratio and p95 queue wait (`deploy/observability/`).
+- Migration ledger characterization tests pin sorted, prefix-only fail-closed behavior.
+- Opt-in best-effort n8n wake-up dispatch after a durable enqueue; delivery failures are logged and do not affect the durable enqueue or polling.
+
 ## [0.2.0] - 2026-12-03
 
 ### Changed

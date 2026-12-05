@@ -55,7 +55,7 @@ The trigger URLs use port 5678 and are local demo conveniences. They return work
 
 ## Current verification
 
-Latest local run on this branch: 269 tests passed with 86% statement coverage (CI gates `ruff check`, `mypy`, the coverage floor and a `pip-audit` dependency scan), and all three workflow exports validated. The runtime lock matches the exact dependencies in `pyproject.toml`; CI installs the lock and editable project together to catch future drift. Three PostgreSQL benchmark runs processed 100 signed deliveries each; the measurements and their limits are in [PORTFOLIO.md](PORTFOLIO.md). A synthetic preview is not counted as live n8n verification.
+Latest local run on this branch: 289 tests passed with 87.52% statement coverage (CI gates `ruff check`, `mypy`, the coverage floor and a `pip-audit` dependency scan), and all three workflow exports validated. The runtime lock matches the exact dependencies in `pyproject.toml`; CI installs the lock and editable project together to catch future drift. Three PostgreSQL benchmark runs processed 100 signed deliveries each; the measurements and their limits are in [PORTFOLIO.md](PORTFOLIO.md). A synthetic preview is not counted as live n8n verification.
 
 The application exposes a Prometheus `/metrics` endpoint (per-route request counters, request duration totals and process uptime; aggregate only) and emits one-line JSON for every application log record in production. The operator routes live in `app/routes/` (`accounts`, `console`, `demo`, `health`, `integrations`); `app/main.py` only assembles the application. The legacy local-mode login limiter and mutation caps are in-process; run exactly one API replica as recorded in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
