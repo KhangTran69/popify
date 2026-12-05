@@ -338,8 +338,8 @@ git commit -m "refactor: split services into domain modules with a stable surfac
 - Create: `tests/test_queue_metrics.py`
 
 **Interfaces:**
-- Consumes: `utcnow` and `as_utc` from `app.services`, and the worker entry points `process_delivery` and `process_support`.
-- Produces: `record_queue_wait(kind: str, seconds: float) -> None`. It clamps negative observations to zero and renders a Prometheus histogram named `commerceops_queue_wait_seconds` with `kind` as the only label.
+- Consumes: `utcnow` from `app.models`, `as_utc` from `app.services.common`, and the worker entry points `process_delivery` and `process_support`.
+- Produces: `record_queue_wait(kind: str, seconds: float) -> None`. It clamps negative observations to zero and renders a Prometheus histogram named `commerceops_queue_wait_seconds` with `kind` as the only label. Record only the first attempt: a retry's elapsed time includes deliberate backoff and must not be reported as normal queue wait.
 
 - [ ] **Step 1: Write the failing histogram test**
 
@@ -431,6 +431,40 @@ def test_process_support_records_support_queue_wait(monkeypatch):
         support_services.process_support(db, case)
     assert seen and seen[0][0] == "support"
     assert 85 <= seen[0][1] <= 95
+
+
+def test_retry_does_not_record_orders_queue_wait(monkeypatch):
+    from app.services import intake
+
+    seen = []
+    monkeypatch.setattr(intake, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds)))
+    with TestingSession() as db:
+        delivery = Delivery(
+            webhook_id="queue-wait-retry", topic="orders/create",
+            shop_domain="demo.myshopify.com", status="failed", attempts=1,
+            received_at=utcnow() - timedelta(seconds=900),
+            payload={"id": 9902, "name": "#Q2", "email": "q@example.test",
+                     "updated_at": utcnow().isoformat()},
+        )
+        db.add(delivery)
+        db.commit()
+        process_delivery(db, delivery.id)
+    assert seen == []
+
+
+def test_retry_does_not_record_support_queue_wait(monkeypatch):
+    from app.services import support as support_services
+
+    seen = []
+    monkeypatch.setattr(support_services, "record_queue_wait", lambda kind, seconds: seen.append((kind, seconds)))
+    with TestingSession() as db:
+        case = Case(message="Where is my order?", status="queued", attempts=1,
+                    created_at=utcnow() - timedelta(seconds=900))
+        db.add(case)
+        db.commit()
+        monkeypatch.setattr(support_services, "create_support_case", lambda *args, **kwargs: case)
+        support_services.process_support(db, case)
+    assert seen == []
 ```
 
 - [ ] **Step 6: Run them and confirm the wiring is absent**
@@ -440,7 +474,7 @@ Expected: FAIL with `AttributeError: module app.services.intake has no attribute
 
 - [ ] **Step 7: Record the observation at both worker entry points**
 
-In `process_delivery`, before processing and after the deferral check, call `record_queue_wait("orders", max(0.0, (utcnow() - as_utc(delivery.received_at)).total_seconds()))` when `delivery.received_at` is not `None`. In `process_support`, before incrementing attempts, do the same for `case.created_at` with kind `support`. Import `record_queue_wait` into each module.
+In `process_delivery`, after the deferral check and before incrementing `delivery.attempts`, call `record_queue_wait("orders", max(0.0, (utcnow() - as_utc(delivery.received_at)).total_seconds()))` only when `delivery.attempts == 0` and `delivery.received_at` is not `None`. In `process_support`, do the same for `case.created_at` with kind `support` only when `case.attempts == 0` and `case.created_at` is not `None`, before incrementing attempts. Import `record_queue_wait` into each module.
 
 - [ ] **Step 8: Run the wiring tests and the full suite**
 
