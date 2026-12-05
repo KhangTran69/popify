@@ -166,7 +166,7 @@ In `README.md` rows 209-212, drop every `#L...` anchor and retarget each link to
 | Later evidence appends to history | `tests/test_workflow_recovery.py` |
 | Conflicting evidence is visible | `tests/test_workflow_recovery.py` |
 | Exhausted action requires authenticated recovery | `tests/test_workflow_approvals.py` |
-| Uncertain work is prioritized | `tests/test_workflow_recovery.py` |
+| Uncertain work is prioritized | `tests/test_workflow_console.py` |
 | Preview approval remains local | `tests/test_workflow_approvals.py` |
 | Preview HTTP smoke | `tests/test_preview_http.py` |
 

@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The project has no publ
 - `requirements-lint.lock` pins the lint/type-check toolchain; `requirements-test.lock` pins `pytest-cov`.
 - New `dependency-audit` CI job running `pip-audit` against the locked dependencies.
 - Prometheus `/metrics` endpoint (`app/metrics.py`) exposing per-route request counters, request duration totals and process uptime without identifiers.
-- Structured one-line JSON log formatting for every log record when `POPIFY_ENV=production` (`JsonLogFormatter`).
+- Structured one-line JSON log formatting for every application log record when `POPIFY_ENV=production` (`JsonLogFormatter`).
 - Documented the single-replica constraint for the in-process login limiter, mutation caps and per-process metrics in `docs/OPERATIONS.md`.
 
 ## [0.1.0] - initial repository
