@@ -7,7 +7,8 @@ class Ledger:
     def __init__(self, versions):
         self.versions = list(versions)
 
-    def execute(self, _statement):
+    def execute(self, statement):
+        assert "order by version" in str(statement).lower()
         versions = self.versions
 
         class Result:
@@ -17,13 +18,23 @@ class Ledger:
         return Result()
 
 
+class MigrationDir:
+    def __init__(self, paths):
+        self.paths = list(paths)
+
+    def glob(self, pattern):
+        assert pattern == "*.sql"
+        return iter(self.paths)
+
+
 def test_migration_paths_are_sorted_and_fail_closed(tmp_path, monkeypatch):
-    monkeypatch.setattr(schema, "MIGRATIONS", tmp_path)
-    (tmp_path / "002_second.sql").write_text("")
-    (tmp_path / "001_first.sql").write_text("")
+    first = tmp_path / "001_first.sql"
+    second = tmp_path / "002_second.sql"
+    first.write_text("")
+    second.write_text("")
+    monkeypatch.setattr(schema, "MIGRATIONS", MigrationDir([second, first]))
     assert [path.name for path in schema.migration_paths()] == ["001_first.sql", "002_second.sql"]
-    (tmp_path / "001_first.sql").unlink()
-    (tmp_path / "002_second.sql").unlink()
+    monkeypatch.setattr(schema, "MIGRATIONS", MigrationDir([]))
     with pytest.raises(RuntimeError, match="missing"):
         schema.migration_paths()
 
@@ -40,3 +51,4 @@ def test_pending_migrations_requires_a_prefix(tmp_path, monkeypatch):
         schema.pending_migrations(Ledger(["002_second.sql"]))
     assert schema.ledger_is_current(Ledger(names))
     assert not schema.ledger_is_current(Ledger(names[:2]))
+    assert not schema.ledger_is_current(Ledger([names[1], names[0], names[2]]))
