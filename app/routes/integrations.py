@@ -1,7 +1,15 @@
 """Shopify intake webhooks and n8n worker endpoints."""
 import json
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+)
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
@@ -10,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.config import canonical_shop_domain, settings
 from app.db import get_db
+from app.dispatch import notify
 from app.models import Approval, Delivery, utcnow
 from app.privacy import minimized_order_payload, valid_text_fields
 from app.security import valid_integration_secret
@@ -55,7 +64,7 @@ def acknowledge_existing_delivery(db, existing, *, shop, topic, event_id, payloa
 
 
 @router.post("/webhooks/shopify/orders")
-def shopify_order(request: Request, raw: bytes = Depends(webhook_body), db: Session = Depends(get_db)):
+def shopify_order(request: Request, background: BackgroundTasks, raw: bytes = Depends(webhook_body), db: Session = Depends(get_db)):
     # Database operations run in the sync worker pool, not on the ASGI event loop.
     if not verify_shopify(raw, request.headers.get("x-shopify-hmac-sha256")):
         raise HTTPException(401, "invalid webhook signature")
@@ -121,6 +130,7 @@ def shopify_order(request: Request, raw: bytes = Depends(webhook_body), db: Sess
                                                  event_id=event_id, payload=payload)
         raise
     db.refresh(delivery)
+    notify(background, "orders")
     return JSONResponse({"received": True, "delivery_id": delivery.id}, status_code=202)
 
 
@@ -155,6 +165,7 @@ class Inquiry(BaseModel):
 @router.post("/api/support", status_code=202)
 def support_api(
     data: Inquiry,
+    background: BackgroundTasks,
     x_n8n_secret: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
@@ -166,6 +177,7 @@ def support_api(
         case = queue_support(db, data.message, data.order_ref, data.email, data.request_key, actor="integration")
     except SupportRequestKeyConflict:
         raise HTTPException(409, "request_key is already associated with different inquiry details")
+    notify(background, "support")
     return {"case_id": case.id, "status": case.status}
 
 

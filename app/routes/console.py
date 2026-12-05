@@ -4,13 +4,22 @@ from math import ceil
 from typing import Any
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+)
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
 from app.db import get_db
+from app.dispatch import notify
 from app.models import (
     ActionExecution,
     Approval,
@@ -710,6 +719,7 @@ def retry_delivery(
 def approval_decision(
     approval_id: int,
     request: Request,
+    background: BackgroundTasks,
     decision: str = Form(...),
     csrf_token: str = Form(...),
     actor=Depends(review_operator),
@@ -719,7 +729,7 @@ def approval_decision(
     if decision not in ("approved", "rejected"):
         raise HTTPException(422, "invalid decision")
     try:
-        decide_approval(
+        approval = decide_approval(
             db, approval_id, decision, actor,
             on_approved=execute_preview_approval if settings.preview_mode else None,
         )
@@ -729,6 +739,8 @@ def approval_decision(
         return detail_response("approval", approval_id, request, actor, db, status_code=409)
     except ValueError as exc:
         raise HTTPException(409, str(exc))
+    if decision == "approved" and approval.status == "approved":
+        notify(background, "approvals")
     scenario_id = request.query_params.get("from_scenario")
     if settings.preview_mode and scenario_id and preview_scenario_contains(db, scenario_id, "approval", approval_id):
         scenario = load_preview_scenario(db, scenario_id)

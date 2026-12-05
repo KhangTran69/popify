@@ -17,6 +17,10 @@ PoPify remains mock-only and single-store. No production deployment is authorize
 
 Scrape `/metrics` only from the private network; never expose it through the public webhook ingress. The Prometheus scrape and alert files in `deploy/observability/` encode the 120-second p95 queue-wait objective. Counters and histograms are per process and reset when the API restarts.
 
+### Wake-up dispatch
+
+Wake-up dispatch is disabled by default (`N8N_DISPATCH_ENABLED=false`). When enabled, the API posts a best-effort notice to the existing n8n webhook after durable enqueue. A failed POST is logged as `workflow_dispatch_failed` and never changes the response or rolls back the enqueue. Polling remains the durable path; the notice only shortens wake-up latency. At most one notice is sent per workflow every two seconds per process.
+
 ## Single-replica constraint
 
 Several protections live in the API process itself and are correct only while exactly one API instance serves traffic:
