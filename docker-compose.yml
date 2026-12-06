@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-commerceops}
       POSTGRES_USER: ${POSTGRES_USER:-commerceops}
@@ -26,7 +26,7 @@ services:
       timeout: 3s
       retries: 5
   n8n:
-    image: n8nio/n8n:2.44.6
+    image: n8nio/n8n:2.44.6@sha256:d02752c6ab446ae9db8deec2f9cc887c378f77cdcad31650814df936b7386dfb
     ports: ["127.0.0.1:5678:5678"]
     environment:
       N8N_HOST: localhost
