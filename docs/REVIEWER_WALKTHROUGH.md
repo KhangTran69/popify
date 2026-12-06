@@ -9,7 +9,8 @@ The provider-neutral action contract is tested with a fake/mock adapter only. Gu
 From the `popify` repository root, install the project dependencies once, then run:
 
 ```sh
-python -m pip install -r requirements-test.lock && python -m pip install --no-deps -e .
+python -m pip install --require-hashes -r requirements-test.lock
+python -m pip install --no-deps -e .
 python -m scripts.preview --port 8002
 ```
 

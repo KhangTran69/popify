@@ -7,7 +7,8 @@ A local e-commerce operations application demonstrating durable order intake, su
 For a fast, isolated recovery walkthrough that does not need Docker, install the pinned dependencies and run:
 
 ```sh
-python -m pip install -r requirements-test.lock -e '.[test]'
+python -m pip install --require-hashes -r requirements-test.lock
+python -m pip install --no-deps -e '.[test]'
 python -m scripts.verify reviewer
 ```
 
@@ -55,7 +56,7 @@ The trigger URLs use port 5678 and are local demo conveniences. They return work
 
 ## Current verification
 
-Latest local run on this branch: 289 tests passed with 87.52% statement coverage (CI gates `ruff check`, `mypy`, the coverage floor and a `pip-audit` dependency scan), and all three workflow exports validated. The runtime lock matches the exact dependencies in `pyproject.toml`; CI installs the lock and editable project together to catch future drift. Three PostgreSQL benchmark runs processed 100 signed deliveries each; the measurements and their limits are in [PORTFOLIO.md](PORTFOLIO.md). A synthetic preview is not counted as live n8n verification.
+Latest local run on this branch passed the full test suite with 87.61% statement coverage (CI gates `ruff check`, `mypy`, the coverage floor and a `pip-audit` dependency scan), and all three workflow exports validated. Re-run `python -m pytest -q --cov` for the current count. The runtime lock matches the exact dependencies in `pyproject.toml`; the runtime, test, lint and audit lock files carry per-distribution SHA-256 hashes, and CI installs them with `--require-hashes` before installing the editable project without dependency resolution. Three PostgreSQL benchmark runs processed 100 signed deliveries each; the measurements and their limits are in [PORTFOLIO.md](PORTFOLIO.md). A synthetic preview is not counted as live n8n verification.
 
 The application exposes a Prometheus `/metrics` endpoint (per-route request counters, request duration totals and process uptime; aggregate only) and emits one-line JSON for every application log record in production. The operator routes live in `app/routes/` (`accounts`, `console`, `demo`, `health`, `integrations`); `app/main.py` only assembles the application. The legacy local-mode login limiter and mutation caps are in-process; run exactly one API replica as recorded in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
@@ -245,7 +246,8 @@ For authenticated integration intake, POST a JSON inquiry to `/api/support` with
 Every pull request also runs a `static-checks` CI job: ruff lint and format, mypy on the application modules, a coverage floor, and `pip check`. The operator console exposes `/health` (liveness), `/ready` (database readiness; 503 when the database is unreachable), and a content-free Prometheus text `/metrics` (aggregate counts only, no customer or record data).
 
 ```sh
-python -m pip install -r requirements-test.lock -e '.[test]'
+python -m pip install --require-hashes -r requirements-test.lock
+python -m pip install --no-deps -e '.[test]'
 python -m scripts.verify local                 # behavior suite and workflow exports
 python -m scripts.verify preview --port 8002   # disposable UI; stop with Ctrl+C
 python -m scripts.verify postgres              # fresh/upgrade migrations and concurrency
@@ -272,7 +274,7 @@ DATABASE_URL='postgresql+psycopg://user:password@localhost:5432/popify_benchmark
 
 This appends uniquely named synthetic records and never deletes database contents. GitHub's Compose job uses its own disposable database for the PostgreSQL measurement.
 
-GitHub Actions runs the SQLite behavior suite, validates all three workflow exports, runs the six-worker PostgreSQL concurrency verifier, and starts a full disposable Compose stack to execute the real local n8n workflows and PostgreSQL benchmark. It uses mock actions and no Shopify, OpenAI, or provider credentials. `requirements.lock` and `requirements-test.lock` pin the runtime and test dependency closures used by the container and CI.
+GitHub Actions runs the SQLite behavior suite, validates all three workflow exports, runs the six-worker PostgreSQL concurrency verifier, and starts a full disposable Compose stack to execute the real local n8n workflows and PostgreSQL benchmark. It uses mock actions and no Shopify, OpenAI, or provider credentials. `requirements.lock`, `requirements-test.lock` and `requirements-lint.lock` pin the hash-checked runtime and test dependency closures used by the container and CI; `requirements-audit.lock` pins the audit tool.
 
 ## Live verification still required
 
