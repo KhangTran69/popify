@@ -88,5 +88,6 @@ def test_container_images_are_pinned_to_digests():
 
 def test_dependency_audit_publishes_an_sbom_and_attestation():
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    assert "--format cyclonedx-json" in workflow
+    assert "cyclonedx_py requirements" in workflow
+    assert "pip freeze --all --local --exclude-editable" in workflow
     assert "actions/attest-build-provenance@" in workflow
