@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     database_url: str = "sqlite:///./commerceops.db"
     preview_mode: bool = False
+    api_replicas: int = Field(default=1, ge=1, le=64)
     app_secret: str = "local-development-secret-change-me"
     shopify_webhook_secret: str = ""
     shopify_store_domain: str = ""

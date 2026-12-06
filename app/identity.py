@@ -10,6 +10,7 @@ from sqlalchemy import delete, func, select, text
 
 from app.config import settings
 from app.models import Audit, LoginBucket, OperatorAccount, OperatorSession, utcnow
+from app.security import secure_equal
 
 ROLES = ("admin", "support", "reviewer", "auditor")
 ITERATIONS = 600_000
@@ -71,6 +72,40 @@ def _aware(value):
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value
 
 
+def _login_bucket_keys(username, client_address):
+    normalized = canonical_username(username)
+    bucket_account = normalized if USERNAME.fullmatch(normalized) else "invalid-username"
+    return [
+        hmac.new(
+            settings.app_secret.encode("utf-8"), value.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        for value in ("ip:" + client_address, "account:" + bucket_account)
+    ]
+
+
+def _login_bucket_waits(buckets, now):
+    return [
+        max(1, int((_aware(bucket.expires_at) - now).total_seconds()) + 1)
+        for bucket in buckets
+        if bucket and bucket.failures >= MAX_FAILURES
+    ]
+
+
+def _record_login_failure(db, keys, buckets, now):
+    count = db.scalar(select(func.count()).select_from(LoginBucket)) or 0
+    missing = sum(bucket is None for bucket in buckets)
+    if count + missing > MAX_BUCKETS:
+        return WINDOW_SECONDS
+    for key, bucket in zip(keys, buckets, strict=False):
+        if bucket is None:
+            db.add(
+                LoginBucket(key=key, failures=1, expires_at=now + timedelta(seconds=WINDOW_SECONDS))
+            )
+        else:
+            bucket.failures += 1
+    return 0
+
+
 def _event(db, account, event, actor):
     db.add(
         Audit(
@@ -115,19 +150,9 @@ def managed_login(db, username, password, client_address, *, previous_token=None
     now = utcnow()
     db.execute(delete(LoginBucket).where(LoginBucket.expires_at <= now))
     normalized = canonical_username(username)
-    bucket_account = normalized if USERNAME.fullmatch(normalized) else "invalid-username"
-    keys = [
-        hmac.new(
-            settings.app_secret.encode("utf-8"), value.encode("utf-8"), hashlib.sha256
-        ).hexdigest()
-        for value in ("ip:" + client_address, "account:" + bucket_account)
-    ]
+    keys = _login_bucket_keys(username, client_address)
     buckets = [db.get(LoginBucket, key) for key in keys]
-    waits = [
-        max(1, int((_aware(b.expires_at) - now).total_seconds()) + 1)
-        for b in buckets
-        if b and b.failures >= MAX_FAILURES
-    ]
+    waits = _login_bucket_waits(buckets, now)
     if waits:
         db.commit()
         return None, None, max(waits)
@@ -138,22 +163,9 @@ def managed_login(db, username, password, client_address, *, previous_token=None
     )
     valid = verify_password(password, account.password_hash if account else DUMMY_HASH)
     if not account or not account.active or not valid:
-        count = db.scalar(select(func.count()).select_from(LoginBucket)) or 0
-        missing = sum(b is None for b in buckets)
-        if count + missing > MAX_BUCKETS:
-            db.commit()
-            return None, None, WINDOW_SECONDS
-        for key, bucket in zip(keys, buckets, strict=False):
-            if bucket is None:
-                db.add(
-                    LoginBucket(
-                        key=key, failures=1, expires_at=now + timedelta(seconds=WINDOW_SECONDS)
-                    )
-                )
-            else:
-                bucket.failures += 1
+        retry_after = _record_login_failure(db, keys, buckets, now)
         db.commit()
-        return None, None, 0
+        return None, None, retry_after
     # Do not clear the shared IP failure bucket on successful login.
     if buckets[1] is not None:
         db.delete(buckets[1])
@@ -190,6 +202,31 @@ def managed_login(db, username, password, client_address, *, previous_token=None
     _event(db, account, "operator_signed_in", account.username)
     db.commit()
     return account, token, 0
+
+
+def legacy_login(db, username, password, client_address):
+    """Apply the shared failure budget to the legacy single-operator login."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
+    now = utcnow()
+    db.execute(delete(LoginBucket).where(LoginBucket.expires_at <= now))
+    keys = _login_bucket_keys(username, client_address)
+    buckets = [db.get(LoginBucket, key) for key in keys]
+    waits = _login_bucket_waits(buckets, now)
+    if waits:
+        db.commit()
+        return False, max(waits)
+    valid = secure_equal(username, settings.operator_username) and secure_equal(
+        password, settings.operator_password
+    )
+    if not valid:
+        retry_after = _record_login_failure(db, keys, buckets, now)
+        db.commit()
+        return False, retry_after
+    if buckets[1] is not None:
+        db.delete(buckets[1])
+    db.commit()
+    return True, 0
 
 
 def session_account(db, token, *, refresh=False, lock_mutation=False):

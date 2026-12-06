@@ -23,13 +23,12 @@ Wake-up dispatch is disabled by default (`N8N_DISPATCH_ENABLED=false`). When ena
 
 ## Single-replica constraint
 
-Several protections live in the API process itself and are correct only while exactly one API instance serves traffic:
+Several protections remain in the API process and are correct only while exactly one API instance serves traffic:
 
-- The legacy local-mode login rate limiter (`app/routes/accounts.py`) keeps its failure windows in process memory.
 - `RequestBodyLimitMiddleware` (`app/security.py`) bounds concurrent mutations and sign-ins with in-process semaphores.
 - The `/metrics` counters in `app/metrics.py` count this process's requests only; per-process exposition is normal for Prometheus, but a naive aggregate across replicas must not sum in-process semaphores.
 
-The managed identity login budget already lives in the shared `login_buckets` table, so replicas share one login limit rather than each enforcing its own. Only the legacy local-mode login limiter and the in-process mutation caps remain process-local: pin the legacy local mode to a single instance (or one load-balancer affinity target), and move those mutation caps to shared storage (for example Redis) before scaling `api` horizontally.
+The managed and legacy login budgets now share the database-backed `login_buckets` table, serialized by a PostgreSQL advisory lock, so replicas share one login limit rather than each enforcing its own. `POPIFY_API_REPLICAS` defaults to `1`, and startup fails closed for any other value because the mutation semaphores are still process-local. This is a configuration guard, not proof that only one container is running: deployment must keep a single `api` process. Replace the mutation semaphores with shared storage (for example Redis) and define metrics aggregation before scaling `api` horizontally under a new setting.
 
 ## Ingress and interruption verification
 

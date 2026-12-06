@@ -11,7 +11,6 @@ from app import main
 from app.config import settings
 from app.db import get_db
 from app.integrations import verify_shopify
-from app.routes import accounts as accounts_module
 from app.security import (
     FORM_API_BODY_LIMIT,
     WEBHOOK_BODY_LIMIT,
@@ -35,13 +34,6 @@ def test_unicode_comparisons_and_empty_integration_secret(monkeypatch):
 @pytest.fixture
 def boundary_client(monkeypatch):
     monkeypatch.setattr(settings, "preview_mode", False)
-    monkeypatch.setattr(accounts_module, "_LOGIN_ATTEMPTS", {})
-
-    # Rejected requests should never need database operations.
-    def no_database():
-        yield object()
-
-    monkeypatch.setitem(main.app.dependency_overrides, get_db, no_database)
     return TestClient(main.app, follow_redirects=False)
 
 
@@ -326,3 +318,41 @@ def test_legacy_shopify_verifier_export_is_preserved():
 
     assert services.verify_shopify is integrations.verify_shopify
     assert main.verify_shopify is integrations.verify_shopify
+
+
+def test_legacy_login_budget_is_shared_through_the_database(boundary_client):
+    other_replica = TestClient(main.app, follow_redirects=False)
+    for _ in range(5):
+        response = boundary_client.post(
+            "/login",
+            data={
+                "username": settings.operator_username,
+                "password": "wrong-password",
+                "csrf_token": token(boundary_client),
+            },
+        )
+        assert response.status_code == 401
+
+    response = other_replica.post(
+        "/login",
+        data={
+            "username": settings.operator_username,
+            "password": settings.operator_password,
+            "csrf_token": token(other_replica),
+        },
+    )
+    assert response.status_code == 429
+    assert response.headers["retry-after"]
+
+
+def test_multiple_api_replicas_fail_closed(monkeypatch):
+    monkeypatch.setenv("POPIFY_ENV", "development")
+    monkeypatch.setattr(settings, "preview_mode", False)
+    monkeypatch.setattr(settings, "api_replicas", 2)
+
+    async def start():
+        async with main.lifespan(main.app):
+            pass
+
+    with pytest.raises(RuntimeError, match="POPIFY_API_REPLICAS"):
+        asyncio.run(start())

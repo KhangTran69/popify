@@ -1,8 +1,6 @@
 """Operator sign-in, sessions and account administration."""
 
 import secrets
-import threading
-import time
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -11,65 +9,13 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
-from app.identity import ROLES, manage_account, managed_login, revoke_session
+from app.identity import ROLES, legacy_login, manage_account, managed_login, revoke_session
 from app.models import OperatorAccount, OperatorSession, utcnow
 from app.routes.deps import admin_operator, csrf, operator, verify_csrf
 from app.security import secure_equal
 from app.templating import templates
 
 router = APIRouter()
-
-
-_LOGIN_WINDOW_SECONDS = 15 * 60
-_LOGIN_MAX_FAILURES = 5
-_LOGIN_BUCKET_LIMIT = 10_000
-_LOGIN_ATTEMPTS: dict[str, list[float]] = {}
-_LOGIN_ATTEMPTS_LOCK = threading.Lock()
-
-
-def _login_rate_keys(request: Request, username: str) -> tuple[str, str]:
-    client_ip = request.client.host if request.client is not None else "unknown"
-    return (f"ip:{client_ip}", f"account:{username.strip().casefold()}")
-
-
-def _check_login_attempt(
-    request: Request, username: str, password: str, now: float
-) -> tuple[bool, int]:
-    keys = _login_rate_keys(request, username)
-    with _LOGIN_ATTEMPTS_LOCK:
-        for key in list(_LOGIN_ATTEMPTS):
-            recent = [
-                attempted_at
-                for attempted_at in _LOGIN_ATTEMPTS[key]
-                if now - attempted_at < _LOGIN_WINDOW_SECONDS
-            ]
-            if recent:
-                _LOGIN_ATTEMPTS[key] = recent
-            else:
-                del _LOGIN_ATTEMPTS[key]
-        valid = secure_equal(username, settings.operator_username) and secure_equal(
-            password, settings.operator_password
-        )
-        if valid:
-            for key in keys:
-                _LOGIN_ATTEMPTS.pop(key, None)
-            return True, 0
-        waits = [
-            max(1, int(_LOGIN_WINDOW_SECONDS - (now - attempts[0])))
-            for key in keys
-            if len(attempts := _LOGIN_ATTEMPTS.get(key, [])) >= _LOGIN_MAX_FAILURES
-        ]
-        if waits:
-            return False, max(waits)
-        for key in keys:
-            _LOGIN_ATTEMPTS.setdefault(key, []).append(now)
-        while len(_LOGIN_ATTEMPTS) > _LOGIN_BUCKET_LIMIT:
-            oldest = min(
-                _LOGIN_ATTEMPTS,
-                key=lambda key: _LOGIN_ATTEMPTS[key][-1],
-            )
-            del _LOGIN_ATTEMPTS[oldest]
-        return False, 0
 
 
 @router.get("/login", response_class=HTMLResponse)
@@ -88,7 +34,6 @@ def login(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    now = time.monotonic()
     identity_token = None
     if settings.preview_mode:
         valid = secure_equal(username, settings.operator_username) and secure_equal(
@@ -105,7 +50,12 @@ def login(
         )
         valid = account is not None
     else:
-        valid, retry_after = _check_login_attempt(request, username, password, now)
+        valid, retry_after = legacy_login(
+            db,
+            username,
+            password,
+            request.client.host if request.client else "unknown",
+        )
     if retry_after:
         return templates.TemplateResponse(
             request,
