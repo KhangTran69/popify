@@ -12,6 +12,7 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
+      POPIFY_API_REPLICAS: "1"
       POPIFY_ENV: production
       MANAGED_IDENTITY: "true"
       COOKIE_SECURE: "true"

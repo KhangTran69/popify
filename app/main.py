@@ -64,6 +64,10 @@ async def lifespan(app):
     environment = os.environ.get("POPIFY_ENV", "production").lower()
     if not settings.preview_mode and environment not in {"development", "production"}:
         raise RuntimeError("POPIFY_ENV must be development or production.")
+    if not settings.preview_mode and settings.api_replicas != 1:
+        raise RuntimeError(
+            "POPIFY_API_REPLICAS must be 1: in-process mutation limits are not shared across replicas."
+        )
     if not settings.preview_mode and environment == "production":
         if not settings.managed_identity or engine.dialect.name != "postgresql":
             raise RuntimeError("Production requires managed operator identity and PostgreSQL.")
