@@ -67,7 +67,12 @@ try {
   assert(await accounts.evaluate(el => document.activeElement === el));
   assert(await accounts.evaluate(el => el.scrollWidth > el.clientWidth), "Expected scrollable mobile account table");
   await admin.page.keyboard.press("ArrowRight");
-  await admin.page.waitForFunction(() => document.activeElement.scrollLeft > 0);
+  // Poll from the test runner: waitForFunction uses eval under this CSP.
+  const scrollDeadline = Date.now() + 2000;
+  while (Date.now() < scrollDeadline && !(await accounts.evaluate(el => el.scrollLeft > 0))) {
+    await pause(25);
+  }
+  assert(await accounts.evaluate(el => el.scrollLeft > 0), "Keyboard must scroll the account table");
   const auditor = await signIn("auditor");
   await auditor.page.goto(base + "/operations");
   assert.equal(await auditor.page.getByRole("link",{name:"Operator accounts"}).count(),0);
