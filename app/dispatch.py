@@ -82,11 +82,12 @@ async def _post(kind: str) -> None:
     try:
         # One total deadline, including connect and response headers. The notice
         # does not need the response body and must not occupy a sync worker.
-        async with asyncio.timeout(DISPATCH_TIMEOUT_SECONDS), _client() as client:
-            async with client.stream(
-                "POST", url, json={"event": "work_available", "kind": kind}
-            ) as response:
-                response.raise_for_status()
+        async with (
+            asyncio.timeout(DISPATCH_TIMEOUT_SECONDS),
+            _client() as client,
+            client.stream("POST", url, json={"event": "work_available", "kind": kind}) as response,
+        ):
+            response.raise_for_status()
     except (TimeoutError, httpx.HTTPError, httpx.InvalidURL) as exc:
         inc_counter("popify_dispatch_attempts_total", kind=kind, outcome="failed")
         log.warning(
