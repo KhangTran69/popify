@@ -27,8 +27,9 @@ def apply(connection, path):
 
 def verify_transactional_upgrade(target, migrations):
     """Run the production migration entrypoint against a real prior ledger."""
-    legacy = migrations[:-1]
-    assert migrations[-1].name == "0009_operator_identity.sql"
+    legacy = [item for item in migrations if item.name < "0009_operator_identity.sql"]
+    pending = [item for item in migrations if item.name >= "0009_operator_identity.sql"]
+    assert pending and pending[0].name == "0009_operator_identity.sql"
     with tempfile.TemporaryDirectory(prefix="popify-migration-") as temporary:
         root = Path(temporary)
         for migration in legacy:
@@ -44,7 +45,8 @@ def verify_transactional_upgrade(target, migrations):
                         'unfulfilled', 'paid', now(), now(), '{}')
             """)
             assert not ledger_is_current(connection)
-        shutil.copyfile(migrations[-1], root / migrations[-1].name)
+        for migration in pending:
+            shutil.copyfile(migration, root / migration.name)
         invalid = root / "9999_disposable_failure.sql"
         invalid.write_text("CREATE TABLE rollback_probe (id INTEGER); SELECT 1 / 0;")
         with patch.object(schema, "MIGRATIONS", root):

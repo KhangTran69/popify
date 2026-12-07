@@ -41,7 +41,7 @@ from app.preview_scenarios import (
 )
 from app.privacy import valid_text_fields
 from app.record_journey import load_record_journey, record_guidance
-from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page
+from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page, recovery_union
 from app.routes.deps import (
     admin_operator,
     csrf,
@@ -302,10 +302,17 @@ def queue_page(
                 "ambiguous",
                 "evidence_changed",
                 "invalid_action",
+                "queued",
+                "started",
+                "disputed",
+                "blocked_prior_outcome",
+                "reconciled_not_executed",
+                "superseded",
                 "scheduled",
                 "eligible",
                 "stale",
                 "uncertain",
+                "blocked",
             ],
         ),
         "deliveries": (
@@ -321,20 +328,15 @@ def queue_page(
     # Dynamic model/state pairs defeat static typing; the section whitelist
     # above guarantees each access below matches the configured model.
     conditions: list[Any] = []
+    now = utcnow()
+    recovery_view = None
     if section == "failures":
+        recovery_view = recovery_union(now)
         conditions.extend(
             [
-                state.in_(
-                    [
-                        "failed",
-                        "retryable",
-                        "exhausted",
-                        "ambiguous",
-                        "evidence_changed",
-                        "invalid_action",
-                    ]
-                ),
-                Approval.replacement_approval_id.is_(None),
+                recovery_view.c.source == "approval",
+                recovery_view.c.record_id == Approval.id,
+                recovery_view.c.category != "pending",
             ]
         )
     if q:
@@ -350,27 +352,27 @@ def queue_page(
                 ]
             )
         )
-    now = utcnow()
-    if section == "failures" and status:
-        if status == "scheduled":
-            conditions.extend([state.in_(["retryable", "queued"]), Approval.next_attempt_at > now])
-        elif status == "eligible":
-            conditions.extend(
-                [
-                    state.in_(["retryable", "queued"]),
-                    or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= now),
-                ]
+    if recovery_view is not None and status:
+        if status in ("scheduled", "eligible", "stale", "uncertain", "blocked"):
+            conditions.append(
+                recovery_view.c.category == ("waiting" if status == "scheduled" else status)
             )
-        elif status == "stale":
-            conditions.append(state == "evidence_changed")
-        elif status == "uncertain":
-            conditions.append(state == "ambiguous")
         else:
-            conditions.append(state == status)
+            conditions.append(recovery_view.c.raw_state == status)
     elif status == "recovery" and section in ("cases", "deliveries"):
-        conditions.append(state.in_(["failed", "exhausted"]))
+        conditions.append(
+            or_(
+                state.in_(["failed", "exhausted"]),
+                state.in_(["queued", "received"]) & (type_cast(Any, model).attempts > 0),
+            )
+        )
     elif status == "scheduled" and section in ("cases", "deliveries"):
-        conditions.extend([state == "failed", type_cast(Any, model).next_attempt_at > now])
+        conditions.extend(
+            [
+                state.in_(["failed", "queued", "received"]),
+                type_cast(Any, model).next_attempt_at > now,
+            ]
+        )
     elif status == "eligible" and section in ("cases", "deliveries"):
         conditions.extend(
             [
@@ -389,12 +391,19 @@ def queue_page(
     query = select(model)
     if section == "cases":
         query = query.options(selectinload(Case.order))
-    rows = db.scalars(
+    query = (
         query.where(*conditions)
         .order_by(model.id.desc())  # type: ignore[attr-defined]
         .offset((page - 1) * 12)
         .limit(12)
-    ).all()
+    )
+    recovery_states: dict[int, str] = {}
+    if recovery_view is not None:
+        recovered = db.execute(query.add_columns(recovery_view.c.raw_state)).all()
+        rows = [row[0] for row in recovered]
+        recovery_states = {row[0].id: row[1] for row in recovered}
+    else:
+        rows = list(db.scalars(query))
     return templates.TemplateResponse(
         request,
         "queue.html",
@@ -409,6 +418,7 @@ def queue_page(
                 "deliveries": "Delivery queue",
             }.get(section, section.title()),
             "rows": rows,
+            "recovery_states": recovery_states,
             "q": q,
             "status": status,
             "options": options,
