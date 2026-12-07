@@ -93,6 +93,7 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
 
         def json(self):
             return {
+                "status": "completed",
                 "output": [
                     {
                         "type": "message",
@@ -141,6 +142,11 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
         db.commit()
         case = create_support_case(db, "Please refund me", "#9", "buyer@example.test")
         assert calls and calls[0][0] == "https://api.openai.com/v1/responses"
+        assert calls[0][1]["trust_env"] is False
+        assert calls[0][1]["follow_redirects"] is False
+        assert calls[0][1]["json"]["store"] is False
+        assert "buyer@example.test" not in calls[0][1]["json"]["input"]
+        assert "20.00" not in calls[0][1]["json"]["input"]
         assert (
             case.category == "refund"
             and "Refund requests are reviewed by an operator" in case.draft
@@ -291,3 +297,79 @@ def test_llm_cannot_erase_required_missing_information(monkeypatch):
 def test_no_public_support_facts_or_demo_mutations():
     assert client.post("/api/support", json={"message": "Where is my order?"}).status_code == 401
     assert client.post("/api/demo/order", data={"csrf_token": "x"}).status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("status", "output"),
+    [
+        ("incomplete", {}),
+        ("completed", {"confidence": True}),
+        ("completed", {"confidence": "90"}),
+        ("completed", {"confidence": 101}),
+        ("completed", {"missing_info": ["private synthetic fragment"]}),
+        ("completed", {"missing_info": "invalid\x00text"}),
+        ("completed", {"unexpected": "private synthetic fragment"}),
+        ("completed", {"draft": "Refund already sent"}),
+    ],
+)
+def test_invalid_provider_classification_falls_back_to_local_pending_review(
+    monkeypatch, status, output
+):
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            result = {
+                "category": "refund",
+                "confidence": 90,
+                "draft": "Thanks for reaching out.",
+                "missing_info": "",
+                **output,
+            }
+            return {
+                "status": status,
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(result)}],
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
+    monkeypatch.setattr("app.integrations.httpx.post", lambda *args, **kwargs: FakeResponse())
+    headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    queued = client.post(
+        "/api/support",
+        headers=headers,
+        json={"message": "Where is my order?", "request_key": "synthetic-invalid-provider"},
+    )
+    assert queued.status_code == 202
+    assert client.post("/api/n8n/triage-next", headers=headers).json()["status"] == "needs_review"
+    with TestingSession() as db:
+        case = db.get(Case, queued.json()["case_id"])
+        assert case.category == "order_status" and case.attempts == 1
+        assert case.missing_info == "Verified order reference"
+        approvals = list(db.scalars(select(Approval)))
+        assert len(approvals) == 1
+        assert approvals[0].proposed_action == "send_reply"
+        assert approvals[0].status == "pending"
+
+
+def test_preview_support_never_invokes_optional_classifier(monkeypatch):
+    monkeypatch.setattr(settings, "preview_mode", True)
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
+    calls = []
+
+    def forbidden(*args):
+        calls.append(args)
+        raise AssertionError("Preview attempted optional classification")
+
+    monkeypatch.setattr("app.services.support.generate_support_content", forbidden)
+    with TestingSession() as db:
+        case = create_support_case(db, "Where is my order?", None, None)
+        assert case.category == "order_status" and case.status == "needs_review"
+        assert not calls

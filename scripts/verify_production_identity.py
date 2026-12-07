@@ -721,7 +721,9 @@ def verify_identity_lock_contention(sessions):
             assert not db.scalar(
                 select(OperatorSession).where(OperatorSession.account_id == account_id)
             )
-    print("PASS: bounded managed identity contention, no failed-login charge or unauthorized mutation")
+    print(
+        "PASS: bounded managed identity contention, no failed-login charge or unauthorized mutation"
+    )
 
 
 def run():

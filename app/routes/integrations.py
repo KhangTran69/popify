@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.config import canonical_shop_domain, settings
 from app.db import bound_worker_lock_wait, get_db
 from app.dispatch import notify
+from app.integrations import reject_json_constant, unique_json_object
 from app.models import Approval, Delivery, utcnow
 from app.privacy import minimized_order_payload, valid_text_fields
 from app.security import valid_integration_secret
@@ -54,19 +55,6 @@ def valid_worker_header(values: list[str] | None) -> bool:
 
 async def webhook_body(request: Request):
     return await request.body()
-
-
-def unique_json_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate JSON field")
-        result[key] = value
-    return result
-
-
-def reject_json_constant(_value):
-    raise ValueError("Nonstandard JSON constant")
 
 
 def reject_ambiguous_shopify_headers(request: Request):
