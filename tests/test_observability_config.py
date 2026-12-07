@@ -3,7 +3,8 @@ import re
 
 import yaml
 
-from app.metrics import record_queue_wait, record_request, render
+from app.metrics import record_queue_wait, record_request
+from tests.conftest import client
 
 OBS = pathlib.Path(__file__).resolve().parents[1] / "deploy" / "observability"
 
@@ -12,6 +13,8 @@ ALERT_NAMES = [
     "PopifyApiDown",
     "PopifyHttp5xxRatioHigh",
     "PopifyQueueWaitP95High",
+    "PopifyDatabaseMetricsUnavailable",
+    "PopifyEligibleQueueOverdue",
 ]
 
 EXPECTED_RULES = {
@@ -29,6 +32,16 @@ EXPECTED_RULES = {
         "expr": "histogram_quantile(0.95, sum(rate(commerceops_queue_wait_seconds_bucket[10m])) by (le, kind)) > 120",
         "for": "10m",
         "severity": "critical",
+    },
+    "PopifyDatabaseMetricsUnavailable": {
+        "expr": 'popify_database_metrics_available{job="popify-api"} == 0',
+        "for": "1m",
+        "severity": "critical",
+    },
+    "PopifyEligibleQueueOverdue": {
+        "expr": 'popify_queue_oldest_due_seconds{job="popify-api"} >= 120',
+        "for": "1m",
+        "severity": "warning",
     },
 }
 
@@ -88,12 +101,14 @@ def test_api_down_alert_targets_the_scrape_job():
 def test_every_referenced_metric_exists_in_the_exposition():
     record_request("GET", "/health", 200, 5)
     record_queue_wait("orders", 30)
+    response = client.get("/metrics")
+    assert response.status_code == 200
     emitted = {
         line.split("{")[0].split(" ")[0]
-        for line in render().splitlines()
+        for line in response.text.splitlines()
         if line and not line.startswith("#")
     }
     referenced = set()
     for rule in _rules():
-        referenced.update(re.findall(r"commerceops_[a-z_]+", rule["expr"]))
+        referenced.update(re.findall(r"(?:commerceops|popify)_[a-z_]+", rule["expr"]))
     assert referenced <= emitted
