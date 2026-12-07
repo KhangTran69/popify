@@ -119,7 +119,10 @@ def test_provider_neutral_adapter_receives_reviewed_action_and_stable_key():
         assert approval.execution_status == "succeeded"
 
 
-@pytest.mark.parametrize("adapter_behavior", ["exception", "malformed", "unhashable-state"])
+@pytest.mark.parametrize(
+    "adapter_behavior",
+    ["exception", "malformed", "unhashable-state", "null-detail", "invalid-unicode-detail"],
+)
 def test_adapter_uncertainty_fails_closed_as_ambiguous(adapter_behavior):
     class UncertainAdapter:
         def execute(self, request):
@@ -127,6 +130,10 @@ def test_adapter_uncertainty_fails_closed_as_ambiguous(adapter_behavior):
                 raise TimeoutError("sensitive raw transport detail")
             if adapter_behavior == "unhashable-state":
                 return ActionResult(["succeeded"], "unsafe state")
+            if adapter_behavior == "null-detail":
+                return ActionResult("succeeded", "bad\x00detail")
+            if adapter_behavior == "invalid-unicode-detail":
+                return ActionResult("succeeded", "bad\ud800detail")
             return {"state": "succeeded"}
 
     with TestingSession() as db:
@@ -819,3 +826,63 @@ def test_preview_settings_ignore_dotenv_and_integration_environment(monkeypatch)
     assert preview.llm_mode == "mock" and preview.openai_api_key == ""
     assert preview.shopify_admin_token == "" and preview.n8n_base_url == ""
     assert preview.database_url == os.environ["DATABASE_URL"]
+
+
+def test_provider_retry_budget_and_manual_retry_remain_locally_enforced(monkeypatch):
+    monkeypatch.setattr(settings, "max_action_attempts", 2)
+
+    class TransientAdapter:
+        def __init__(self):
+            self.requests = []
+
+        def execute(self, request):
+            self.requests.append(request)
+            return ActionResult("retryable", "Known synthetic transient failure")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        adapter = TransientAdapter()
+        execute_approved(db, approval, adapter=adapter)
+        assert approval.execution_status == "retryable"
+        approval.next_attempt_at = utcnow() - timedelta(seconds=1)
+        execute_approved(db, approval, adapter=adapter)
+        assert approval.execution_status == "exhausted"
+        assert approval.next_attempt_at is None
+        execute_approved(db, approval, adapter=adapter)
+        assert len(adapter.requests) == 2
+        queue_approval_retry(db, approval.id, "operator")
+        execute_approved(db, approval, adapter=adapter)
+        assert len(adapter.requests) == 3
+        assert approval.execution_status == "exhausted"
+        assert approval.next_attempt_at is None
+        assert {request.idempotency_key for request in adapter.requests} == {
+            f"approval:{approval.id}"
+        }
+
+
+def test_provider_request_cannot_mutate_nested_reviewed_evidence():
+    class MutatingAdapter:
+        def execute(self, request):
+            request.reviewed_evidence["synthetic_metadata"]["value"] = "changed"
+            return ActionResult("succeeded", "Synthetic completion")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db,
+            "exception",
+            "order",
+            123,
+            "review_delayed_order",
+            {"order_number": "#123", "synthetic_metadata": {"value": "reviewed"}},
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        evidence_hash = approval.evidence_hash
+        execute_approved(db, approval, adapter=MutatingAdapter())
+        db.commit()
+        db.refresh(approval)
+        assert approval.execution_status == "succeeded"
+        assert approval.evidence_hash == evidence_hash
+        assert approval.supporting_facts["synthetic_metadata"] == {"value": "reviewed"}
