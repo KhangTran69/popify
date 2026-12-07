@@ -9,7 +9,7 @@ from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import bound_worker_lock_wait
+from app.db import bound_transaction_lock_wait, bound_worker_lock_wait
 from app.integrations import external_classifier_allowed, generate_support_content
 from app.metrics import record_queue_wait
 from app.models import Case, utcnow
@@ -126,6 +126,7 @@ def classify(text):
 
 
 def queue_support(db, message, order_ref, email, request_key=None, *, actor="system"):
+    bound_transaction_lock_wait(db)
     key = request_key or str(uuid.uuid4())
     existing = db.scalar(select(Case).where(Case.request_key == key))
     if existing:

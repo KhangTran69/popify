@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import canonical_shop_domain, settings
-from app.db import bound_worker_lock_wait, get_db
+from app.db import bound_transaction_lock_wait, bound_worker_lock_wait, get_db
 from app.dispatch import notify
 from app.integrations import reject_json_constant, unique_json_object
 from app.models import Approval, Delivery, utcnow
@@ -107,7 +107,6 @@ def validate_event_replay(db, shop, topic, event_id, payload):
     if not event_id:
         return
     if db.get_bind().dialect.name == "postgresql":
-        bound_worker_lock_wait(db)
         identity = json.dumps(["shopify-event", shop, topic, event_id]).encode()
         lock_key = int.from_bytes(hashlib.sha256(identity).digest()[:8], "big", signed=True)
         db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
@@ -178,6 +177,7 @@ def shopify_order(
     ):
         raise HTTPException(422, "Invalid header length")
     shop = shop.lower()
+    bound_transaction_lock_wait(db)
     existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
     if existing:
         return acknowledge_existing_delivery(
@@ -207,6 +207,7 @@ def shopify_order(
         db.commit()
     except IntegrityError:
         db.rollback()
+        bound_transaction_lock_wait(db)
         existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
         if existing:
             return acknowledge_existing_delivery(

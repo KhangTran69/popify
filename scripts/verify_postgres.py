@@ -10,7 +10,8 @@ from datetime import timedelta
 from threading import Event
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, event, func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -93,6 +94,129 @@ def measure_workflow_index(isolated):
         )
 
 
+def verify_intake_contention(sessions, raw, headers):
+    """Hold real relation locks; verify bounded HTTP failure and durable retry."""
+    sqlstates = []
+    previous_override = main.app.dependency_overrides[get_db]
+
+    def bounded_session_override():
+        with sessions() as db:
+            # Test-only backstop: a regression cannot leave CI waiting indefinitely.
+            db.execute(text("SET LOCAL statement_timeout = '10s'"))
+            try:
+                yield db
+            except DBAPIError as exc:
+                sqlstates.append(getattr(exc.orig, "sqlstate", None))
+                raise
+
+    delivery_headers = {**headers, "X-Shopify-Webhook-Id": "intake-lock-probe"}
+    support_payload = {
+        "message": "Synthetic intake contention probe",
+        "request_key": "intake-lock-probe",
+    }
+    support_headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    probes = (
+        (
+            "deliveries",
+            "/webhooks/shopify/orders",
+            {"content": raw, "headers": delivery_headers},
+            Delivery,
+            Delivery.webhook_id,
+            200,
+        ),
+        (
+            "support_cases",
+            "/api/support",
+            {"json": support_payload, "headers": support_headers},
+            Case,
+            Case.request_key,
+            202,
+        ),
+    )
+    main.app.dependency_overrides[get_db] = bounded_session_override
+    try:
+        with TestClient(main.app) as client:
+            for table, path, kwargs, model, key, replay_status in probes:
+                with sessions() as holder:
+                    holder.execute(text(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+                    response = client.post(path, **kwargs)
+                    assert response.status_code == 503, response.status_code
+                    assert response.headers.get("Retry-After") == "5"
+                    assert "Database temporarily unavailable" in response.json()["detail"]
+                    assert sqlstates[-1:] == ["55P03"], sqlstates
+                    holder.rollback()
+                with sessions() as db:
+                    assert (
+                        db.scalar(
+                            select(func.count())
+                            .select_from(model)
+                            .where(key == "intake-lock-probe")
+                        )
+                        == 0
+                    )
+                assert client.post(path, **kwargs).status_code == 202
+                assert client.post(path, **kwargs).status_code == replay_status
+                with sessions() as db:
+                    assert (
+                        db.scalar(
+                            select(func.count())
+                            .select_from(model)
+                            .where(key == "intake-lock-probe")
+                        )
+                        == 1
+                    )
+        assert sqlstates == ["55P03", "55P03"], sqlstates
+    finally:
+        main.app.dependency_overrides[get_db] = previous_override
+    print("PASS: signed intake without event ID and support intake recover from bounded locks")
+
+
+def verify_observation_contention(isolated, sessions):
+    """A held relation must produce unavailable observations, then recover."""
+    sqlstates = []
+    previous_override = main.app.dependency_overrides[get_db]
+
+    def bounded_session_override():
+        with sessions() as db:
+            db.execute(text("SET LOCAL statement_timeout = '10s'"))
+            yield db
+
+    def record_error(context):
+        sqlstates.append(getattr(context.original_exception, "sqlstate", None))
+
+    main.app.dependency_overrides[get_db] = bounded_session_override
+    event.listen(isolated, "handle_error", record_error)
+    try:
+        with TestClient(main.app) as client:
+            with sessions() as holder:
+                holder.execute(text("LOCK TABLE orders IN ACCESS EXCLUSIVE MODE"))
+                response = client.get("/ready")
+                assert response.status_code == 503
+                assert response.json() == {"status": "not_ready"}
+                assert sqlstates == ["55P03"], sqlstates
+                assert client.get("/live").status_code == 200
+                holder.rollback()
+            assert client.get("/ready").json() == {"status": "ready"}
+
+            with sessions() as holder:
+                holder.execute(text("LOCK TABLE approvals IN ACCESS EXCLUSIVE MODE"))
+                response = client.get("/metrics")
+                assert response.status_code == 200
+                assert "popify_database_metrics_available 0" in response.text
+                assert "commerceops_process_uptime_seconds" in response.text
+                assert "popify_queue_oldest_due_seconds" not in response.text
+                assert sqlstates == ["55P03", "55P03"], sqlstates
+                holder.rollback()
+            recovered = client.get("/metrics")
+            assert recovered.status_code == 200
+            assert "popify_database_metrics_available 1" in recovered.text
+            assert "popify_queue_oldest_due_seconds" in recovered.text
+    finally:
+        event.remove(isolated, "handle_error", record_error)
+        main.app.dependency_overrides[get_db] = previous_override
+    print("PASS: bounded readiness and metrics queries recover after actual PostgreSQL contention")
+
+
 def run():
     if engine.dialect.name != "postgresql":
         raise RuntimeError("Run inside the Compose API container")
@@ -108,8 +232,6 @@ def run():
         Base.metadata.create_all(isolated)
         # Actual PostgreSQL snapshot sees a consistent committed version even
         # when another session commits during a poll.
-        from sqlalchemy.exc import DBAPIError
-
         with sessions() as monitor:
             configure_monitor_transaction(monitor)
             assert monitor.scalar(text("SHOW transaction_isolation")) == "repeatable read"
@@ -1087,6 +1209,8 @@ def run():
             )
             assert original.state == "ambiguous" and original.attempts == 1
 
+        verify_intake_contention(sessions, raw, headers)
+        verify_observation_contention(isolated, sessions)
         measure_workflow_index(isolated)
         print(
             "PASS: concurrent webhook duplicates, duplicate workers, first-insert/out-of-order races, conflicting support request-key reuse, repeated and conflicting approval decisions, source freshness locking, refresh/execution and retry/execution races, concurrent replacement requests, immutable reconciliation follow-ups, later evidence racing replacement execution, duplicate decision callbacks, concurrent blocker resolution/requeue, and repeated execution."

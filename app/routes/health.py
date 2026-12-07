@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import SessionLocal, get_db
+from app.db import SessionLocal, configure_monitor_transaction, get_db
 from app.metrics import render as render_process_metrics
 from app.models import (
     ActionExecution,
@@ -66,6 +66,7 @@ def metrics(request: Request, db=Depends(_metrics_session)):
     if db is not None:
         # Process metrics remain available during a database outage.
         with contextlib.suppress(Exception):
+            configure_monitor_transaction(db)
             database_metrics = render_database_metrics(db)
     body += "# TYPE popify_database_metrics_available gauge\n"
     body += f"popify_database_metrics_available {int(bool(database_metrics))}\n"
@@ -96,6 +97,7 @@ def liveness():
 @router.get("/ready")
 def readiness(db: Session = Depends(get_db)):
     try:
+        configure_monitor_transaction(db)
         for model in (
             Order,
             Delivery,
