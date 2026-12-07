@@ -7,13 +7,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm import sessionmaker
 
 from app import schema
 from app.config import settings
 from app.db import engine
+from app.identity import manage_account, managed_login, session_account
+from app.models import ActionExecution, Approval, Audit, Case
 from app.schema import ledger_is_current
+from app.services import decide_approval, execute_approved, process_support, queue_support
 from scripts.migrate import migrate
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
@@ -107,6 +111,102 @@ def verify_transactional_upgrade(target, migrations):
     print("PASS: populated ledger upgrade, failed DDL rollback and contended startup recovery")
 
 
+def verify_identity_and_execution_upgrade(target, migrations):
+    """Advance a populated 0009 ledger through the current real migration runner."""
+    legacy = [item for item in migrations if item.name < "0010_delivery_event_scope.sql"]
+    assert legacy[-1].name == "0009_operator_identity.sql"
+    sessions = sessionmaker(target, expire_on_commit=False)
+    with tempfile.TemporaryDirectory(prefix="popify-identity-upgrade-") as temporary:
+        root = Path(temporary)
+        for migration in legacy:
+            shutil.copyfile(migration, root / migration.name)
+        with patch.object(schema, "MIGRATIONS", root):
+            migrate(target)
+        with sessions() as db:
+            password = "synthetic-upgrade-only-password"
+            manage_account(db, "upgrade-reviewer", "create", role="reviewer", password=password)
+            _, revoked, wait = managed_login(db, "upgrade-reviewer", password, "synthetic-upgrade")
+            assert revoked and not wait
+            manage_account(db, "upgrade-reviewer", "revoke")
+            _, active, wait = managed_login(db, "upgrade-reviewer", password, "synthetic-upgrade")
+            assert active and not wait and revoked != active
+            case = queue_support(db, "Synthetic upgrade inquiry", None, None, "upgrade-completed")
+            case_id = case.id
+            process_support(db, case)
+            approval = db.scalar(
+                select(Approval).where(
+                    Approval.subject_type == "case", Approval.subject_id == case_id
+                )
+            )
+            approval_id = approval.id
+            decide_approval(db, approval_id, "approved", "upgrade-reviewer")
+            execute_approved(db, approval, durable=True)
+            db.commit()
+            execution_key = f"approval:{approval_id}"
+            execution = db.scalar(
+                select(ActionExecution).where(ActionExecution.idempotency_key == execution_key)
+            )
+            assert execution and execution.state == "succeeded" and execution.attempts == 1
+            evidence = approval.evidence_hash
+            queued = queue_support(
+                db, "Synthetic pending upgrade inquiry", None, None, "upgrade-queued"
+            )
+            queued_id = queued.id
+            assert not ledger_is_current(db)
+        migrate(target)
+        with target.connect() as connection, patch.object(schema, "MIGRATIONS", root):
+            assert not ledger_is_current(connection)
+            try:
+                schema.pending_migrations(connection)
+            except RuntimeError as exc:
+                assert "not a prefix" in str(exc)
+            else:
+                raise AssertionError("Older migration bundle accepted the upgraded ledger")
+        with sessions() as db:
+            assert ledger_is_current(db)
+            assert session_account(db, revoked) is None
+            assert session_account(db, active).role == "reviewer"
+            original = queue_support(
+                db, "Synthetic upgrade inquiry", None, None, "upgrade-completed"
+            )
+            assert original.id == case_id and original.status == "resolved_mock"
+            approval = db.get(Approval, approval_id)
+            assert approval.actor == "upgrade-reviewer" and approval.evidence_hash == evidence
+            execute_approved(db, approval, durable=True)
+            db.commit()
+            execution = db.scalar(
+                select(ActionExecution).where(ActionExecution.idempotency_key == execution_key)
+            )
+            assert execution.state == "succeeded" and execution.attempts == 1
+            assert (
+                db.scalar(
+                    select(func.count())
+                    .select_from(Audit)
+                    .where(
+                        Audit.entity_type == "approval",
+                        Audit.entity_id == approval_id,
+                        Audit.event == "action_execution_succeeded",
+                    )
+                )
+                == 1
+            )
+            queued = db.get(Case, queued_id)
+            assert queued.status == "queued"
+            process_support(db, queued)
+            pending = db.scalar(
+                select(Approval).where(
+                    Approval.subject_type == "case", Approval.subject_id == queued_id
+                )
+            )
+            assert pending.status == "pending" and pending.execution_status == "not_started"
+            assert not db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{pending.id}"
+                )
+            )
+    print("PASS: populated 0009 upgrade preserves revocation, approval evidence and idempotency")
+
+
 def run():
     if engine.dialect.name != "postgresql":
         raise RuntimeError("Migration verification requires PostgreSQL")
@@ -115,6 +215,7 @@ def run():
         "migration_upgrade_" + uuid.uuid4().hex,
         "migration_concurrent_" + uuid.uuid4().hex,
         "migration_rollback_" + uuid.uuid4().hex,
+        "migration_identity_upgrade_" + uuid.uuid4().hex,
     ]
     isolated_engines = []
     migrations = sorted(MIGRATIONS.glob("*.sql"))
@@ -289,6 +390,11 @@ def run():
         )
         isolated_engines.append(rollback_target)
         verify_transactional_upgrade(rollback_target, migrations)
+        identity_target = create_engine(
+            settings.database_url, connect_args={"options": f"-csearch_path={schemas[4]}"}
+        )
+        isolated_engines.append(identity_target)
+        verify_identity_and_execution_upgrade(identity_target, migrations)
         print(
             "PASS: newer and noncontiguous ledgers rejected before migration; exact compatibility required"
         )
