@@ -56,6 +56,7 @@ fi
 [[ ! -e "$work/running.gpg" ]]
 docker compose stop n8n
 docker compose exec -T api python -m scripts.verify_outage queue --key ci-n8n-restored-volume --confirm-disposable
+docker compose exec -T api python -m scripts.verify_restored_workflows --attempt-stage seed --confirm-disposable
 # Verify a private temporary copy including any stopped WAL/journal.
 # SQLite may replay a journal on that copy, never on the source volume.
 sqlite_integrity "$source"
@@ -132,12 +133,13 @@ EOF
 switched=1
 docker compose -f docker-compose.yml -f "$work/restore.yml" up -d --no-deps --force-recreate --wait --wait-timeout 120 db api
 docker compose exec -T api python -m scripts.verify_outage pending --key ci-n8n-restored-volume --confirm-disposable
+docker compose exec -T api python -m scripts.verify_restored_workflows --attempt-stage pending --confirm-disposable
 docker compose -f docker-compose.yml -f "$work/restore.yml" up -d --no-deps --force-recreate --wait --wait-timeout 180 n8n
 restored_id=$(docker compose ps -q n8n)
 actual=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/node/.n8n"}}{{.Name}}{{end}}{{end}}' "$restored_id")
 [[ "$actual" == "$volume" ]]
 docker compose exec -T api python -m scripts.verify_outage recovered --key ci-n8n-restored-volume --confirm-disposable
-docker compose exec -T api python -m scripts.verify_restored_workflows --confirm-disposable
+docker compose exec -T api python -m scripts.verify_restored_workflows --attempt-stage recovered --confirm-disposable
 # Record this actual isolated recovery's matching stack digest. A copy on
 # this CI runner is only a same-device simulation, not verified offsite custody.
 mkdir -m 700 "$work/stack-survivor" "$work/stack-health"
