@@ -11,6 +11,14 @@ _queue_wait_buckets: dict[tuple[str, float], int] = {}
 _queue_wait_sums: dict[str, float] = {}
 _queue_wait_counts: dict[str, int] = {}
 _started_at = time.time()
+_HTTP_METHODS = frozenset(
+    {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
+)
+
+
+def normalized_method(method: str) -> str:
+    """Do not create metric series or log fields from arbitrary request tokens."""
+    return method if method in _HTTP_METHODS else "OTHER"
 
 
 def inc_counter(name: str, value: float = 1.0, **labels: str) -> None:
@@ -92,6 +100,7 @@ def render() -> str:
 
 def record_request(method: str, route: str, status: int, duration_ms: float) -> None:
     """Record one handled HTTP request for the /metrics endpoint."""
+    method = normalized_method(method)
     inc_counter(
         "commerceops_http_requests_total",
         method=method,
