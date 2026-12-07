@@ -281,6 +281,8 @@ def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = 
     ).all()
     action_outcomes = {
         "succeeded": 0,
+        "blocked_prior_outcome": 0,
+        "superseded": 0,
         "retryable": 0,
         "exhausted": 0,
         "ambiguous": 0,
@@ -288,10 +290,12 @@ def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = 
         "invalid_action": 0,
     }
     for approval in pending:
-        execute_approved(db, approval)
-        if approval.execution_status in action_outcomes:
-            action_outcomes[approval.execution_status] += 1
-    db.commit()
+        # A later lock timeout or outage cannot roll back an earlier outcome.
+        execute_approved(db, approval, durable=True)
+        state = approval.execution_status
+        db.commit()
+        if state in action_outcomes:
+            action_outcomes[state] += 1
     return heartbeat(
         db,
         3,
@@ -311,6 +315,8 @@ def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = 
                 "ambiguous",
                 "evidence_changed",
                 "invalid_action",
+                "blocked_prior_outcome",
+                "superseded",
             )
         ),
     )
