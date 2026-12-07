@@ -69,10 +69,7 @@ def queue_summary(db):
         (
             "orders",
             Delivery,
-            (Delivery.status == "received")
-            | (
-                (Delivery.status == "failed") & (Delivery.attempts < settings.max_delivery_attempts)
-            ),
+            Delivery.status.in_(["received", "failed"]),
             Delivery.received_at,
             Delivery.status == "exhausted",
         ),

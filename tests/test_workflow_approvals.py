@@ -1073,3 +1073,40 @@ def test_started_checkpoint_recovery_guidance_blocks_retry():
     assert response.status_code == 200
     assert "Execution outcome not recorded" in response.text
     assert "Retrying is blocked" in response.text
+
+
+def test_persisted_action_retry_respects_reduced_budget(monkeypatch):
+    monkeypatch.setattr(settings, "max_action_attempts", 3)
+    calls = []
+
+    class Adapter:
+        def execute(self, request):
+            calls.append(request)
+            return ActionResult("retryable", "Synthetic definite non-execution")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        execute_approved(db, approval, adapter=Adapter(), durable=True)
+        assert approval.execution_status == "retryable"
+        approval.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        aid = approval.id
+
+    monkeypatch.setattr(settings, "max_action_attempts", 1)
+    with TestingSession() as db:
+        approval = db.get(Approval, aid)
+        execute_approved(db, approval, adapter=Adapter(), durable=True)
+        db.commit()
+        execution = db.scalar(select(ActionExecution))
+        assert execution.state == "exhausted" and execution.attempts == 1
+        assert approval.execution_status == "exhausted" and approval.next_attempt_at is None
+        assert len(calls) == 1
+        queue_approval_retry(db, aid, "operator")
+        execute_approved(db, approval, adapter=Adapter(), durable=True)
+        db.commit()
+        assert approval.execution_status == "exhausted"
+        assert [request.attempt for request in calls] == [1, 2]
+        assert calls[0].idempotency_key == calls[1].idempotency_key

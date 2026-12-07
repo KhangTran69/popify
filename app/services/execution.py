@@ -548,6 +548,29 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
         return
     if approval.next_attempt_at and as_utc(approval.next_attempt_at) > utcnow():
         return
+    if (
+        approval.execution_status == "retryable"
+        and execution
+        and execution.state == "retryable"
+        and execution.attempts >= settings.max_action_attempts
+    ):
+        # A reduced automatic retry budget must also apply to persisted retries.
+        # An explicit operator requeue uses "queued" and permits one new attempt.
+        execution.state = "exhausted"
+        execution.updated_at = utcnow()
+        approval.execution_status = "exhausted"
+        approval.failure_detail = execution.detail
+        approval.next_attempt_at = None
+        audit(
+            db,
+            "approval",
+            approval.id,
+            "action_execution_exhausted",
+            details={"attempt": execution.attempts, "reason": "retry_budget_reached"},
+            correlation_id=approval.supporting_facts.get("correlation_id"),
+        )
+        db.flush()
+        return
     if not execution:
         execution = ActionExecution(
             idempotency_key=key,

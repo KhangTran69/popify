@@ -596,3 +596,39 @@ def test_synthetic_shopify_event_headers_replay_and_minimized_payload(monkeypatc
         assert order.order_number == "#SYNTHETIC"
         assert "shipping_address" not in order.payload
         assert db.scalar(select(func.count()).where(Audit.event == "stale_event_ignored")) == 1
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_persisted_delivery_retry_respects_reduced_budget(monkeypatch, direct):
+    monkeypatch.setattr(settings, "max_delivery_attempts", 1)
+    with TestingSession() as db:
+        delivery = Delivery(
+            webhook_id="budget-reduced",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={"id": "budget-reduced", "created_at": "2026-01-01T00:00:00Z"},
+            status="failed",
+            attempts=1,
+            next_attempt_at=utcnow() - timedelta(seconds=1),
+        )
+        db.add(delivery)
+        db.commit()
+        delivery_id = delivery.id
+
+    headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    path = (
+        f"/api/n8n/process-delivery/{delivery_id}" if direct else "/api/n8n/process-next"
+    )
+    response = client.post(path, headers=headers)
+    assert response.status_code == 200 and response.json()["status"] == "exhausted"
+    with TestingSession() as db:
+        delivery = db.get(Delivery, delivery_id)
+        assert delivery.status == "exhausted" and delivery.attempts == 1
+        assert delivery.next_attempt_at is None
+        assert db.scalar(select(Audit).where(Audit.event == "delivery_retry_budget_exhausted"))
+        assert not db.scalar(select(Order).where(Order.external_id == "budget-reduced"))
+        # The existing admin retry transition permits one explicitly queued attempt.
+        delivery.status = "received"
+        db.commit()
+        assert process_delivery(db, delivery_id)["status"] == "processed"
+        assert delivery.attempts == 2

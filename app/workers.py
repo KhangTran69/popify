@@ -24,10 +24,7 @@ def process_next_delivery(db):
         select(Delivery)
         .where(
             or_(Delivery.next_attempt_at.is_(None), Delivery.next_attempt_at <= utcnow()),
-            (Delivery.status == "received")
-            | (
-                (Delivery.status == "failed") & (Delivery.attempts < settings.max_delivery_attempts)
-            ),
+            Delivery.status.in_(["received", "failed"]),
         )
         .order_by(Delivery.id)
         .with_for_update(skip_locked=True)
