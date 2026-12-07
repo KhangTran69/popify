@@ -55,6 +55,7 @@ class Delivery(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    __table_args__ = (Index("ix_deliveries_event_scope", "shop_domain", "topic", "event_id", "id"),)
 
 
 class Case(Base):

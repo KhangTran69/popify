@@ -4,6 +4,9 @@ The HTTPS TestClient models secure cookies, not a real TLS network connection.
 Run only on an explicitly disposable database; each run owns a unique schema.
 """
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -326,6 +329,56 @@ def verify_delayed_scan_contention(sessions):
     print(
         "PASS: competing delayed scans report only their own inserts and skip an order being fulfilled"
     )
+
+
+def verify_signed_event_contention(sessions):
+    """Two different signed bodies racing for one scoped event cannot both enter."""
+    identity = "ci-event-contention"
+    shop = settings.shopify_store_domain or "demo.myshopify.com"
+    timestamp = utcnow().isoformat()
+
+    def send(index):
+        raw = json.dumps({"id": f"{identity}-{index}", "updated_at": timestamp}).encode()
+        signature = base64.b64encode(
+            hmac.new(settings.shopify_webhook_secret.encode(), raw, hashlib.sha256).digest()
+        ).decode()
+        with TestClient(main.app, base_url="https://testserver") as client:
+            return client.post(
+                "/webhooks/shopify/orders",
+                content=raw,
+                headers={
+                    "X-Shopify-Hmac-SHA256": signature,
+                    "X-Shopify-Webhook-Id": f"{identity}-{index}",
+                    "X-Shopify-Event-Id": identity,
+                    "X-Shopify-Shop-Domain": shop,
+                    "X-Shopify-Topic": "orders/create",
+                },
+            ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(send, range(2)))
+    assert sorted(results) == [202, 409], results
+    with sessions() as db:
+        rows = list(db.scalars(select(Delivery).where(Delivery.event_id == identity)))
+        assert len(rows) == 1 and rows[0].status == "received"
+        conflicts = list(
+            db.scalars(
+                select(Audit).where(
+                    Audit.entity_type == "delivery",
+                    Audit.entity_id == rows[0].id,
+                    Audit.event == "event_id_conflict",
+                )
+            )
+        )
+        assert len(conflicts) == 1
+        delivery_id = rows[0].id
+    with TestClient(main.app, base_url="https://testserver") as client:
+        response = client.post(
+            f"/api/n8n/process-delivery/{delivery_id}",
+            headers={"X-N8N-Secret": settings.n8n_webhook_secret},
+        )
+        assert response.json()["status"] == "processed"
+    print("PASS: competing signed event bodies preserve one accepted delivery and conflict audit")
 
 
 def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer_token):
@@ -894,6 +947,7 @@ def run():
             verify_support_batches(sessions)
             verify_worker_lock_contention(sessions)
             verify_delayed_scan_contention(sessions)
+            verify_signed_event_contention(sessions)
             verify_recovery(sessions, admin, support, support_token, reviewer, reviewer_token)
             cookie = reviewer.cookies.get("session")
             assert (

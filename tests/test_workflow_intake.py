@@ -630,3 +630,40 @@ def test_persisted_delivery_retry_respects_reduced_budget(monkeypatch, direct):
         db.commit()
         assert process_delivery(db, delivery_id)["status"] == "processed"
         assert delivery.attempts == 2
+
+
+def test_event_identity_rejects_conflicting_payload_under_new_delivery_id(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    original = {
+        "id": "event-original",
+        "name": "#ORIGINAL",
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+
+    def send(payload, delivery, topic="orders/create"):
+        raw = json.dumps(payload).encode()
+        return client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": sig(raw),
+                "X-Shopify-Webhook-Id": delivery,
+                "X-Shopify-Event-Id": "event-identity",
+                "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                "X-Shopify-Topic": topic,
+            },
+        )
+
+    assert send(original, "event-first").status_code == 202
+    changed = {**original, "id": "event-conflict", "updated_at": "2026-01-02T00:00:00Z"}
+    assert send(changed, "event-second").status_code == 409
+    assert send(original, "event-redelivery").status_code == 202
+    assert send(changed, "event-other-topic", "orders/updated").status_code == 202
+    with TestingSession() as db:
+        deliveries = list(db.scalars(select(Delivery).order_by(Delivery.id)))
+        assert len(deliveries) == 3
+        assert db.scalar(select(func.count()).where(Audit.event == "event_id_conflict")) == 1
+        for delivery in deliveries:
+            assert process_delivery(db, delivery.id)["status"] == "processed"
+        assert db.scalar(select(func.count()).select_from(Order)) == 2

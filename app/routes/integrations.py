@@ -1,5 +1,6 @@
 """Shopify intake webhooks and n8n worker endpoints."""
 
+import hashlib
 import json
 from typing import Annotated
 
@@ -14,7 +15,7 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -97,6 +98,41 @@ def acknowledge_existing_delivery(db, existing, *, shop, topic, event_id, payloa
     return JSONResponse({"received": True, "duplicate": True}, status_code=200)
 
 
+def validate_event_replay(db, shop, topic, event_id, payload):
+    """Bind a nonempty event identity to its first accepted minimized body.
+
+    Different delivery IDs still retain independent delivery receipts. The
+    event scope includes the shop and topic; headers alone are not signed.
+    """
+    if not event_id:
+        return
+    if db.get_bind().dialect.name == "postgresql":
+        bound_worker_lock_wait(db)
+        identity = json.dumps(["shopify-event", shop, topic, event_id]).encode()
+        lock_key = int.from_bytes(hashlib.sha256(identity).digest()[:8], "big", signed=True)
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+    first = db.scalar(
+        select(Delivery)
+        .where(
+            Delivery.shop_domain == shop,
+            Delivery.topic == topic,
+            Delivery.event_id == event_id,
+        )
+        .order_by(Delivery.id)
+        .limit(1)
+    )
+    if first is None:
+        return
+    try:
+        matches = minimized_order_payload(first.payload) == payload
+    except (ValueError, TypeError, UnicodeError):
+        matches = False
+    if not matches:
+        audit(db, "delivery", first.id, "event_id_conflict", correlation_id=first.webhook_id)
+        db.commit()
+        raise HTTPException(409, "Event ID already associated with different order input")
+
+
 @router.post("/webhooks/shopify/orders")
 def shopify_order(
     request: Request,
@@ -147,6 +183,7 @@ def shopify_order(
         return acknowledge_existing_delivery(
             db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
         )
+    validate_event_replay(db, shop, topic, event_id, payload)
     delivery = Delivery(
         webhook_id=webhook_id,
         event_id=event_id,
