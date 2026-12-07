@@ -36,3 +36,31 @@ groups:
           severity: warning
         annotations:
           summary: Eligible work remains overdue; inspect the queue and worker activity.
+      - alert: PopifyWorkerAttention
+        expr: 'popify_worker_attention{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Worker poll is stale or last recent poll failed; inspect private n8n logs.
+      - alert: PopifyRecoveryAttention
+        expr: 'popify_recovery_attention_items{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Uncertain or started execution needs reconciliation; never blindly replay.
+      - alert: PopifyQueueExhausted
+        expr: 'popify_queue_exhausted_items{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Work has exhausted retries; inspect recovery before retrying.
+      - alert: PopifyDispatchFailures
+        expr: 'increase(popify_dispatch_attempts_total{job="popify-api",outcome="failed"}[5m]) > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Optional wake-up dispatch failed; scheduled polling remains the durable path.
