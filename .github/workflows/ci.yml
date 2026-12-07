@@ -28,7 +28,7 @@ jobs:
       - run: python -m pytest -q --cov
       - run: python -m scripts.validate_workflows
       - run: python -m scripts.validate_workflow_contract
-      - run: node --test scripts/test_n8n_retention.cjs
+      - run: node --test scripts/test_n8n_retention.cjs scripts/test_n8n_workflows.cjs
 
   static-checks:
     runs-on: ubuntu-latest
@@ -149,6 +149,10 @@ jobs:
       # Pause scheduled consumers so the targeted sequential benchmark owns its queue.
       - name: Pause scheduled n8n workers for isolated measurement
         run: docker compose stop n8n
+      - name: Verify interrupted n8n workflow publication in the stopped disposable volume
+        run: >-
+          docker compose run --rm --no-deps -e POPIFY_CONFIRM_DISPOSABLE=1
+          --entrypoint node n8n /commerceops-scripts/verify_n8n_workflow_update.cjs
       - name: Benchmark signed intake and PostgreSQL queue processing
         run: >-
           docker compose exec -T -e POPIFY_BENCHMARK_COMMIT=${GITHUB_SHA} api
