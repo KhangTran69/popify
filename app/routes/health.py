@@ -62,10 +62,14 @@ def _metrics_session(request: Request):
 def metrics(request: Request, db=Depends(_metrics_session)):
     """Prometheus scrape endpoint; aggregates only, no request identifiers."""
     body = render_process_metrics()
+    database_metrics = ""
     if db is not None:
         # Process metrics remain available during a database outage.
         with contextlib.suppress(Exception):
-            body += render_database_metrics(db)
+            database_metrics = render_database_metrics(db)
+    body += "# TYPE popify_database_metrics_available gauge\n"
+    body += f"popify_database_metrics_available {int(bool(database_metrics))}\n"
+    body += database_metrics
     return Response(content=body, media_type=PROM_CONTENT_TYPE)
 
 
