@@ -118,3 +118,20 @@ def test_external_ai_support_uses_scheduled_polling_only(monkeypatch):
     monkeypatch.setattr(settings, "preview_mode", False)
     monkeypatch.setattr(settings, "llm_mode", "openai")
     assert not dispatch.notify(BackgroundTasks(), "support")
+
+
+def test_abandoned_background_notice_can_be_replaced(monkeypatch):
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+    now = [100.0]
+    calls = []
+    monkeypatch.setattr(dispatch.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(dispatch, "_post", calls.append)
+    abandoned = BackgroundTasks()
+    assert dispatch.notify(abandoned, "orders")
+    now[0] += dispatch.PENDING_LEASE_SECONDS + 1
+    replacement = BackgroundTasks()
+    assert dispatch.notify(replacement, "orders")
+    asyncio.run(abandoned())
+    asyncio.run(replacement())
+    assert calls == ["orders"]
