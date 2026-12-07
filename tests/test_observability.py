@@ -112,3 +112,60 @@ def test_metrics_never_exports_stored_data_even_when_seeded():
 
 def test_label_escaping_is_safe():
     assert _line("m", 1, {"k": 'a"b\\c'}) == 'm{k="a\\"b\\\\c"} 1'
+
+
+def test_queue_metrics_distinguish_eligible_work_from_scheduled_retries():
+    from datetime import timedelta
+
+    from app.models import Case, Delivery, utcnow
+    from tests.conftest import TestingSession
+
+    now = utcnow()
+    with TestingSession() as db:
+        db.add(
+            Delivery(
+                webhook_id="old-due-delivery",
+                topic="orders/create",
+                shop_domain="metrics.myshopify.com",
+                payload={"id": "synthetic"},
+                status="received",
+                received_at=now - timedelta(seconds=180),
+            )
+        )
+        db.add(
+            Case(
+                message="Synthetic future retry",
+                status="failed",
+                created_at=now - timedelta(seconds=600),
+                next_attempt_at=now + timedelta(seconds=600),
+            )
+        )
+        db.commit()
+
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    body = response.text
+    assert "popify_database_metrics_available 1" in body
+    assert 'popify_queue_due_items{queue="orders"} 1.0' in body
+    assert 'popify_queue_due_items{queue="support"} 0.0' in body
+    assert 'popify_queue_oldest_due_seconds{queue="support"} 0.0' in body
+    assert 'popify_queue_oldest_due_seconds{queue="actions"} 0.0' in body
+    age = next(
+        line
+        for line in body.splitlines()
+        if line.startswith('popify_queue_oldest_due_seconds{queue="orders"} ')
+    )
+    assert float(age.rsplit(" ", 1)[1]) >= 180
+
+
+def test_metrics_report_query_failure_without_false_empty_queue(monkeypatch):
+    def fail(_db):
+        raise RuntimeError("synthetic database failure")
+
+    monkeypatch.setattr("app.routes.health.render_database_metrics", fail)
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert "popify_database_metrics_available 0" in response.text
+    assert "commerceops_process_uptime_seconds" in response.text
+    assert "popify_queue_oldest_due_seconds" not in response.text
+    assert "synthetic database failure" not in response.text
