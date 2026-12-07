@@ -71,9 +71,9 @@ def verify_stack(root, digest):
     root = Path(root)
     private_dir(root)
     path = root / "stack.json"
-    if not valid_digest(digest) or read_digest(path, maximum_bytes=LIMIT)["sha256"] != digest:
+    if not valid_digest(digest):
         raise ValueError("Stack catalog differs from independent digest")
-    data = load_private(path, LIMIT)
+    data = load_private(path, LIMIT, expected_sha256=digest)
     if (
         not isinstance(data, dict)
         or set(data)
