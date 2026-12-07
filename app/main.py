@@ -12,16 +12,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.config import settings
+from app.config import settings, validate_runtime_configuration
 from app.db import engine
 from app.integrations import verify_shopify  # noqa: F401 - historical public compatibility export
 from app.metrics import normalized_method, record_request
 from app.routes import accounts, console, demo, health, integrations
 from app.routes.deps import csrf
+from app.schema import ledger_is_current
 from app.security import RequestBodyLimitMiddleware
 from app.templating import templates
 
@@ -61,50 +62,24 @@ log = logging.getLogger("commerceops")
 
 @asynccontextmanager
 async def lifespan(app):
-    environment = os.environ.get("POPIFY_ENV", "production").lower()
-    if not settings.preview_mode and environment not in {"development", "production"}:
-        raise RuntimeError("POPIFY_ENV must be development or production.")
-    if not settings.preview_mode and environment == "production":
-        if not settings.managed_identity or engine.dialect.name != "postgresql":
-            raise RuntimeError("Production requires managed operator identity and PostgreSQL.")
-        if settings.shopify_webhook_secret and not settings.shopify_store_domain:
-            raise RuntimeError("Production Shopify intake requires a store allowlist.")
-        if settings.llm_mode == "openai" and not settings.allow_external_ai:
-            raise RuntimeError("External AI processing requires explicit configuration approval.")
-        required = {
-            "APP_SECRET": settings.app_secret,
-            "N8N_WEBHOOK_SECRET": settings.n8n_webhook_secret,
-            "N8N_ENCRYPTION_KEY": os.environ.get("N8N_ENCRYPTION_KEY", ""),
-        }
-        placeholders = {
-            "local-development-secret-change-me",
-            "change-me-in-real-use",
-            "replace-with-a-random-url-safe-password",
-            "demo-change-me",
-            "local-demo-secret",
-            "replace-with-random-key-before-sharing",
-        }
-        missing = [name for name, value in required.items() if not value or value in placeholders]
-        if missing:
-            raise RuntimeError(
-                "Production requires non-placeholder values for: " + ", ".join(missing)
-            )
-        minimum_lengths = {
-            "APP_SECRET": (settings.app_secret, 32),
-            "N8N_WEBHOOK_SECRET": (settings.n8n_webhook_secret, 32),
-            "N8N_ENCRYPTION_KEY": (os.environ.get("N8N_ENCRYPTION_KEY", ""), 32),
-        }
-        weak = [name for name, (value, minimum) in minimum_lengths.items() if len(value) < minimum]
-        if weak:
-            raise RuntimeError("Production values are too short for: " + ", ".join(weak))
-        if len(set(required.values())) != len(required):
-            raise RuntimeError(
-                "Production application, worker and n8n encryption secrets must be distinct."
-            )
-        if os.environ.get("COOKIE_SECURE", "false").lower() != "true":
-            raise RuntimeError("COOKIE_SECURE=true is required in production.")
+    validate_runtime_configuration(settings, engine.dialect.name, os.environ)
     with engine.connect() as connection:
         connection.execute(select(1))
+        if (
+            settings.managed_identity
+            and not settings.preview_mode
+            and engine.dialect.name == "postgresql"
+        ):
+            try:
+                current = ledger_is_current(connection)
+            except SQLAlchemyError:
+                raise RuntimeError(
+                    "Cannot verify the database migration ledger at API startup."
+                ) from None
+            if not current:
+                raise RuntimeError(
+                    "Database migration ledger does not match the application bundle."
+                )
     yield
 
 

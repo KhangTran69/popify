@@ -33,7 +33,11 @@ def get_db():
         db.close()
 
 
-def bound_worker_lock_wait(db):
-    """Limit database lock contention per worker transaction, not provider runtime."""
+def bound_transaction_lock_wait(db):
+    """Limit database lock contention per transaction, not statement runtime."""
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SET LOCAL lock_timeout = '3s'"))
+
+
+# Existing worker call sites share the same transaction-local policy.
+bound_worker_lock_wait = bound_transaction_lock_wait

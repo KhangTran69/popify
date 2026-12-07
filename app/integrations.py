@@ -9,6 +9,7 @@ import re
 import httpx
 
 from app.config import settings
+from app.privacy import valid_text_fields
 from app.security import secure_equal
 
 
@@ -21,6 +22,19 @@ def verify_shopify(raw: bytes, signature: str | None) -> bool:
     return secure_equal(digest, signature)
 
 
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def reject_json_constant(_value):
+    raise ValueError("Nonstandard JSON constant")
+
+
 def _minimize_customer_message(message: str) -> str:
     """Remove common direct identifiers before optional external model processing."""
     text = re.sub(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", "[email]", message)
@@ -29,8 +43,20 @@ def _minimize_customer_message(message: str) -> str:
     return text[:4000]
 
 
+def external_classifier_allowed():
+    """Require explicit data-processing permission at every invocation."""
+    return bool(
+        not settings.preview_mode
+        and settings.allow_external_ai
+        and settings.llm_mode == "openai"
+        and settings.openai_api_key
+    )
+
+
 def generate_support_content(message, order_facts, policies):
     """Call OpenAI Responses API with untrusted customer text isolated as user input."""
+    if not external_classifier_allowed():
+        raise PermissionError("External classification is not authorized")
     allowed = ["order_status", "cancellation", "refund", "damaged_item", "other"]
     safe_openers = ["Thanks for contacting us.", "Thanks for reaching out."]
     schema = {
@@ -71,9 +97,13 @@ def generate_support_content(message, order_facts, policies):
             "max_output_tokens": 500,
         },
         timeout=20.0,
+        trust_env=False,
+        follow_redirects=False,
     )
     response.raise_for_status()
     body = response.json()
+    if not isinstance(body, dict) or body.get("status") != "completed":
+        raise ValueError("Incomplete structured triage response")
     text = "".join(
         part.get("text", "")
         for item in body.get("output", [])
@@ -81,12 +111,29 @@ def generate_support_content(message, order_facts, policies):
         for part in item.get("content", [])
         if part.get("type") == "output_text"
     )
-    result = json.loads(text)
-    category = result.get("category")
-    confidence = max(0, min(100, int(result.get("confidence", 0))))
-    opener = result.get("draft")
-    if category not in allowed or opener not in safe_openers:
-        raise ValueError("invalid structured triage response")
-    missing = str(result.get("missing_info", ""))[:500]
+    result = json.loads(
+        text, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant
+    )
+    if not isinstance(result, dict) or set(result) != {
+        "category",
+        "confidence",
+        "draft",
+        "missing_info",
+    }:
+        raise ValueError("Invalid structured triage response")
+    category = result["category"]
+    confidence = result["confidence"]
+    opener = result["draft"]
+    missing = result["missing_info"]
+    if (
+        category not in allowed
+        or opener not in safe_openers
+        or not isinstance(confidence, int)
+        or isinstance(confidence, bool)
+        or not 0 <= confidence <= 100
+        or not isinstance(missing, str)
+        or not valid_text_fields(missing)
+    ):
+        raise ValueError("Invalid structured triage response")
     grounded_draft = f"{opener} {order_facts} {policies[category]}"
-    return category, confidence, grounded_draft, missing
+    return category, confidence, grounded_draft, missing[:500]

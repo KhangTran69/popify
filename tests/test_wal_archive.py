@@ -86,3 +86,56 @@ def test_wal_receipt_duplicate_fields_rejected(tmp_path):
     path.chmod(0o600)
     with pytest.raises(ValueError, match="Duplicate archive metadata"):
         inspect_entry(root, name)
+
+
+def test_wal_restore_rejects_transient_ciphertext_before_decryption(tmp_path, monkeypatch):
+    import hashlib
+    import json
+    from contextlib import contextmanager
+
+    from scripts import wal_archive
+
+    root, target = tmp_path / "wal", tmp_path / "restored"
+    name = "000000010000000000000001"
+    for folder in (root, target):
+        folder.mkdir(mode=0o700)
+    entry = root / name
+    entry.mkdir(mode=0o700)
+    path = entry / "segment.gpg"
+    ciphertext = b"synthetic ciphertext"
+    path.write_bytes(ciphertext)
+    path.chmod(0o600)
+    digest = hashlib.sha256(ciphertext).hexdigest()
+    receipt = {
+        "version": 1,
+        "name": name,
+        "recipient": "A" * 40,
+        "source": {"bytes": 1, "sha256": "1" * 64},
+        "ciphertext": {"bytes": len(ciphertext), "sha256": digest},
+    }
+    receipt_path = entry / "receipt.json"
+    receipt_path.write_text(json.dumps(receipt))
+    receipt_path.chmod(0o600)
+    reader = wal_archive.private_reader
+    calls = []
+
+    @contextmanager
+    def substituted(candidate):
+        if candidate != path:
+            with reader(candidate) as opened:
+                yield opened
+            return
+        path.write_bytes(b"x" * len(ciphertext))
+        try:
+            with reader(candidate) as opened:
+                yield opened
+        finally:
+            path.write_bytes(ciphertext)
+
+    monkeypatch.setattr(wal_archive, "private_reader", substituted)
+    monkeypatch.setattr(wal_archive, "command", lambda *a, **k: calls.append(a))
+    with pytest.raises(ValueError, match="verified receipt"):
+        restore(root, name, target / name, digest)
+    assert not calls
+    assert list(target.iterdir()) == []
+    assert inspect_entry(root, name) == receipt

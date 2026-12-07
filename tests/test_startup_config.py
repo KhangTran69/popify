@@ -1,0 +1,90 @@
+"""Startup security checks are shared by the application and container migrator."""
+
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings, validate_runtime_configuration
+from scripts import migrate
+
+ENV = {
+    "POPIFY_ENV": "production",
+    "COOKIE_SECURE": "true",
+    "N8N_ENCRYPTION_KEY": "synthetic-config-encryption-key-32-characters",
+}
+
+
+def configuration(**changes):
+    values = {
+        "managed_identity": True,
+        "preview_mode": False,
+        "app_secret": "synthetic-config-application-secret-32-characters",
+        "n8n_webhook_secret": "synthetic-config-worker-secret-32-characters",
+        "shopify_webhook_secret": "",
+        "shopify_store_domain": "",
+        "shopify_admin_token": "",
+        "openai_api_key": "",
+        "llm_mode": "mock",
+        "allow_external_ai": False,
+    }
+    return Settings(**{**values, **changes})
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://localhost:0",
+        "https://localhost\\invalid",
+        "https://local\x00host",
+        "https://local\x7fhost",
+        "https://localhost:65536",
+        "https://synthetic-secret@localhost",
+    ],
+)
+def test_operator_origin_rejects_ambiguous_input(origin):
+    with pytest.raises(ValidationError) as error:
+        Settings(operator_origin=origin)
+    assert "synthetic-secret" not in str(error.value)
+
+
+def test_operator_origin_canonicalizes_valid_https():
+    assert Settings(operator_origin="https://LOCALHOST:443").operator_origin == "https://localhost"
+    assert Settings(operator_origin="https://[::1]:8444").operator_origin == "https://[::1]:8444"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"shopify_webhook_secret": "synthetic-config-worker-secret-32-characters"},
+        {"shopify_admin_token": "synthetic-config-application-secret-32-characters"},
+        {"openai_api_key": "synthetic-config-encryption-key-32-characters"},
+        {"shopify_webhook_secret": "synthetic-same-key", "openai_api_key": "synthetic-same-key"},
+    ],
+)
+def test_production_integration_credentials_must_be_distinct(changes):
+    with pytest.raises(RuntimeError, match="distinct") as error:
+        validate_runtime_configuration(
+            configuration(shopify_store_domain="demo.myshopify.com", **changes),
+            "postgresql",
+            ENV,
+        )
+    for secret in changes.values():
+        assert secret not in str(error.value)
+
+
+def test_startup_validates_before_migration(monkeypatch):
+    config = configuration()
+    monkeypatch.setattr(migrate, "settings", config)
+    for key, value in ENV.items():
+        monkeypatch.setenv(key, value)
+    target = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    calls = []
+    monkeypatch.setattr(migrate, "migrate", lambda db: calls.append(db))
+    monkeypatch.setenv("COOKIE_SECURE", "false")
+    with pytest.raises(RuntimeError, match="COOKIE_SECURE"):
+        migrate.migrate_for_startup(target)
+    assert not calls
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    migrate.migrate_for_startup(target)
+    assert calls == [target]

@@ -548,3 +548,106 @@ def test_conflicting_definite_reconciliation_is_visible_and_can_be_resolved():
             )
             == 3
         )
+
+
+def test_old_reconciliation_replay_cannot_release_blocked_replacement():
+    token = sign_in()
+    original_id = make_ambiguous_approval(2501)
+    url = f"/approvals/{original_id}/reconcile"
+    first = {
+        "csrf_token": token,
+        "outcome": "confirmed_not_executed",
+        "explanation": "The first review found no completed action.",
+        "reference": "SYNTH-FIRST-2501",
+        "observed_revision": "0",
+    }
+    assert client.post(url, data=first, follow_redirects=False).status_code == 303
+    with TestingSession() as db:
+        replacement = refresh_approval(db, original_id, "operator")
+        replacement_id = replacement.id
+        decide_approval(db, replacement_id, "approved", "operator")
+
+    conflict = {
+        **first,
+        "outcome": "confirmed_completed",
+        "explanation": "A second review found contradictory completion evidence.",
+        "reference": "SYNTH-SECOND-2501",
+    }
+    # Contradictory evidence from a previously opened form remains auditable.
+    assert client.post(url, data=conflict, follow_redirects=False).status_code == 303
+    assert client.post(url, data=conflict, follow_redirects=False).status_code == 303
+    old = client.post(url, data=first, follow_redirects=False)
+    assert old.status_code == 409
+    assert "already in history" in old.text
+    browser_error = client.post(
+        url,
+        data=first,
+        headers={"Accept": "text/html"},
+        follow_redirects=False,
+    )
+    assert browser_error.status_code == 409
+    assert 'tabindex="-1" data-focus-on-load' in browser_error.text
+    assert f'href="/approvals/{original_id}#approval-actions"' in browser_error.text
+    assert "Review current approval" in browser_error.text
+    fresh = {
+        **first,
+        "explanation": "Independent review of the conflicting records confirms non-execution.",
+        "reference": "SYNTH-THIRD-2501",
+    }
+    assert client.post(url, data=fresh, follow_redirects=False).status_code == 409
+
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        assert original.execution_status == "disputed"
+        assert (
+            db.scalar(
+                select(func.count(ExecutionReconciliation.id)).where(
+                    ExecutionReconciliation.approval_id == original_id
+                )
+            )
+            == 2
+        )
+        replacement = db.get(Approval, replacement_id)
+        execute_approved(db, replacement, durable=True)
+        db.commit()
+        assert replacement.execution_status == "blocked_prior_outcome"
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{replacement_id}"
+                )
+            )
+            is None
+        )
+
+    page = client.get(f"/approvals/{original_id}")
+    assert 'name="observed_revision" value="2"' in page.text
+    assert (
+        client.post(
+            url, data={**fresh, "observed_revision": "2"}, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    # Even a fresh form cannot use an identical historical assertion to change state.
+    assert (
+        client.post(
+            url, data={**conflict, "observed_revision": "3"}, follow_redirects=False
+        ).status_code
+        == 409
+    )
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        assert original.execution_status == "reconciled_not_executed"
+        queue_approval_retry(db, replacement_id, "operator")
+        replacement = db.get(Approval, replacement_id)
+        execute_approved(db, replacement, durable=True)
+        db.commit()
+        assert replacement.execution_status == "succeeded" and replacement.attempts == 1
+        assert (
+            db.scalar(
+                select(func.count(ExecutionReconciliation.id)).where(
+                    ExecutionReconciliation.approval_id == original_id
+                )
+            )
+            == 3
+        )

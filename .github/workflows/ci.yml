@@ -28,7 +28,7 @@ jobs:
       - run: python -m pytest -q --cov
       - run: python -m scripts.validate_workflows
       - run: python -m scripts.validate_workflow_contract
-      - run: node --test scripts/test_n8n_retention.cjs
+      - run: node --test scripts/test_n8n_retention.cjs scripts/test_n8n_workflows.cjs
 
   static-checks:
     runs-on: ubuntu-latest
@@ -109,6 +109,8 @@ jobs:
           APP_SECRET: synthetic-ci-only-app-secret-32-characters
           N8N_WEBHOOK_SECRET: synthetic-ci-only-worker-secret-32-characters
           N8N_ENCRYPTION_KEY: synthetic-ci-only-encryption-key-32-characters
+          SHOPIFY_WEBHOOK_SECRET: synthetic-ci-only-shopify-signature-secret
+          SHOPIFY_STORE_DOMAIN: demo.myshopify.com
         run: python -m scripts.verify_production_identity
 
   postgres-pitr:
@@ -147,6 +149,10 @@ jobs:
       # Pause scheduled consumers so the targeted sequential benchmark owns its queue.
       - name: Pause scheduled n8n workers for isolated measurement
         run: docker compose stop n8n
+      - name: Verify interrupted n8n workflow publication in the stopped disposable volume
+        run: >-
+          docker compose run --rm --no-deps -e POPIFY_CONFIRM_DISPOSABLE=1
+          --entrypoint node n8n /commerceops-scripts/verify_n8n_workflow_update.cjs
       - name: Benchmark signed intake and PostgreSQL queue processing
         run: >-
           docker compose exec -T -e POPIFY_BENCHMARK_COMMIT=${GITHUB_SHA} api
@@ -381,6 +387,25 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/popify-browser" --no-audit --no-fund --ignore-scripts playwright@1.51.1 axe-core@4.10.3
           "$RUNNER_TEMP/popify-browser/node_modules/.bin/playwright" install chromium
+      - name: Seed synthetic stale inquiry order context
+        run: |
+          docker compose -f docker-compose.yml -f deploy/staging.compose.yml exec -T api python - <<'PY'
+          from datetime import timedelta
+          from app.db import SessionLocal
+          from app.models import Order, utcnow
+          from app.services import create_support_case, normalize_order
+          now = utcnow()
+          with SessionLocal() as db:
+              order = Order(**normalize_order({"id": "stale-match-ci", "name": "#STALE-MATCH-CI", "email": "original@example.test", "total_price": "12.34", "created_at": now.isoformat(), "updated_at": now.isoformat()}))
+              db.add(order)
+              db.flush()
+              case = create_support_case(db, "Synthetic stale link inquiry", "#STALE-MATCH-CI", "original@example.test")
+              assert case.order_id == order.id
+              order.email = "changed@example.test"
+              order.total = "98.76"
+              order.source_updated_at = now + timedelta(seconds=1)
+              db.commit()
+          PY
       - name: Verify managed role browser journeys
         run: POPIFY_BROWSER_MODULES="$RUNNER_TEMP/popify-browser" node scripts/verify_managed_browser.mjs
       - name: Verify managed browser business and audit records

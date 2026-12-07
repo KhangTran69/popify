@@ -3,7 +3,7 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
@@ -99,6 +99,38 @@ def create_approval_with_status(db, kind, subject_type, subject_id, action, fact
     return approval, True
 
 
+def find_matching_order(db, order_ref, email, *, shop):
+    """Return facts only for one exact reference and email in the selected shop."""
+    if not order_ref or not email:
+        return None
+    matches = list(
+        db.scalars(
+            select(Order)
+            .where(
+                (Order.order_number == order_ref) | (Order.external_id == order_ref),
+                func.lower(Order.email) == email.strip().lower(),
+                Order.shop_domain == shop,
+            )
+            .execution_options(populate_existing=True)
+            .limit(2)
+        )
+    )
+    return matches[0] if len(matches) == 1 else None
+
+
+def verified_linked_order(db, case):
+    """Revalidate an existing link; never silently attach a different order."""
+    if not case.order_id:
+        return None
+    linked = db.get(Order, case.order_id)
+    if linked is None or (
+        settings.shopify_store_domain and linked.shop_domain != settings.shopify_store_domain
+    ):
+        return None
+    match = find_matching_order(db, case.order_ref, case.customer_email, shop=linked.shop_domain)
+    return match if match is not None and match.id == linked.id else None
+
+
 def current_approval_facts(db, approval):
     """Build the current source facts relevant to this approval's action."""
     facts = approval.supporting_facts or {}
@@ -106,7 +138,7 @@ def current_approval_facts(db, approval):
         case = db.get(Case, approval.subject_id)
         if not case:
             return None
-        order = db.get(Order, case.order_id) if case.order_id else None
+        order = verified_linked_order(db, case)
         category = case.category
         policy = settings.store_policies.get(category)
         if not policy:
@@ -227,6 +259,9 @@ def approval_freshness_differences(db, approval):
         return differences
 
     if approval.subject_type == "case":
+        case = db.get(Case, approval.subject_id)
+        if case and case.order_id and current.get("order_id") is None:
+            differences.append("The linked order no longer matches the verified inquiry identity.")
         required: tuple[str, ...] = (
             "order_number",
             "order_id",
@@ -405,7 +440,18 @@ def replacement_approval_facts(db, approval, actor):
     facts = approval.supporting_facts or {}
     if approval.subject_type == "case":
         case = db.get(Case, approval.subject_id)
-        order = db.get(Order, case.order_id) if case.order_id else None
+        order = verified_linked_order(db, case)
+        if case.order_id and order is None:
+            case.order = None
+            case.order_id = None
+            audit(
+                db,
+                "case",
+                case.id,
+                "support_order_link_invalidated",
+                actor,
+                correlation_id=case.correlation_id or facts.get("correlation_id"),
+            )
         category = case.category
         if approval.kind == "exception":
             if category not in ("refund", "cancellation"):
@@ -443,6 +489,7 @@ def replacement_approval_facts(db, approval, actor):
             details={"previous_approval_id": approval.id},
             correlation_id=case.correlation_id or facts.get("correlation_id"),
         )
+        db.flush()
         current = current_approval_facts(db, approval)
         current["draft"] = draft
         current["missing_info"] = missing

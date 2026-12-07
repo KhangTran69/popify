@@ -22,6 +22,7 @@ from app.identity import manage_account, managed_login, session_account
 from app.models import (
     ActionExecution,
     Approval,
+    Audit,
     Case,
     Delivery,
     ExecutionReconciliation,
@@ -34,6 +35,7 @@ from app.preview_scenarios import (
     unresolved_related_approvals,
 )
 from app.recovery import recovery_counts, recovery_page
+from app.routes.integrations import scan_delayed
 from app.services import (
     SupportRequestKeyConflict,
     approval_freshness_differences,
@@ -160,6 +162,37 @@ def run():
         print(
             "PASS: read-only repeatable monitor snapshot and bounded PostgreSQL relation lock timeout"
         )
+        # Hold a real PostgreSQL relation lock on a table used by workflow 03.
+        # Its bounded failure must be committed to the independent audit table.
+        with sessions() as holder, sessions() as worker:
+            holder.execute(text("LOCK TABLE approvals IN ACCESS EXCLUSIVE MODE"))
+            try:
+                scan_delayed([settings.n8n_webhook_secret], worker)
+                raise AssertionError("Exception worker unexpectedly acquired held table lock")
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "55P03"
+            with sessions() as observer:
+                event = observer.scalar(
+                    select(Audit)
+                    .where(Audit.entity_type == "workflow", Audit.entity_id == 3)
+                    .order_by(Audit.id.desc())
+                    .limit(1)
+                )
+                assert event.event == "work_failed"
+                assert event.details == {
+                    "status": "unavailable",
+                    "reason": "database_lock_timeout",
+                }
+            holder.rollback()
+            scan_delayed([settings.n8n_webhook_secret], worker)
+            event = worker.scalar(
+                select(Audit)
+                .where(Audit.entity_type == "workflow", Audit.entity_id == 3)
+                .order_by(Audit.id.desc())
+                .limit(1)
+            )
+            assert event.event == "poll_completed"
+        print("PASS: actual exception worker lock timeout and subsequent scheduled poll")
         with sessions() as db:
             manage_account(
                 db,
@@ -832,6 +865,21 @@ def run():
             ).all()
             assert len(rows) == 2 and rows[1].outcome == "conflicting_evidence", rows
             assert rows[1].previous_reconciliation_id == rows[0].id
+            disputed = db.get(Approval, conflicting_id)
+            assert disputed.execution_status == "disputed"
+            first_outcome = rows[0].outcome
+
+        # Replays of the first assertion must not silently settle a newer dispute.
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            replays = list(pool.map(lambda _: conflicting_request(first_outcome), range(6)))
+        assert replays == [("conflict", None)] * 6, replays
+        with sessions() as db:
+            rows = db.scalars(
+                select(ExecutionReconciliation)
+                .where(ExecutionReconciliation.approval_id == conflicting_id)
+                .order_by(ExecutionReconciliation.revision)
+            ).all()
+            assert len(rows) == 2
             disputed = db.get(Approval, conflicting_id)
             assert disputed.execution_status == "disputed"
             resolved = reconcile_approval_execution(

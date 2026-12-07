@@ -541,3 +541,129 @@ def test_worker_origin_accepts_internal_http_and_canonicalizes_slash():
     from app.config import Settings
 
     assert Settings(n8n_base_url="http://n8n:5678/").n8n_base_url == "http://n8n:5678"
+
+
+def test_synthetic_shopify_event_headers_replay_and_minimized_payload(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    body = {
+        "id": 987,
+        "name": "#SYNTHETIC",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "shipping_address": {"address1": "Synthetic private fixture"},
+    }
+    raw = json.dumps(body).encode()
+    headers = {
+        "X-Shopify-Hmac-SHA256": sig(raw),
+        "X-Shopify-Webhook-Id": "synthetic-webhook",
+        "X-Shopify-Event-Id": "synthetic-event",
+        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+        "X-Shopify-Topic": "orders/create",
+    }
+    assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 202
+    conflict = client.post(
+        "/webhooks/shopify/orders",
+        content=raw,
+        headers={**headers, "X-Shopify-Event-Id": "different-event"},
+    )
+    assert conflict.status_code == 409
+    assert (
+        client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={**headers, "X-Shopify-Shop-Domain": "other.myshopify.com"},
+        ).status_code
+        == 403
+    )
+    # An event redelivered under a new delivery ID cannot overwrite the order
+    # at the same source timestamp. No claim of real Shopify event semantics.
+    duplicate = client.post(
+        "/webhooks/shopify/orders",
+        content=raw,
+        headers={**headers, "X-Shopify-Webhook-Id": "synthetic-redelivery"},
+    )
+    assert duplicate.status_code == 202
+    with TestingSession() as db:
+        rows = list(db.scalars(select(Delivery).order_by(Delivery.id)))
+        assert len(rows) == 2
+        assert {row.event_id for row in rows} == {"synthetic-event"}
+        assert all("shipping_address" not in row.payload for row in rows)
+        for row in rows:
+            assert process_delivery(db, row.id)["status"] == "processed"
+        assert db.scalar(select(func.count()).select_from(Order)) == 1
+        order = db.scalar(select(Order))
+        assert order.order_number == "#SYNTHETIC"
+        assert "shipping_address" not in order.payload
+        assert db.scalar(select(func.count()).where(Audit.event == "stale_event_ignored")) == 1
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_persisted_delivery_retry_respects_reduced_budget(monkeypatch, direct):
+    monkeypatch.setattr(settings, "max_delivery_attempts", 1)
+    with TestingSession() as db:
+        delivery = Delivery(
+            webhook_id="budget-reduced",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={"id": "budget-reduced", "created_at": "2026-01-01T00:00:00Z"},
+            status="failed",
+            attempts=1,
+            next_attempt_at=utcnow() - timedelta(seconds=1),
+        )
+        db.add(delivery)
+        db.commit()
+        delivery_id = delivery.id
+
+    headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    path = f"/api/n8n/process-delivery/{delivery_id}" if direct else "/api/n8n/process-next"
+    response = client.post(path, headers=headers)
+    assert response.status_code == 200 and response.json()["status"] == "exhausted"
+    with TestingSession() as db:
+        delivery = db.get(Delivery, delivery_id)
+        assert delivery.status == "exhausted" and delivery.attempts == 1
+        assert delivery.next_attempt_at is None
+        assert db.scalar(select(Audit).where(Audit.event == "delivery_retry_budget_exhausted"))
+        assert not db.scalar(select(Order).where(Order.external_id == "budget-reduced"))
+        # The existing admin retry transition permits one explicitly queued attempt.
+        delivery.status = "received"
+        db.commit()
+        assert process_delivery(db, delivery_id)["status"] == "processed"
+        assert delivery.attempts == 2
+
+
+def test_event_identity_rejects_conflicting_payload_under_new_delivery_id(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    original = {
+        "id": "event-original",
+        "name": "#ORIGINAL",
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+
+    def send(payload, delivery, topic="orders/create"):
+        raw = json.dumps(payload).encode()
+        return client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": sig(raw),
+                "X-Shopify-Webhook-Id": delivery,
+                "X-Shopify-Event-Id": "event-identity",
+                "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                "X-Shopify-Topic": topic,
+            },
+        )
+
+    assert send(original, "event-first").status_code == 202
+    changed = {**original, "id": "event-conflict", "updated_at": "2026-01-02T00:00:00Z"}
+    assert send(changed, "event-second").status_code == 409
+    assert send(original, "event-redelivery").status_code == 202
+    assert send(changed, "event-other-topic", "orders/updated").status_code == 202
+    with TestingSession() as db:
+        deliveries = list(db.scalars(select(Delivery).order_by(Delivery.id)))
+        assert len(deliveries) == 3
+        assert db.scalar(select(func.count()).where(Audit.event == "event_id_conflict")) == 1
+        for delivery in deliveries:
+            assert process_delivery(db, delivery.id)["status"] == "processed"
+        assert db.scalar(select(func.count()).select_from(Order)) == 2

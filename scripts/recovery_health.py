@@ -8,10 +8,18 @@ import argparse
 import json
 import os
 import subprocess
+import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
-from scripts.archive_custody import fingerprint, private_dir, private_reader, sync_dir
+from scripts.archive_custody import (
+    fingerprint,
+    private_dir,
+    private_reader,
+    sync_dir,
+    verify_ciphertext_stream,
+)
 from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_chain import load_private, verify_set, write_private
 
@@ -60,14 +68,18 @@ def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
         raise ValueError("Invalid recovery-key check budget")
     deadline = time.monotonic() + budget_seconds
     objects = [
-        root / "base.gpg",
-        *(root / "wal" / item["name"] / "segment.gpg" for item in catalog["wal"]),
+        (root / "base.gpg", catalog["base"]),
+        *(
+            (root / "wal" / item["name"] / "segment.gpg", item["ciphertext"])
+            for item in catalog["wal"]
+        ),
     ]
-    for path in objects:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Recovery-key check budget exhausted")
+    for path, expected in objects:
         with private_reader(path) as (source, before):
+            verify_ciphertext_stream(source, before, expected, deadline=deadline)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Recovery-key check budget exhausted")
             subprocess.run(
                 [
                     "gpg",
@@ -90,6 +102,8 @@ def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
                 raise ValueError("Recovery ciphertext changed during key check")
     if verify_set(root, digest) != catalog:
         raise ValueError("Recovery set changed during key check")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Recovery-key check budget exhausted")
 
 
 def assess(
@@ -122,12 +136,11 @@ def assess(
     else:
         status["integrity"] = "verified"
         try:
+            first = private_dir(primary)
+            second = private_dir(secondary)
             if (
-                primary.resolve() == secondary.resolve()
-                or (
-                    require_distinct_device
-                    and private_dir(primary).st_dev == private_dir(secondary).st_dev
-                )
+                (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
+                or (require_distinct_device and first.st_dev == second.st_dev)
                 or verify_set(secondary, digest) != catalog
             ):
                 raise ValueError("Recovery copy is not independently verified")
@@ -189,13 +202,19 @@ def publish(
     keyring=None,
     key_check_budget=900,
 ):
-    path = Path(path)
+    path, primary, secondary = Path(path), Path(primary), Path(secondary)
     private_dir(path.parent)
-    # Separate private health directory. One check at a time, including slow
-    # verification; monitor reads the last atomic receipt without this lock.
-    with custody_lock(path.parent):
-        if path.exists() or path.is_symlink():
+    # Use the same ordered custody locks as full-stack health and lifecycle
+    # changes so verification cannot race cooperative rotation or quarantine.
+    parents = {path.parent.resolve(), primary.parent.resolve(), secondary.parent.resolve()}
+    with ExitStack() as locks:
+        for directory in sorted(parents):
+            locks.enter_context(custody_lock(directory))
+        previous = (
             validate_receipt(load_private(path, RECEIPT_LIMIT))
+            if path.exists() or path.is_symlink()
+            else None
+        )
         result = assess(
             primary,
             secondary,
@@ -207,10 +226,10 @@ def publish(
             keyring=keyring,
             key_check_budget=key_check_budget,
         )
+        if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
+            raise ValueError("Recovery health clock rollback")
         # Use a uniquely named private directory so crash remnants cannot
         # overwrite a prior receipt or be interpreted as a health result.
-        import tempfile
-
         with tempfile.TemporaryDirectory(prefix=".health-", dir=path.parent) as temporary:
             candidate = Path(temporary) / "receipt.json"
             write_private(candidate, validate_receipt(result))

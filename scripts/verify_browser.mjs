@@ -55,6 +55,43 @@ try {
   await page.getByLabel("Password").fill("preview-only");
   await Promise.all([page.waitForURL(base + "/"), page.getByRole("button", { name: "Sign in to workspace" }).click()]);
   await scan(page, "dashboard");
+  // Exercise the real guided run and native refresh checkbox in the synthetic preview.
+  const csrf = await page.locator('form[action="/logout"] input[name="csrf_token"]').inputValue();
+  const started = await page.request.post(base + "/demo/start", {
+    form: { csrf_token: csrf }, maxRedirects: 0
+  });
+  assert.equal(started.status(), 303);
+  const guidedUrl = new URL(started.headers().location, base).href;
+  await page.goto(guidedUrl);
+  const toggle = page.getByRole("checkbox", { name: "Automatically refresh while no control has focus" });
+  await toggle.waitFor({ state: "visible" });
+  assert.equal(await toggle.isChecked(), false);
+  let reloads = 0;
+  const countReload = frame => { if (frame === page.mainFrame()) reloads++; };
+  page.on("framenavigated", countReload);
+  await pause(5500);
+  assert.equal(reloads, 0, "Manual refresh should not interrupt reading");
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.evaluate(el => el.blur());
+  await page.waitForNavigation({ timeout: 15000 });
+  await toggle.waitFor({ state: "visible" });
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await toggle.isChecked(), false);
+  await Promise.all([
+    page.waitForNavigation(),
+    page.getByRole("link", { name: "Refresh status" }).click()
+  ]);
+  await toggle.waitFor({ state: "visible" });
+  assert.equal(await toggle.isChecked(), false);
+  page.off("framenavigated", countReload);
+  await scan(page, "manual-refresh-guided-run");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await scan(page, "mobile-manual-refresh-guided-run");
+  await page.setViewportSize({ width: 1280, height: 900 });
   for (const route of ["/recovery", "/operations", "/queues/orders", "/queues/cases", "/queues/approvals", "/support", "/demo"]) {
     await page.goto(base + route);
     await scan(page, route);

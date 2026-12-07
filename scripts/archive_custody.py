@@ -109,6 +109,28 @@ def read_digest(path, output=None, *, maximum_bytes=None):
     return {"bytes": size, "sha256": digest.hexdigest()}
 
 
+def verify_ciphertext_stream(source, before, expected, *, deadline=None):
+    """Bind decryption to the verified bytes on the same open descriptor."""
+    if before.st_size != expected["bytes"]:
+        raise ValueError("Recovery ciphertext differs from verified receipt")
+    digest = hashlib.sha256()
+    size = 0
+    while data := source.read(CHUNK):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Recovery ciphertext verification budget exhausted")
+        digest.update(data)
+        size += len(data)
+        if size > expected["bytes"]:
+            raise ValueError("Recovery ciphertext differs from verified receipt")
+    if (
+        size != expected["bytes"]
+        or digest.hexdigest() != expected["sha256"]
+        or fingerprint(os.fstat(source.fileno())) != fingerprint(before)
+    ):
+        raise ValueError("Recovery ciphertext differs from verified receipt")
+    source.seek(0)
+
+
 def sync_dir(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

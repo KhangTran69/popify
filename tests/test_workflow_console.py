@@ -1374,3 +1374,142 @@ def test_preview_scenario_list_uses_latest_reconciliation_after_long_history(mon
         )
     page = client.get("/demo")
     assert "Conflicting evidence must be reviewed" in page.text
+
+
+def test_action_recovery_filters_include_disputed_history_and_started_checkpoints():
+    token = sign_in()
+    original_id = make_ambiguous_approval(2601)
+    with TestingSession() as db:
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_not_executed",
+            "Synthetic review found no action.",
+            "SYNTH-2601-A",
+            "operator",
+        )
+        replacement = refresh_approval(db, original_id, "operator")
+        replacement_id = replacement.id
+        decide_approval(db, replacement_id, "approved", "operator")
+        reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
+            "Contradictory synthetic outcome evidence.",
+            "SYNTH-2601-B",
+            "operator",
+        )
+        execute_approved(db, db.get(Approval, replacement_id), durable=True)
+        db.commit()
+        assert db.get(Approval, replacement_id).execution_status == "blocked_prior_outcome"
+        prepared = create_approval(
+            db, "exception", "order", 2602, "review_delayed_order", {"order_number": "#2602"}
+        )
+        decide_approval(db, prepared.id, "approved", "operator")
+        prepared_id = prepared.id
+        db.add(
+            ActionExecution(
+                idempotency_key=f"approval:{prepared_id}",
+                state="started",
+                attempts=1,
+                detail="Synthetic interrupted attempt",
+            )
+        )
+        db.commit()
+
+    uncertain = client.get("/queues/failures?status=uncertain")
+    assert uncertain.status_code == 200
+    assert f"/approvals/{original_id}?" in uncertain.text
+    assert f"/approvals/{prepared_id}?" in uncertain.text
+    assert ">disputed</span>" in uncertain.text and ">started</span>" in uncertain.text
+    assert f"/approvals/{replacement_id}?" not in uncertain.text
+    blocked = client.get("/queues/failures?status=blocked")
+    assert f"/approvals/{replacement_id}?" in blocked.text
+    assert f"/approvals/{original_id}?" not in blocked.text
+    detail = client.get(f"/approvals/{replacement_id}?from_queue=failures&status=blocked")
+    assert 'href="/queues/failures?status=blocked"' in detail.text
+    retry = client.post(
+        f"/approvals/{replacement_id}/retry", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert retry.status_code == 409
+
+
+def test_scheduled_manual_requeue_remains_visible_in_processing_queues():
+    token = sign_in()
+    with TestingSession() as db:
+        deadline = utcnow() + timedelta(minutes=2)
+        delivery = Delivery(
+            webhook_id="requeue-filter",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={},
+            status="failed",
+            attempts=1,
+            next_attempt_at=deadline,
+        )
+        case = Case(
+            message="Synthetic requeue", status="failed", attempts=1, next_attempt_at=deadline
+        )
+        db.add_all([delivery, case])
+        db.commit()
+        delivery_id, case_id = delivery.id, case.id
+    for section, record_id, record_path in (
+        ("deliveries", delivery_id, "deliveries"),
+        ("cases", case_id, "cases"),
+    ):
+        result = client.post(
+            f"/{record_path}/{record_id}/retry", data={"csrf_token": token}, follow_redirects=False
+        )
+        assert result.status_code == 303
+        for status in ("recovery", "scheduled"):
+            page = client.get(f"/queues/{section}?status={status}")
+            assert f"/{record_path}/{record_id}?" in page.text
+        assert (
+            f"/{record_path}/{record_id}?"
+            not in client.get(f"/queues/{section}?status=eligible").text
+        )
+
+
+def test_browser_conflicting_decision_reports_saved_state_without_second_action():
+    token = sign_in()
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 5901, "review_delayed_order", {"order_number": "#5901"}
+        )
+        approval_id = approval.id
+        db.commit()
+    path = f"/approvals/{approval_id}/decision?from_queue=approvals&status=pending"
+    headers = {"Accept": "text/html"}
+    rejected = {"csrf_token": token, "decision": "rejected"}
+    assert (
+        client.post(path, data=rejected, headers=headers, follow_redirects=False).status_code == 303
+    )
+    conflict = client.post(
+        path,
+        data={**rejected, "decision": "approved"},
+        headers=headers,
+        follow_redirects=False,
+    )
+    assert conflict.status_code == 409
+    assert 'id="decision-error" tabindex="-1" data-focus-on-load' in conflict.text
+    assert "Your decision was not saved" in conflict.text
+    assert "Rejected by" in conflict.text
+    assert 'href="/queues/approvals?status=pending"' in conflict.text
+    assert (
+        client.post(path, data=rejected, headers=headers, follow_redirects=False).status_code == 303
+    )
+    with TestingSession() as db:
+        assert db.get(Approval, approval_id).status == "rejected"
+        assert db.scalar(select(ActionExecution)) is None
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Audit)
+                .where(
+                    Audit.entity_type == "approval",
+                    Audit.entity_id == approval_id,
+                    Audit.event.in_(["approval_approved", "approval_rejected"]),
+                )
+            )
+            == 1
+        )

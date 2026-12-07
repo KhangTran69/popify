@@ -226,7 +226,8 @@ See `.env.example` and `app/config.py`. `.env` is ignored by Git and Docker buil
 | `ORDER_DELAY_HOURS` | Delay threshold, default 48 hours |
 | `POPIFY_ENV` | Defaults to production; set `development` only for local use. Production requires non-placeholder secrets at the minimum lengths above and `COOKIE_SECURE=true` |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | Compose database name and login; password must be URL-safe and set in `.env` |
-| `LLM_MODE` | `mock` by default; optional `openai` |
+| `LLM_MODE` | `mock` by default; optional `openai` requires `ALLOW_EXTERNAL_AI=true` |
+| `ALLOW_EXTERNAL_AI` | Explicit authorization for external classification; defaults to false |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional Responses API adapter |
 | `COOKIE_SECURE` | Set to `true` when served over HTTPS so session cookies use the Secure attribute |
 | `STORE_POLICIES` | Optional JSON map with all five classification categories |
@@ -236,7 +237,7 @@ See `.env.example` and `app/config.py`. `.env` is ignored by Git and Docker buil
 
 OpenAI classification is constrained to five categories; its draft selection is restricted to safe greeting strings. The application appends trusted order facts and the relevant configured policy. This trades stylistic flexibility for predictable grounding. If the adapter fails, deterministic triage is used. No model can approve or execute an action. Real OpenAI calls remain unverified.
 
-When `LLM_MODE=openai`, the customer message is sent to the configured OpenAI API. The adapter removes common email, phone/number, and URL patterns and sends no order facts or internal policy text. This is best-effort minimization: names and other identifiers may remain, so enable this mode only where external processing is permitted for the data.
+Only when `LLM_MODE=openai`, `ALLOW_EXTERNAL_AI=true`, and a key are configured outside preview mode can the customer message be sent to the OpenAI API. Without all three conditions, support uses local policy; production also rejects unauthorized external mode at startup. The adapter removes common email, phone/number, and URL patterns and sends no order facts or internal policy text. This is best-effort minimization: names and other identifiers may remain, so enable this mode only where external processing is permitted for the data.
 
 For authenticated integration intake, POST a JSON inquiry to `/api/support` with `X-N8N-Secret`. Fields are `message`, `order_ref`, `email`, and an optional stable `request_key`; the response contains the queued case ID and state. The operator form is the preferred manual entry point.
 
