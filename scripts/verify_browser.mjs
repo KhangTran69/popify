@@ -48,6 +48,9 @@ try {
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => document.activeElement.id), "main");
   await scan(page, "login");
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await page.getByRole("heading", { level: 1, name: "Welcome back" }).isVisible());
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByLabel("Username").fill("preview");
   await page.getByLabel("Password").fill("preview-only");
   await Promise.all([page.waitForURL(base + "/"), page.getByRole("button", { name: "Sign in to workspace" }).click()]);
@@ -61,6 +64,8 @@ try {
   await scan(page, "pending-scenario");
   await page.getByRole("link", { name: "Review pending decision" }).click();
   await scan(page, "approval");
+  await page.getByRole("link", { name: "Decision and recovery" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "approval-actions");
   await Promise.all([page.waitForURL(scenario), page.getByRole("button", { name: "Approve mock action" }).click()]);
   assert(await page.getByText(/mock action completed|mock execution completed|successfully completed|persisted mock|scenario complete/i).count() > 0,
          "Expected completed mock outcome in scenario");
@@ -68,8 +73,17 @@ try {
   await scan(page, "mobile-scenario");
   await page.goto(base + "/recovery");
   await scan(page, "mobile-recovery");
+  assert.equal(await page.locator('nav[aria-label="Recovery categories"] [aria-current="page"]').count(), 1);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2),
          "Recovery page has horizontal overflow at mobile width");
+  await page.goto(base + "/operations");
+  await scan(page, "mobile-operations");
+  const queue = page.getByRole("region", { name: "Queue health" });
+  await queue.focus();
+  assert(await queue.evaluate(el => document.activeElement === el));
+  assert(await queue.evaluate(el => el.scrollWidth > el.clientWidth), "Expected scrollable mobile queue table");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.activeElement.scrollLeft > 0);
   console.log("PASS: Chromium keyboard navigation, login, representative pages, mock approval and mobile recovery");
 } finally {
   writeFileSync(process.env.POPIFY_ACCESSIBILITY_REPORT || "accessibility-report.json", JSON.stringify(report, null, 2));
