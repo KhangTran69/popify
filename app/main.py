@@ -253,7 +253,7 @@ async def request_log(request, call_next):
         )
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     route = getattr(request.scope.get("route"), "path", "unmatched")
-    duration_ms = round((time.monotonic() - started) * 1000)
+    duration_ms = (time.monotonic() - started) * 1000
     record_request(request.method, route, response.status_code, duration_ms)
     log.info(
         json.dumps(
@@ -263,7 +263,7 @@ async def request_log(request, call_next):
                 "method": normalized_method(request.method),
                 "route": route,
                 "status": response.status_code,
-                "duration_ms": duration_ms,
+                "duration_ms": round(duration_ms),
             }
         )
     )

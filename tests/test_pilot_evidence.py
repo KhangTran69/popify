@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import Approval, Audit, Case, Order, utcnow
+from app.models import ActionExecution, Approval, Audit, Case, Order, utcnow
 from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
 from tests.workflows_common import TestingSession, client, sig, sign_in
 
@@ -48,7 +48,39 @@ def test_synthetic_evidence_counts_outcomes_and_refuses_missing_evidence(monkeyp
         assert "Private synthetic message" not in json.dumps(report)
         assert keys[0] not in json.dumps(report)
         assert report["active_human_handling_time"] == "not measured"
+        rejected_approval = db.get(Approval, approval_ids[1])
+        stray_execution = ActionExecution(
+            idempotency_key=f"approval:{rejected_approval.id}",
+            proposed_action=rejected_approval.proposed_action,
+            evidence_hash=rejected_approval.evidence_hash,
+            state="retryable",
+            attempts=1,
+        )
+        with db.begin_nested() as hypothetical:
+            db.add(stray_execution)
+            db.flush()
+            contradictory = summarize_synthetic_support(db, keys)
+            assert contradictory["case_outcomes"]["rejected"] == 0
+            assert contradictory["case_outcomes"]["inconsistent"] == 1
+            assert contradictory["durations_seconds"]["request_to_decision"]["samples"] == 1
+            hypothetical.rollback()
         success_event = db.scalar(select(Audit).where(Audit.event == "action_execution_succeeded"))
+        for event_name in ("approval_requested", "approval_approved", "action_execution_succeeded"):
+            event = db.scalar(
+                select(Audit).where(
+                    Audit.entity_type == "approval",
+                    Audit.entity_id == approval_ids[0],
+                    Audit.event == event_name,
+                )
+            )
+            with db.begin_nested() as hypothetical:
+                event.correlation_id = "unrelated-synthetic-lifecycle"
+                db.flush()
+                mismatched = summarize_synthetic_support(db, keys)
+                assert mismatched["case_outcomes"]["inconsistent"] == 1
+                assert mismatched["case_outcomes"]["mock_success"] == 0
+                assert mismatched["durations_seconds"]["queue_to_mock_success"]["samples"] == 0
+                hypothetical.rollback()
         original_time = success_event.created_at
         success_event.created_at -= timedelta(days=1)
         db.commit()

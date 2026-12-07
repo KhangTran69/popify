@@ -8,6 +8,13 @@ groups:
           severity: critical
         annotations:
           summary: popify-api has been unreachable for 2 minutes.
+      - alert: PopifyApiScrapeMissing
+        expr: 'absent(up{job="popify-api"})'
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Prometheus has no scrape target for the PoPify API.
       - alert: PopifyHttp5xxRatioHigh
         expr: 'sum(rate(commerceops_http_requests_total{status=~"5.."}[5m])) / sum(rate(commerceops_http_requests_total[5m])) > 0.05'
         for: 10m
@@ -22,6 +29,16 @@ groups:
           severity: critical
         annotations:
           summary: Queue wait p95 exceeds the 120-second objective for 10 minutes.
+      - alert: PopifyWebhookAcknowledgmentP95High
+        # Round away binary floating-point noise at the exact 95% boundary.
+        expr: >-
+          round(sum(rate(popify_shopify_webhook_acknowledgment_seconds_bucket{job="popify-api",le="0.5"}[10m]))
+          / sum(rate(popify_shopify_webhook_acknowledgment_seconds_count{job="popify-api"}[10m])), 1e-9) < 0.95
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Fewer than 95% of new signed order acknowledgments met the 500 ms API objective in the last 10 minutes.
       - alert: PopifyDatabaseMetricsUnavailable
         expr: 'popify_database_metrics_available{job="popify-api"} == 0'
         for: 1m
