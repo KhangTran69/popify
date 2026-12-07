@@ -819,3 +819,47 @@ def test_preview_settings_ignore_dotenv_and_integration_environment(monkeypatch)
     assert preview.llm_mode == "mock" and preview.openai_api_key == ""
     assert preview.shopify_admin_token == "" and preview.n8n_base_url == ""
     assert preview.database_url == os.environ["DATABASE_URL"]
+
+
+def test_adapter_retry_budget_is_enforced_outside_adapter(monkeypatch):
+    monkeypatch.setattr(settings, "max_action_attempts", 2)
+
+    class AlwaysRetry:
+        calls = 0
+
+        def execute(self, request):
+            self.calls += 1
+            return ActionResult("retryable", "Synthetic definite non-execution")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        adapter = AlwaysRetry()
+        execute_approved(db, approval, adapter=adapter)
+        assert approval.execution_status == "retryable"
+        approval.next_attempt_at = utcnow() - timedelta(seconds=1)
+        execute_approved(db, approval, adapter=adapter)
+        assert approval.execution_status == "exhausted"
+        assert approval.next_attempt_at is None
+        execute_approved(db, approval, adapter=adapter)
+        assert adapter.calls == 2
+
+
+@pytest.mark.parametrize("invalid_detail", ["invalid\x00detail", "invalid\ud800"])
+def test_adapter_database_unsafe_detail_is_ambiguous(invalid_detail):
+    class InvalidDetail:
+        def execute(self, request):
+            return ActionResult("succeeded", invalid_detail)
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        execute_approved(db, approval, adapter=InvalidDetail())
+        execution = db.scalar(select(ActionExecution))
+        assert execution.state == "ambiguous"
+        assert approval.next_attempt_at is None
+        assert invalid_detail not in execution.detail
