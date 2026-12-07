@@ -19,7 +19,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from app.config import settings
 from app.db import engine
 from app.integrations import verify_shopify  # noqa: F401 - historical public compatibility export
-from app.metrics import record_request
+from app.metrics import normalized_method, record_request
 from app.routes import accounts, console, demo, health, integrations
 from app.routes.deps import csrf
 from app.security import RequestBodyLimitMiddleware
@@ -285,7 +285,7 @@ async def request_log(request, call_next):
             {
                 "event": "http_request",
                 "correlation_id": correlation,
-                "method": request.method,
+                "method": normalized_method(request.method),
                 "route": route,
                 "status": response.status_code,
                 "duration_ms": duration_ms,
