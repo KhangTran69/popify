@@ -1,7 +1,11 @@
 """Apply ordered PostgreSQL migrations atomically, serialized across API startups."""
 
+import argparse
+import os
+
 from sqlalchemy import text
 
+from app.config import settings, validate_runtime_configuration
 from app.db import engine
 from app.schema import pending_migrations
 
@@ -35,5 +39,17 @@ def migrate(target=engine):
         print(f"Applied {version}")
 
 
+def migrate_for_startup(target=engine):
+    # Check the same runtime contract as the API before making any schema change.
+    validate_runtime_configuration(settings, target.dialect.name, os.environ)
+    migrate(target)
+
+
 if __name__ == "__main__":
-    migrate()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--startup", action="store_true", help="Validate runtime configuration first")
+    args = parser.parse_args()
+    if args.startup:
+        migrate_for_startup()
+    else:
+        migrate()

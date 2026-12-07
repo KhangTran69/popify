@@ -1,6 +1,7 @@
 import os
 import re
 import secrets
+from collections.abc import Mapping
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -98,12 +99,15 @@ class Settings(BaseSettings):
             or parsed.path
             or parsed.query
             or parsed.fragment
-            or any(ch.isspace() for ch in value)
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+            or "\\" in value
             or value != "https://" + parsed.netloc
         ):
             raise ValueError("OPERATOR_ORIGIN must be an HTTPS origin without a path")
         # Accessing port also rejects malformed or out-of-range port numbers.
         port = parsed.port
+        if port == 0:
+            raise ValueError("OPERATOR_ORIGIN must use a nonzero HTTPS port")
         host = parsed.hostname
         if ":" in host:
             host = "[" + host + "]"
@@ -125,6 +129,61 @@ class Settings(BaseSettings):
             raise ValueError("Each STORE_POLICIES entry must contain 1 to 2000 characters")
         return self
 
+
+def validate_runtime_configuration(
+    config: Settings, database_dialect: str, environ: Mapping[str, str]
+) -> None:
+    """Check deployment compatibility without opening a database or exposing secrets."""
+    environment = environ.get("POPIFY_ENV", "production").lower()
+    if not config.preview_mode and environment not in {"development", "production"}:
+        raise RuntimeError("POPIFY_ENV must be development or production.")
+    if not config.preview_mode and environment == "production":
+        if not config.managed_identity or database_dialect != "postgresql":
+            raise RuntimeError("Production requires managed operator identity and PostgreSQL.")
+        if config.shopify_webhook_secret and not config.shopify_store_domain:
+            raise RuntimeError("Production Shopify intake requires a store allowlist.")
+        if config.llm_mode == "openai" and not config.allow_external_ai:
+            raise RuntimeError("External AI processing requires explicit configuration approval.")
+        required = {
+            "APP_SECRET": config.app_secret,
+            "N8N_WEBHOOK_SECRET": config.n8n_webhook_secret,
+            "N8N_ENCRYPTION_KEY": environ.get("N8N_ENCRYPTION_KEY", ""),
+        }
+        placeholders = {
+            "local-development-secret-change-me",
+            "change-me-in-real-use",
+            "replace-with-a-random-url-safe-password",
+            "demo-change-me",
+            "local-demo-secret",
+            "replace-with-random-key-before-sharing",
+        }
+        missing = [name for name, value in required.items() if not value or value in placeholders]
+        if missing:
+            raise RuntimeError(
+                "Production requires non-placeholder values for: " + ", ".join(missing)
+            )
+        minimum_lengths = {
+            "APP_SECRET": (config.app_secret, 32),
+            "N8N_WEBHOOK_SECRET": (config.n8n_webhook_secret, 32),
+            "N8N_ENCRYPTION_KEY": (environ.get("N8N_ENCRYPTION_KEY", ""), 32),
+        }
+        weak = [name for name, (value, minimum) in minimum_lengths.items() if len(value) < minimum]
+        if weak:
+            raise RuntimeError("Production values are too short for: " + ", ".join(weak))
+        # Optional integration credentials must not grant access to another trust boundary.
+        credentials = {
+            **required,
+            "SHOPIFY_WEBHOOK_SECRET": config.shopify_webhook_secret,
+            "SHOPIFY_ADMIN_TOKEN": config.shopify_admin_token,
+            "OPENAI_API_KEY": config.openai_api_key,
+        }
+        configured = [value for value in credentials.values() if value]
+        if len(set(configured)) != len(configured):
+            raise RuntimeError(
+                "Production application, worker, encryption and integration credentials must be distinct."
+            )
+        if environ.get("COOKIE_SECURE", "false").lower() != "true":
+            raise RuntimeError("COOKIE_SECURE=true is required in production.")
 
 def load_settings():
     if os.environ.get("POPIFY_PREVIEW_MODE") == "1":

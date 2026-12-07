@@ -18,7 +18,7 @@ from app.identity import manage_account, managed_login, session_account
 from app.models import ActionExecution, Approval, Audit, Case
 from app.schema import ledger_is_current
 from app.services import decide_approval, execute_approved, process_support, queue_support
-from scripts.migrate import migrate
+from scripts.migrate import migrate, migrate_for_startup
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
 
@@ -80,9 +80,49 @@ def verify_transactional_upgrade(target, migrations):
                 ).scalar_one()
                 == "12.34"
             )
-        # Recover without editing ledger history, using the actual bundled files.
-        migrate(target)
-        migrate(target)
+        # A deployment with invalid production configuration must not apply DDL.
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "POPIFY_ENV": "production",
+                    "COOKIE_SECURE": "true",
+                    "N8N_ENCRYPTION_KEY": "synthetic-upgrade-encryption-key-32-characters",
+                },
+            ),
+            patch.object(settings, "managed_identity", True),
+            patch.object(settings, "app_secret", "synthetic-upgrade-app-secret-32-characters"),
+            patch.object(
+                settings, "n8n_webhook_secret", "synthetic-upgrade-worker-secret-32-characters"
+            ),
+            patch.object(settings, "shopify_webhook_secret", ""),
+            patch.object(settings, "llm_mode", "mock"),
+            patch.object(settings, "allow_external_ai", False),
+        ):
+            with patch.dict("os.environ", {"COOKIE_SECURE": "false"}):
+                try:
+                    migrate_for_startup(target)
+                except RuntimeError as exc:
+                    assert "COOKIE_SECURE" in str(exc)
+                else:
+                    raise AssertionError("Invalid deployment migrated the database")
+            with target.connect() as connection:
+                assert schema.applied_versions(connection) == [item.name for item in legacy]
+                assert (
+                    connection.exec_driver_sql(
+                        "SELECT to_regclass('operator_accounts')"
+                    ).scalar_one()
+                    is None
+                )
+                assert (
+                    connection.exec_driver_sql(
+                        "SELECT total FROM orders WHERE external_id = 'upgrade-fixture'"
+                    ).scalar_one()
+                    == "12.34"
+                )
+            # Correct configuration and use the actual startup path, not a ledger edit.
+            migrate_for_startup(target)
+            migrate_for_startup(target)
         with target.connect() as connection:
             assert ledger_is_current(connection)
             assert (
@@ -109,6 +149,7 @@ def verify_transactional_upgrade(target, migrations):
         with target.connect() as connection:
             assert ledger_is_current(connection)
     print("PASS: populated ledger upgrade, failed DDL rollback and contended startup recovery")
+    print("PASS: incompatible production configuration rejected before migration; safe startup resumed")
 
 
 def verify_identity_and_execution_upgrade(target, migrations):
