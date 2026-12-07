@@ -46,6 +46,31 @@ async def webhook_body(request: Request):
     return await request.body()
 
 
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def reject_json_constant(_value):
+    raise ValueError("Nonstandard JSON constant")
+
+
+def reject_ambiguous_shopify_headers(request: Request):
+    for name in (
+        "x-shopify-hmac-sha256",
+        "x-shopify-webhook-id",
+        "x-shopify-shop-domain",
+        "x-shopify-topic",
+        "x-shopify-event-id",
+    ):
+        if len(request.headers.getlist(name)) > 1:
+            raise HTTPException(400, "Repeated Shopify header")
+
+
 def acknowledge_existing_delivery(db, existing, *, shop, topic, event_id, payload):
     """A repeated delivery ID is an acknowledgement only for the same stored input."""
     try:
@@ -82,10 +107,13 @@ def shopify_order(
     db: Session = Depends(get_db),
 ):
     # Database operations run in the sync worker pool, not on the ASGI event loop.
+    reject_ambiguous_shopify_headers(request)
     if not verify_shopify(raw, request.headers.get("x-shopify-hmac-sha256")):
         raise HTTPException(401, "invalid webhook signature")
     try:
-        payload = json.loads(raw)
+        payload = json.loads(
+            raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant
+        )
     except (ValueError, RecursionError):
         raise HTTPException(400, "invalid JSON") from None
     if not isinstance(payload, dict):
@@ -132,6 +160,7 @@ def shopify_order(
     try:
         db.add(delivery)
         db.flush()
+        delivery_id = delivery.id
         audit(
             db,
             "delivery",
@@ -149,9 +178,10 @@ def shopify_order(
                 db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
             )
         raise
-    db.refresh(delivery)
+    # The acknowledged ID was captured in the transaction; do not introduce a
+    # new database dependency after committing the durable delivery.
     notify(background, "orders")
-    return JSONResponse({"received": True, "delivery_id": delivery.id}, status_code=202)
+    return JSONResponse({"received": True, "delivery_id": delivery_id}, status_code=202)
 
 
 @router.post("/api/n8n/process-delivery/{delivery_id}")
