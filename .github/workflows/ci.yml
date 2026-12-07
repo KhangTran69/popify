@@ -159,12 +159,14 @@ jobs:
       - name: Verify durable work through n8n and API interruption
         run: |
           docker compose stop n8n
+          N8N_DISPATCH_ENABLED=true docker compose up -d --no-deps --force-recreate --wait --wait-timeout 120 api
           docker compose exec -T api python -m scripts.verify_outage queue --confirm-disposable
-          docker compose restart api
-          docker compose up -d --wait --wait-timeout 120 api
+          N8N_DISPATCH_ENABLED=true docker compose restart api
+          N8N_DISPATCH_ENABLED=true docker compose up -d --no-deps --wait --wait-timeout 120 api
           docker compose exec -T api python -m scripts.verify_outage pending --confirm-disposable
           docker compose start n8n
           docker compose exec -T api python -m scripts.verify_outage recovered --confirm-disposable
+          N8N_DISPATCH_ENABLED=false docker compose up -d --no-deps --force-recreate --wait --wait-timeout 120 api
       - name: Verify database outage and readiness recovery
         run: |
           docker compose stop n8n db
@@ -198,7 +200,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [steady, overload, mixed, sustained]
+        profile: [steady, overload, mixed, sustained, sustained-dispatch]
     steps:
       - uses: actions/checkout@v7
       - name: Configure disposable mock stack
@@ -206,11 +208,17 @@ jobs:
           cp .env.example .env
           sed -i 's/^SHOPIFY_WEBHOOK_SECRET=$/SHOPIFY_WEBHOOK_SECRET=synthetic-ci-scheduled-intake-only/' .env
       - name: Start actual scheduled n8n workers
+        env:
+          N8N_DISPATCH_ENABLED: ${{ matrix.profile == 'sustained-dispatch' && 'true' || 'false' }}
         run: docker compose up --build --detach --wait --wait-timeout 240
       - name: Measure real scheduled order and support queue latency
         run: |
           set -o pipefail
-          docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile ${{ matrix.profile }} | tee scheduled-workload.log
+          if [ "${{ matrix.profile }}" = sustained-dispatch ]; then
+            docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile sustained --expect-dispatch | tee scheduled-workload.log
+          else
+            docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile ${{ matrix.profile }} | tee scheduled-workload.log
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -281,6 +289,17 @@ jobs:
             bindings=$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")
             test "$bindings" = '{}' || test "$bindings" = 'null'
           done
+      - name: Verify private metrics are usable inside the API container
+        run: |
+          docker compose -f docker-compose.yml -f deploy/staging.compose.yml exec -T api python - <<'PY'
+          import urllib.request
+          with urllib.request.urlopen("http://127.0.0.1:8000/metrics", timeout=10) as response:
+              body = response.read().decode()
+              assert response.status == 200
+              assert "popify_database_metrics_available 1" in body
+              assert "popify_worker_attention" in body
+          print("PASS: internal aggregate scrape works; gateway isolation is checked separately")
+          PY
       - name: Verify API runtime confinement
         run: |
           id=$(docker compose -f docker-compose.yml -f deploy/staging.compose.yml ps -q api)

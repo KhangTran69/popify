@@ -1,7 +1,8 @@
 """Bounded, low-rate scheduled-worker measurement in disposable Compose only.
 
-Uses real HTTP, signed synthetic intake and the actual n8n schedule. Never
-invokes targeted worker endpoints, changes schedules, or approves actions.
+Uses real HTTP, signed synthetic intake and the actual n8n schedule. The optional
+wake-up variant also exercises the application dispatch path. Never invokes
+targeted worker endpoints directly, changes schedules, or approves actions.
 """
 
 import argparse
@@ -87,8 +88,10 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--confirm-disposable", action="store_true", required=True)
     parser.add_argument("--profile", choices=PROFILES, default="steady")
+    parser.add_argument("--expect-dispatch", action="store_true")
     args = parser.parse_args()
     count, interval, deadline, independent_count, independent_interval = PROFILES[args.profile]
+    assert settings.n8n_dispatch_enabled == args.expect_dispatch, "Dispatch mode mismatch"
     assert os.environ.get("POPIFY_ENV") == "development" and settings.llm_mode == "mock"
     assert (
         settings.shopify_webhook_secret
@@ -249,6 +252,26 @@ def run():
                 f"Scheduled drain exceeded {deadline}s: orders={len(order_wait)}, paired_support={len(support_wait)}, independent_support={len(independent_wait)}, delayed_exception={exception_seen}"
             )
     elapsed = time.monotonic() - start
+    dispatch_attempts = {}
+    if args.expect_dispatch:
+        with httpx.Client(base_url="http://127.0.0.1:8000", timeout=10) as client:
+            metrics = client.get("/metrics")
+            metrics.raise_for_status()
+        for kind in ("orders", "support"):
+            outcomes = {}
+            for outcome in ("succeeded", "failed"):
+                prefix_metric = (
+                    f'popify_dispatch_attempts_total{{kind="{kind}",outcome="{outcome}"}} '
+                )
+                outcomes[outcome] = next(
+                    int(float(line.rsplit(" ", 1)[1]))
+                    for line in metrics.text.splitlines()
+                    if line.startswith(prefix_metric)
+                )
+            dispatch_attempts[kind] = outcomes
+        assert all(item["succeeded"] > 0 for item in dispatch_attempts.values()), (
+            "No successful real n8n wake-up for at least one queue"
+        )
     poll_metrics = {}
     with SessionLocal() as db:
         deliveries = list(db.scalars(select(Delivery).where(Delivery.webhook_id.in_(keys))))
@@ -329,6 +352,8 @@ def run():
         + json.dumps(
             {
                 "profile": args.profile,
+                "dispatch_enabled": args.expect_dispatch,
+                "dispatch_attempts": dispatch_attempts,
                 "orders": count,
                 "support_cases": count + len(independent_keys),
                 "arrival_interval_seconds": interval,

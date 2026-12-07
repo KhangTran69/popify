@@ -151,6 +151,24 @@ write_private(Path(sys.argv[1]), {"version": 1, "catalog_sha256": sys.argv[2],
                             "completed_at_epoch": int(time.time()),
                             "status": "passed", "duration_seconds": max(0, int(time.time())-int(sys.argv[3]))})
 PY
+# Withhold only the disposable secondary copy to exercise an actual failed health receipt.
+mv "$work/stack-survivor/independent-copy" "$work/stack-survivor/withheld-copy"
+health_exit=0
+python3 -m scripts.stack_health "$work/stack-offsite" "$work/stack-survivor/independent-copy" \
+  --expected-sha256 "$stack_set_digest" --rehearsal-file "$work/stack-health/rehearsal.json" \
+  --status-file "$work/stack-health/status.json" --max-rehearsal-age-seconds 3600 \
+  --confirm-disposable > "$work/stack-health/failed.json" || health_exit=$?
+[[ "$health_exit" == 2 ]]
+python3 - "$work/stack-health/failed.json" "$work/stack-health/status.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+failed, receipt = (json.loads(Path(path).read_text()) for path in sys.argv[1:])
+assert failed == receipt
+assert failed["integrity"] == "verified" and failed["redundancy"] == "failed"
+assert failed["key_usability"] == "unavailable"
+PY
+mv "$work/stack-survivor/withheld-copy" "$work/stack-survivor/independent-copy"
 python3 -m scripts.stack_health "$work/stack-offsite" "$work/stack-survivor/independent-copy" \
   --expected-sha256 "$stack_set_digest" --rehearsal-file "$work/stack-health/rehearsal.json" \
   --status-file "$work/stack-health/status.json" --max-rehearsal-age-seconds 3600 \

@@ -56,6 +56,11 @@ def main():
             )
 
         if args.stage == "unavailable":
+            metrics = client.get("/metrics")
+            assert metrics.status_code == 200
+            assert "popify_database_metrics_available 0" in metrics.text
+            assert "popify_worker_attention" not in metrics.text
+            assert "commerceops_process_uptime_seconds" in metrics.text
             with ThreadPoolExecutor(max_workers=2) as pool:
                 pending = [pool.submit(post), pool.submit(support)]
                 assert client.get("/live", timeout=3).status_code == 200
@@ -71,6 +76,10 @@ def main():
                 "PASS: signed delivery and support inquiry were not acknowledged during database outage; liveness remained responsive"
             )
             return
+        metrics = client.get("/metrics")
+        assert metrics.status_code == 200
+        assert "popify_database_metrics_available 1" in metrics.text
+        assert "popify_worker_attention" in metrics.text
         response = post()
         assert response.status_code == 202, response.status_code
         delivery_id = response.json()["delivery_id"]

@@ -26,6 +26,8 @@ def test_metrics_expose_request_counters_without_database(tmp_path, monkeypatch)
     assert "correlation" not in body and "/nope" not in body
     assert "# TYPE commerceops_http_requests_total counter" in body
     assert "# TYPE commerceops_process_uptime_seconds gauge" in body
+    assert "popify_database_metrics_available 0" in body
+    assert "popify_queue_due_items" not in body
     assert body.endswith("\n")
 
 

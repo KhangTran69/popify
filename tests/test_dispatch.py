@@ -90,3 +90,48 @@ def test_order_webhook_schedules_one_dispatch(monkeypatch):
     }
     assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 202
     assert posts == ["http://n8n.test/webhook/commerceops/orders/process"]
+
+
+def test_dispatch_does_not_overlap_and_releases_after_failure(monkeypatch):
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+    monkeypatch.setattr(dispatch, "MIN_INTERVAL_SECONDS", 0.0)
+    attempts = []
+
+    def fail(*args, **kwargs):
+        attempts.append(1)
+        raise httpx.InvalidURL("synthetic invalid URL")
+
+    monkeypatch.setattr(dispatch.httpx, "post", fail)
+    first = BackgroundTasks()
+    assert dispatch.notify(first, "orders")
+    assert not dispatch.notify(BackgroundTasks(), "orders")
+    asyncio.run(first())
+    second = BackgroundTasks()
+    assert dispatch.notify(second, "orders")
+    asyncio.run(second())
+    assert attempts == [1, 1]
+
+
+def test_external_ai_support_uses_scheduled_polling_only(monkeypatch):
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    assert not dispatch.notify(BackgroundTasks(), "support")
+
+
+def test_abandoned_background_notice_can_be_replaced(monkeypatch):
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+    now = [100.0]
+    calls = []
+    monkeypatch.setattr(dispatch.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(dispatch, "_post", calls.append)
+    abandoned = BackgroundTasks()
+    assert dispatch.notify(abandoned, "orders")
+    now[0] += dispatch.PENDING_LEASE_SECONDS + 1
+    replacement = BackgroundTasks()
+    assert dispatch.notify(replacement, "orders")
+    asyncio.run(abandoned())
+    asyncio.run(replacement())
+    assert calls == ["orders"]

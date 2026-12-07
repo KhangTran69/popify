@@ -80,6 +80,7 @@ def run():
         "/docs",
         "/openapi.json",
         "/health",
+        "/metrics",
         "/unknown-future-route",
         "/approvals/1/preview-run",
         "/api/unknown",
@@ -92,6 +93,7 @@ def run():
     assert call(admin, "/login", forged, {"Origin": "https://other.example.test"})[0] == 403
     assert call(admin, "/login", forged, {"Sec-Fetch-Site": "same-site"})[0] == 403
     admin_token = login(admin, "ci-staging-admin")
+    assert call(admin, "/metrics")[0] == 404
     status, headers, body = call(admin, "/operators")
     assert status == 200 and "ci-staging-auditor" in body and "pbkdf2_sha256" not in body
     assert "script-src 'self'" in headers["Content-Security-Policy"]

@@ -120,6 +120,24 @@ def run():
             db.commit()
         if keys:
             enqueue_support(keys)
+        if settings.n8n_dispatch_enabled:
+            with httpx.Client(base_url="http://127.0.0.1:8000", timeout=10) as client:
+                deadline = time.monotonic() + 10
+                while True:
+                    metrics = client.get("/metrics").text
+                    failures = [
+                        float(line.rsplit(" ", 1)[1])
+                        for line in metrics.splitlines()
+                        if line.startswith(
+                            'popify_dispatch_attempts_total{kind="support",outcome="failed"} '
+                        )
+                    ]
+                    if failures and failures[0] >= 1:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Stopped n8n did not produce a dispatch failure signal")
+                    time.sleep(0.2)
+            print("PASS: failed wake-up observed while support intake remained durable")
         print("PASS: queued durable synthetic records while n8n is stopped")
         return
     deadline = time.monotonic() + 150
