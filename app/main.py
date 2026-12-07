@@ -12,7 +12,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -22,6 +22,7 @@ from app.integrations import verify_shopify  # noqa: F401 - historical public co
 from app.metrics import normalized_method, record_request
 from app.routes import accounts, console, demo, health, integrations
 from app.routes.deps import csrf
+from app.schema import ledger_is_current
 from app.security import RequestBodyLimitMiddleware
 from app.templating import templates
 
@@ -64,6 +65,19 @@ async def lifespan(app):
     validate_runtime_configuration(settings, engine.dialect.name, os.environ)
     with engine.connect() as connection:
         connection.execute(select(1))
+        if (
+            settings.managed_identity
+            and not settings.preview_mode
+            and engine.dialect.name == "postgresql"
+        ):
+            try:
+                current = ledger_is_current(connection)
+            except SQLAlchemyError:
+                raise RuntimeError(
+                    "Cannot verify the database migration ledger at API startup."
+                ) from None
+            if not current:
+                raise RuntimeError("Database migration ledger does not match the application bundle.")
     yield
 
 

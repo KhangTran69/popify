@@ -1,5 +1,6 @@
 """Verify fresh, populated, concurrent and interrupted PostgreSQL upgrades."""
 
+import asyncio
 import shutil
 import tempfile
 import uuid
@@ -11,7 +12,7 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 
-from app import schema
+from app import main, schema
 from app.config import settings
 from app.db import engine
 from app.identity import manage_account, managed_login, session_account
@@ -29,11 +30,29 @@ def apply(connection, path):
             connection.exec_driver_sql(statement)
 
 
+def verify_api_schema_startup(target, *, expected_current):
+    """Exercise the real API lifespan without a migrator or listening socket."""
+
+    async def start():
+        async with main.lifespan(main.app):
+            pass
+
+    with patch.object(main, "engine", target), patch.object(settings, "managed_identity", True):
+        try:
+            asyncio.run(start())
+        except RuntimeError as exc:
+            assert not expected_current, str(exc)
+            assert "migration ledger" in str(exc), str(exc)
+        else:
+            assert expected_current, "API started against an incompatible migration ledger"
+
+
 def verify_transactional_upgrade(target, migrations):
     """Run the production migration entrypoint against a real prior ledger."""
     legacy = [item for item in migrations if item.name < "0009_operator_identity.sql"]
     pending = [item for item in migrations if item.name >= "0009_operator_identity.sql"]
     assert pending and pending[0].name == "0009_operator_identity.sql"
+    verify_api_schema_startup(target, expected_current=False)
     with tempfile.TemporaryDirectory(prefix="popify-migration-") as temporary:
         root = Path(temporary)
         for migration in legacy:
@@ -49,6 +68,7 @@ def verify_transactional_upgrade(target, migrations):
                         'unfulfilled', 'paid', now(), now(), '{}')
             """)
             assert not ledger_is_current(connection)
+        verify_api_schema_startup(target, expected_current=False)
         for migration in pending:
             shutil.copyfile(migration, root / migration.name)
         invalid = root / "9999_disposable_failure.sql"
@@ -123,6 +143,7 @@ def verify_transactional_upgrade(target, migrations):
             # Correct configuration and use the actual startup path, not a ledger edit.
             migrate_for_startup(target)
             migrate_for_startup(target)
+            verify_api_schema_startup(target, expected_current=True)
         with target.connect() as connection:
             assert ledger_is_current(connection)
             assert (
@@ -408,6 +429,7 @@ def run():
             connection.execute(
                 text("INSERT INTO schema_migrations(version) VALUES ('9999_future.sql')")
             )
+        verify_api_schema_startup(concurrent, expected_current=False)
         try:
             migrate(concurrent)
         except RuntimeError as exc:
@@ -422,6 +444,7 @@ def run():
             connection.execute(
                 text("DELETE FROM schema_migrations WHERE version=:v"), {"v": migrations[0].name}
             )
+        verify_api_schema_startup(concurrent, expected_current=False)
         try:
             migrate(concurrent)
         except RuntimeError as exc:
@@ -441,6 +464,7 @@ def run():
         print(
             "PASS: newer and noncontiguous ledgers rejected before migration; exact compatibility required"
         )
+        print("PASS: API lifespan rejects absent, pending, newer and gapped migration ledgers")
         print("PASS: competing migrators serialized; each ordered migration recorded exactly once")
         print(
             "PASS: identity schema and migration 0008 apply to a fresh schema and upgrades populated 0007 data, preserving historical ambiguous decisions and allowing an append-only follow-up."
