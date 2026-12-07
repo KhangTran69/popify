@@ -21,6 +21,7 @@ from scripts.archive_custody import (
     require_same_directory,
     strict_json,
     sync_dir,
+    verify_ciphertext_stream,
 )
 
 WAL_NAME = re.compile(r"(?:[0-9A-F]{24}|[0-9A-F]{8}\.history|[0-9A-F]{24}\.[0-9A-F]{8}\.backup)")
@@ -194,6 +195,7 @@ def restore(root, name, destination, expected_sha256):
         temporary = Path(output.name)
         try:
             with private_reader(Path(root) / name / "segment.gpg") as (source, before):
+                verify_ciphertext_stream(source, before, receipt["ciphertext"])
                 command("--decrypt", stdin=source, stdout=output)
                 if fingerprint(os.fstat(source.fileno())) != fingerprint(before):
                     raise ValueError("WAL ciphertext changed")

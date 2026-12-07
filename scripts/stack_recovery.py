@@ -19,6 +19,7 @@ from scripts.archive_custody import (
     read_digest,
     sync_dir,
     verify,
+    verify_ciphertext_stream,
 )
 from scripts.recovery_chain import (
     KEY,
@@ -143,6 +144,7 @@ def verify_stack_keys(root, digest, keyring, *, budget_seconds=900):
     )
     for name in ("n8n", "configuration"):
         with private_reader(root / name / "rotated.gpg") as (source, identity):
+            verify_ciphertext_stream(source, identity, before[name], deadline=deadline)
             subprocess.run(
                 [
                     "gpg",
@@ -165,6 +167,7 @@ def verify_stack_keys(root, digest, keyring, *, budget_seconds=900):
                 raise ValueError("Full-stack ciphertext changed during key verification")
     if verify_stack(root, digest) != before:
         raise ValueError("Full-stack catalog changed during key verification")
+    remaining()
     return {"status": "verified", "components": 3}
 
 

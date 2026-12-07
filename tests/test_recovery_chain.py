@@ -426,6 +426,33 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
         "components": 3,
     }
     assert seen == ["postgres", "n8n", "configuration"]
+
+    # Simulate replacement after the generation check but before decryption.
+    from contextlib import contextmanager
+
+    reader = stack_recovery.private_reader
+    component = stack / "n8n" / "rotated.gpg"
+
+    @contextmanager
+    def substituted(path):
+        if path != component:
+            with reader(path) as opened:
+                yield opened
+            return
+        original = path.read_bytes()
+        private_write(path, b"x" * len(original))
+        try:
+            with reader(path) as opened:
+                yield opened
+        finally:
+            private_write(path, original)
+
+    seen.clear()
+    monkeypatch.setattr(stack_recovery, "private_reader", substituted)
+    with pytest.raises(ValueError, match="verified receipt"):
+        stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=30)
+    assert seen == ["postgres"]
+    monkeypatch.setattr(stack_recovery, "private_reader", reader)
     with pytest.raises(ValueError, match="budget"):
         stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=0)
 
@@ -578,3 +605,34 @@ def test_stack_catalog_checks_digest_of_parsed_snapshot(tmp_path, monkeypatch):
         stack_recovery.verify_stack(stack, digest)
     monkeypatch.setattr(stack_recovery, "load_private", loader)
     assert stack_recovery.verify_stack(stack, digest)["postgres_sha256"] == pg_digest
+
+
+def test_postgres_key_check_rejects_transient_ciphertext_replacement(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from scripts import recovery_health
+
+    root, manifest, _, _ = sample(tmp_path)
+    digest = seal_sample(root, manifest)
+    catalog = verify_set(root, digest)
+    keyring = tmp_path / "keyring"
+    keyring.mkdir(mode=0o700)
+    reader = recovery_health.private_reader
+    calls = []
+
+    @contextmanager
+    def substituted(path):
+        original = path.read_bytes()
+        private_write(path, b"x" * len(original))
+        try:
+            with reader(path) as opened:
+                yield opened
+        finally:
+            private_write(path, original)
+
+    monkeypatch.setattr(recovery_health, "private_reader", substituted)
+    monkeypatch.setattr(recovery_health.subprocess, "run", lambda *a, **k: calls.append(a))
+    with pytest.raises(ValueError, match="verified receipt"):
+        recovery_health.check_key_usability(root, catalog, digest, keyring)
+    assert not calls
+    assert verify_set(root, digest) == catalog

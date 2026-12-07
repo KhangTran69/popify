@@ -13,7 +13,13 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from scripts.archive_custody import fingerprint, private_dir, private_reader, sync_dir
+from scripts.archive_custody import (
+    fingerprint,
+    private_dir,
+    private_reader,
+    sync_dir,
+    verify_ciphertext_stream,
+)
 from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_chain import load_private, verify_set, write_private
 
@@ -62,14 +68,18 @@ def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
         raise ValueError("Invalid recovery-key check budget")
     deadline = time.monotonic() + budget_seconds
     objects = [
-        root / "base.gpg",
-        *(root / "wal" / item["name"] / "segment.gpg" for item in catalog["wal"]),
+        (root / "base.gpg", catalog["base"]),
+        *(
+            (root / "wal" / item["name"] / "segment.gpg", item["ciphertext"])
+            for item in catalog["wal"]
+        ),
     ]
-    for path in objects:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("Recovery-key check budget exhausted")
+    for path, expected in objects:
         with private_reader(path) as (source, before):
+            verify_ciphertext_stream(source, before, expected, deadline=deadline)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Recovery-key check budget exhausted")
             subprocess.run(
                 [
                     "gpg",
@@ -92,6 +102,8 @@ def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
                 raise ValueError("Recovery ciphertext changed during key check")
     if verify_set(root, digest) != catalog:
         raise ValueError("Recovery set changed during key check")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Recovery-key check budget exhausted")
 
 
 def assess(
