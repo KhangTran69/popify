@@ -260,7 +260,9 @@ def run():
         for kind in ("orders", "support"):
             outcomes = {}
             for outcome in ("succeeded", "failed"):
-                prefix_metric = f'popify_dispatch_attempts_total{{kind="{kind}",outcome="{outcome}"}} '
+                prefix_metric = (
+                    f'popify_dispatch_attempts_total{{kind="{kind}",outcome="{outcome}"}} '
+                )
                 outcomes[outcome] = next(
                     int(float(line.rsplit(" ", 1)[1]))
                     for line in metrics.text.splitlines()
