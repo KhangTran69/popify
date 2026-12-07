@@ -439,8 +439,22 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
     lock_approval_sources(db, approval)
     key = f"approval:{approval.id}"
     execution = db.scalar(
-        select(ActionExecution).where(ActionExecution.idempotency_key == key).with_for_update()
+        select(ActionExecution)
+        .where(ActionExecution.idempotency_key == key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
+    if execution and execution.state == "started":
+        if (
+            durable
+            and execution.detail == ATTEMPT_CHECKPOINT
+            and approval.next_attempt_at
+            and as_utc(approval.next_attempt_at) > utcnow()
+        ):
+            # Never take over another worker's prepared attempt.
+            return
+        quarantine_started(db, approval, execution, "persisted_started_attempt")
+        return
     if execution and (
         execution.proposed_action not in (None, approval.proposed_action)
         or execution.evidence_hash not in (None, approval.evidence_hash)
@@ -456,17 +470,6 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
             correlation_id=approval.supporting_facts.get("correlation_id"),
         )
         db.flush()
-        return
-    if execution and execution.state == "started":
-        if (
-            durable
-            and execution.detail == ATTEMPT_CHECKPOINT
-            and approval.next_attempt_at
-            and as_utc(approval.next_attempt_at) > utcnow()
-        ):
-            # Never take over another worker's prepared attempt.
-            return
-        quarantine_started(db, approval, execution, "persisted_started_attempt")
         return
     if execution and execution.state in ("succeeded", "ambiguous"):
         if approval.execution_status not in (
