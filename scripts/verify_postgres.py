@@ -51,6 +51,7 @@ from app.services import (
 )
 from app.services.execution import ATTEMPT_CHECKPOINT
 from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
+from scripts.privacy_inventory import inventory
 
 
 def measure_workflow_index(isolated):
@@ -215,6 +216,55 @@ def verify_observation_contention(isolated, sessions):
         event.remove(isolated, "handle_error", record_error)
         main.app.dependency_overrides[get_db] = previous_override
     print("PASS: bounded readiness and metrics queries recover after actual PostgreSQL contention")
+
+
+def verify_privacy_inventory(sessions):
+    """Compare aggregate shapes on real PostgreSQL without rewriting legacy evidence."""
+    with sessions() as db:
+        configure_monitor_transaction(db)
+        baseline = inventory(db, 30)["payload_shapes"]
+    with sessions() as db:
+        payloads = (
+            {"id": "synthetic"},
+            {"id": "synthetic", "private-key-sentinel": "private-value-sentinel"},
+            ["private-value-sentinel"],
+            None,
+        )
+        for index, payload in enumerate(payloads):
+            db.add(
+                Delivery(
+                    webhook_id=f"privacy-probe-{index}",
+                    topic="orders/create",
+                    shop_domain="demo.myshopify.com",
+                    payload=payload,
+                )
+            )
+            db.add(
+                Order(
+                    external_id=f"privacy-probe-{index}",
+                    order_number=f"PRIVACY-{index}",
+                    payload=payload,
+                )
+            )
+        db.commit()
+    with sessions() as db:
+        configure_monitor_transaction(db)
+        report = inventory(db, 30)
+        for table in ("deliveries", "orders"):
+            assert report["payload_shapes"][table] == {
+                "non_object_payloads": baseline[table]["non_object_payloads"] + 2,
+                "payloads_with_extra_fields": baseline[table]["payloads_with_extra_fields"] + 1,
+            }
+        assert "private-key-sentinel" not in json.dumps(report)
+        assert "private-value-sentinel" not in json.dumps(report)
+        assert db.scalar(text("SHOW transaction_read_only")) == "on"
+        assert db.scalar(
+            select(Delivery.payload).where(Delivery.webhook_id == "privacy-probe-1")
+        ) == payloads[1]
+        assert db.scalar(
+            select(Order.payload).where(Order.external_id == "privacy-probe-1")
+        ) == payloads[1]
+    print("PASS: read-only PostgreSQL privacy inventory counts historical payload shapes")
 
 
 def run():
@@ -1211,6 +1261,7 @@ def run():
 
         verify_intake_contention(sessions, raw, headers)
         verify_observation_contention(isolated, sessions)
+        verify_privacy_inventory(sessions)
         measure_workflow_index(isolated)
         print(
             "PASS: concurrent webhook duplicates, duplicate workers, first-insert/out-of-order races, conflicting support request-key reuse, repeated and conflicting approval decisions, source freshness locking, refresh/execution and retry/execution races, concurrent replacement requests, immutable reconciliation follow-ups, later evidence racing replacement execution, duplicate decision callbacks, concurrent blocker resolution/requeue, and repeated execution."

@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 
 from sqlalchemy import create_engine, func, select
@@ -5,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db import Base
 from app.identity import purge_expired_identity
-from app.models import Audit, LoginBucket, OperatorAccount, OperatorSession, utcnow
+from app.models import Audit, Delivery, LoginBucket, OperatorAccount, OperatorSession, Order, utcnow
 from scripts.privacy_inventory import inventory
 
 
@@ -47,4 +48,39 @@ def test_only_expired_identity_artifacts_are_removed():
             "expired_sessions": 0,
             "expired_login_buckets": 0,
         }
+    engine.dispose()
+
+
+def test_inventory_counts_legacy_payload_shapes_without_exporting_or_rewriting_data():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        payloads = (
+            {"id": "synthetic"},
+            {"id": "synthetic", "private-key-sentinel": "private-value-sentinel"},
+            ["private-value-sentinel"],
+            None,
+        )
+        for index, payload in enumerate(payloads):
+            db.add(
+                Delivery(
+                    webhook_id=f"privacy-{index}",
+                    topic="orders/create",
+                    shop_domain="demo.myshopify.com",
+                    payload=payload,
+                )
+            )
+            db.add(
+                Order(external_id=f"privacy-{index}", order_number=str(index), payload=payload)
+            )
+        db.commit()
+        before = [row.payload for row in db.scalars(select(Delivery).order_by(Delivery.id))]
+        report = inventory(db, 30)
+        expected = {"non_object_payloads": 2, "payloads_with_extra_fields": 1}
+        assert report["payload_shapes"] == {"deliveries": expected, "orders": expected}
+        assert "private-key-sentinel" not in json.dumps(report)
+        assert "private-value-sentinel" not in json.dumps(report)
+        db.expire_all()
+        assert [row.payload for row in db.scalars(select(Delivery).order_by(Delivery.id))] == before
+        assert [row.payload for row in db.scalars(select(Order).order_by(Order.id))] == before
     engine.dispose()
