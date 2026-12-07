@@ -9,6 +9,7 @@ from datetime import UTC, timedelta
 from sqlalchemy import delete, func, select, text
 
 from app.config import settings
+from app.db import bound_transaction_lock_wait
 from app.models import Audit, LoginBucket, OperatorAccount, OperatorSession, utcnow
 
 ROLES = ("admin", "support", "reviewer", "auditor")
@@ -87,6 +88,7 @@ def _event(db, account, event, actor):
 def purge_expired_identity(db, *, apply=False, now=None):
     """Remove only expired authentication artifacts, never business or audit data."""
     now = now or utcnow()
+    bound_transaction_lock_wait(db)
     if apply and db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
     results = {}
@@ -110,6 +112,7 @@ def managed_login(db, username, password, client_address, *, previous_token=None
     The lock covers only login requests, not normal operator or worker activity.
     A gateway must also limit total traffic before it reaches the application.
     """
+    bound_transaction_lock_wait(db)
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
     now = utcnow()
@@ -200,6 +203,7 @@ def session_account(db, token, *, refresh=False, lock_mutation=False):
     """
     if not isinstance(token, str) or not 32 <= len(token) <= 128 or not token.isascii():
         return None
+    bound_transaction_lock_wait(db)
     digest = _digest(token)
     query = (
         select(OperatorAccount)
@@ -238,6 +242,7 @@ def session_account(db, token, *, refresh=False, lock_mutation=False):
 
 
 def revoke_session(db, token, account):
+    bound_transaction_lock_wait(db)
     if isinstance(token, str) and token.isascii() and len(token) <= 128:
         db.execute(
             delete(OperatorSession).where(
@@ -262,6 +267,7 @@ def manage_account(
 ):
     """Manage a stable operator identity under a trusted administrator boundary."""
     validate_username(username)
+    bound_transaction_lock_wait(db)
     # Serialize with login to prevent account changes racing new sessions.
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))

@@ -79,6 +79,13 @@ try {
   assert.equal(await auditor.page.getByRole("link",{name:"New inquiry"}).count(),0);
   await scan(auditor.page,"auditor-operations");
   assert.equal((await auditor.page.goto(base + "/operators")).status(),403);
+  const denialHeading = auditor.page.getByRole("heading", {level:1});
+  await denialHeading.waitFor({state:"visible"});
+  assert(await denialHeading.evaluate(el => document.activeElement === el),
+    "Authorization error must focus its primary heading");
+  await auditor.page.keyboard.press("Tab");
+  assert.equal(await auditor.page.evaluate(() => document.activeElement.textContent.trim()),
+    "Back to overview");
   await scan(auditor.page,"auditor-denied");
   await admin.page.setViewportSize({width:1280,height:900});
   const row = admin.page.getByRole("row").filter({hasText:"ci-staging-auditor"});

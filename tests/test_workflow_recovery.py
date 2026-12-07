@@ -579,6 +579,16 @@ def test_old_reconciliation_replay_cannot_release_blocked_replacement():
     old = client.post(url, data=first, follow_redirects=False)
     assert old.status_code == 409
     assert "already in history" in old.text
+    browser_error = client.post(
+        url,
+        data=first,
+        headers={"Accept": "text/html"},
+        follow_redirects=False,
+    )
+    assert browser_error.status_code == 409
+    assert 'tabindex="-1" data-focus-on-load' in browser_error.text
+    assert f'href="/approvals/{original_id}#approval-actions"' in browser_error.text
+    assert "Review current approval" in browser_error.text
     fresh = {
         **first,
         "explanation": "Independent review of the conflicting records confirms non-execution.",

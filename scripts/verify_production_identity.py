@@ -28,6 +28,9 @@ from app.models import (
     Case,
     Delivery,
     ExecutionReconciliation,
+    LoginBucket,
+    OperatorAccount,
+    OperatorSession,
     Order,
     utcnow,
 )
@@ -578,8 +581,6 @@ def verify_admin_logout_order(sessions):
 
     with sessions() as db:
         assert original_lookup(db, admin_token) is None
-        from app.models import OperatorAccount
-
         target = db.scalar(
             select(OperatorAccount).where(OperatorAccount.username == "ci-race-target")
         )
@@ -607,8 +608,6 @@ def verify_admin_logout_order(sessions):
 
 def verify_session_expiry_during_lock(sessions):
     """An expiry predicate bound before waiting on a row lock is not sufficient."""
-    from app.models import OperatorSession
-
     with sessions() as db:
         manage_account(db, "ci-expiry-race", "create", role="support", password=PASSWORD)
         _, token, wait = managed_login(db, "ci-expiry-race", PASSWORD, "synthetic-expiry")
@@ -657,6 +656,72 @@ def verify_session_expiry_during_lock(sessions):
     finally:
         identity.utcnow = real_clock
     print("PASS: session expiration rechecked after waiting for PostgreSQL session lock")
+
+
+def verify_identity_lock_contention(sessions):
+    """Contention is a retryable outage, not a failed login or authorized mutation."""
+    username = "ci-identity-lock"
+    key = "ci-identity-lock-inquiry"
+    with sessions() as db:
+        manage_account(db, username, "create", role="support", password=PASSWORD)
+        account_id = db.scalar(
+            select(OperatorAccount.id).where(OperatorAccount.username == username)
+        )
+        buckets_before = list(db.scalars(select(LoginBucket.key)))
+    with TestClient(main.app, base_url="https://testserver", follow_redirects=False) as client:
+        login_form = {"username": username, "password": PASSWORD, "csrf_token": token(client)}
+        with sessions() as blocker:
+            blocker.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
+            response = client.post("/login", data=login_form)
+            assert response.status_code == 503 and response.headers["Retry-After"] == "5"
+            with sessions() as db:
+                assert set(db.scalars(select(LoginBucket.key))) == set(buckets_before)
+                assert not db.scalar(
+                    select(OperatorSession).where(OperatorSession.account_id == account_id)
+                )
+            blocker.rollback()
+
+        csrf_token = sign_in(client, username)
+        inquiry = {
+            "csrf_token": csrf_token,
+            "request_key": key,
+            "message": "Synthetic identity contention inquiry",
+        }
+        with sessions() as blocker:
+            blocker.scalar(
+                select(OperatorAccount).where(OperatorAccount.id == account_id).with_for_update()
+            )
+            response = client.post("/support", data=inquiry)
+            assert response.status_code == 503
+            with sessions() as db:
+                assert not db.scalar(select(Case).where(Case.request_key == key))
+            blocker.rollback()
+        assert client.post("/support", data=inquiry).status_code == 303
+        with sessions() as db:
+            assert db.scalar(select(Case).where(Case.request_key == key)).status == "queued"
+        worker = client.post(
+            "/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+        )
+        assert worker.status_code == 200 and worker.json()["status"] == "needs_review"
+        with sessions() as blocker:
+            blocker.scalar(
+                select(OperatorSession)
+                .where(OperatorSession.account_id == account_id)
+                .with_for_update()
+            )
+            assert client.post("/logout", data={"csrf_token": csrf_token}).status_code == 503
+            with sessions() as db:
+                assert db.scalar(
+                    select(OperatorSession).where(OperatorSession.account_id == account_id)
+                )
+            blocker.rollback()
+        assert client.post("/logout", data={"csrf_token": csrf_token}).status_code == 303
+        assert client.get("/").status_code == 401
+        with sessions() as db:
+            assert not db.scalar(
+                select(OperatorSession).where(OperatorSession.account_id == account_id)
+            )
+    print("PASS: bounded managed identity contention, no failed-login charge or unauthorized mutation")
 
 
 def run():
@@ -788,6 +853,7 @@ def run():
             verify_mutation_revocation_order(sessions)
             verify_admin_logout_order(sessions)
             verify_session_expiry_during_lock(sessions)
+            verify_identity_lock_contention(sessions)
             verify_delivery_batches(sessions)
             verify_support_batches(sessions)
             verify_worker_lock_contention(sessions)

@@ -884,6 +884,23 @@ def reconcile_approval_route(
     except LookupError:
         raise HTTPException(404) from None
     except ValueError as exc:
+        db.rollback()
+        if "text/html" in request.headers.get("accept", ""):
+            suffix, _ = record_navigation(request.query_params, "approval")
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                {
+                    "request": request,
+                    "actor": actor,
+                    "csrf": csrf(request),
+                    "title": "Review the reconciliation",
+                    "message": str(exc),
+                    "return_href": f"/approvals/{approval_id}{suffix}#approval-actions",
+                    "return_label": "Review current approval",
+                },
+                status_code=409,
+            )
         raise HTTPException(409, str(exc)) from None
     candidate = request.query_params.get("from_scenario") or scenario_id
     if (
