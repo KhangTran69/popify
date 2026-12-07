@@ -863,3 +863,26 @@ def test_adapter_database_unsafe_detail_is_ambiguous(invalid_detail):
         assert execution.state == "ambiguous"
         assert approval.next_attempt_at is None
         assert invalid_detail not in execution.detail
+
+
+def test_adapter_cannot_mutate_nested_reviewed_evidence():
+    class MutatingAdapter:
+        def execute(self, request):
+            request.reviewed_evidence["nested"]["value"] = "changed"
+            return ActionResult("succeeded", "Synthetic result")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db,
+            "exception",
+            "order",
+            123,
+            "review_delayed_order",
+            {"order_number": "#123", "nested": {"value": "reviewed"}},
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        original_hash = approval.evidence_hash
+        execute_approved(db, approval, adapter=MutatingAdapter())
+        assert approval.execution_status == "succeeded"
+        assert approval.supporting_facts["nested"]["value"] == "reviewed"
+        assert approval.evidence_hash == original_hash
