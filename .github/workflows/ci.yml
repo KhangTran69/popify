@@ -47,6 +47,16 @@ jobs:
       - run: python -m ruff format --check .
       - run: python -m mypy
       - run: python -m pip check
+      - name: Check private Prometheus rules and alert transitions
+        run: |
+          archive="$RUNNER_TEMP/popify-prometheus-3.16.0.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz \
+            --output "$archive"
+          echo "68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34  $archive" | sha256sum --check
+          tar -xzf "$archive" --strip-components=1 -C "$RUNNER_TEMP" prometheus-3.16.0.linux-amd64/promtool
+          "$RUNNER_TEMP/promtool" check config deploy/observability/prometheus.yml
+          "$RUNNER_TEMP/promtool" test rules deploy/observability/alerts.test.yml
 
   dependency-audit:
     runs-on: ubuntu-latest

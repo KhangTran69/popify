@@ -170,15 +170,15 @@ def _same_support_request(case, message, order_ref, email):
 def process_support(db, case):
     case_id = case.id
     attempts_before = case.attempts
-    if attempts_before == 0 and case.created_at is not None:
-        record_queue_wait(
-            "support",
-            max(0.0, (utcnow() - as_utc(case.created_at)).total_seconds()),
-        )
+    first_wait = (
+        (utcnow() - as_utc(case.created_at)).total_seconds()
+        if attempts_before == 0 and case.created_at is not None
+        else None
+    )
     case.attempts += 1
     try:
         bound_worker_lock_wait(db)
-        return create_support_case(db, case.message, case.order_ref, case.customer_email, case=case)
+        case = create_support_case(db, case.message, case.order_ref, case.customer_email, case=case)
     except (OperationalError, DatabaseTimeout):
         db.rollback()
         raise
@@ -205,4 +205,6 @@ def process_support(db, case):
             correlation_id=case.correlation_id,
         )
         db.commit()
-        return case
+    if first_wait is not None:
+        record_queue_wait("support", first_wait)
+    return case

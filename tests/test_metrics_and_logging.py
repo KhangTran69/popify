@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.db import get_db
-from app.metrics import render, set_gauge
+from app.metrics import record_request, render, set_gauge
 
 
 def override_no_db():
@@ -77,3 +77,17 @@ def test_http_method_labels_are_bounded_and_do_not_leak_request_tokens():
     body = client.get("/metrics").text
     assert 'method="OTHER"' in body
     assert "SYNTHETIC-UNRECOGNIZED" not in body
+
+
+def test_webhook_histogram_separates_the_500_millisecond_boundary():
+    def bucket(limit):
+        prefix = f'popify_shopify_webhook_acknowledgment_seconds_bucket{{le="{limit}"}} '
+        line = next(line for line in render().splitlines() if line.startswith(prefix))
+        return int(line.removeprefix(prefix))
+
+    on_time, one_second = bucket("0.5"), bucket("1")
+    record_request("POST", "/webhooks/shopify/orders", 202, 500)
+    record_request("POST", "/webhooks/shopify/orders", 202, 500.01)
+    record_request("POST", "/api/support", 202, 1)
+    assert bucket("0.5") == on_time + 1
+    assert bucket("1") == one_second + 2

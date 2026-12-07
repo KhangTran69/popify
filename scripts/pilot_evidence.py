@@ -144,6 +144,7 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             Approval.execution_status,
             Approval.revision,
             Approval.actor,
+            Approval.decision_at,
             Approval.evidence_hash,
             Approval.kind,
             Approval.subject_type,
@@ -291,13 +292,35 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             return None, True
         return previous.outcome, False
 
+    def approval_correlation(approval):
+        return (approval.supporting_facts or {}).get("correlation_id") or f"approval:{approval.id}"
+
+    def requested_event(approval):
+        requested = event_row("approval", approval.id, "approval_requested")
+        if (
+            requested
+            and requested.correlation_id == approval_correlation(approval)
+            and isinstance(requested.details, dict)
+            and requested.details.get("action") == approval.proposed_action
+            and requested.details.get("revision") == approval.revision
+        ):
+            return as_utc(requested.created_at)
+        return None
+
     def valid_decision(approval):
         decision = event_row("approval", approval.id, f"approval_{approval.status}")
         opposite = "rejected" if approval.status == "approved" else "approved"
+        execution = executions.get(f"approval:{approval.id}")
         return bool(
             decision
             and approval.actor
             and decision.actor == approval.actor
+            and decision.correlation_id == approval_correlation(approval)
+            and approval.decision_at
+            and chronological(
+                requested_event(approval), as_utc(approval.decision_at), as_utc(decision.created_at)
+            )
+            and not (approval.status == "rejected" and execution is not None)
             and not history["approval", approval.id, f"approval_{opposite}"]
         )
 
@@ -306,6 +329,7 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
         return bool(
             result
             and isinstance(result.details, dict)
+            and result.correlation_id == approval_correlation(approval)
             and approval.evidence_hash
             and approval.evidence_hash == current_approval_evidence_hash(approval)
             and execution.evidence_hash == approval.evidence_hash
@@ -337,7 +361,7 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
         if approval.status in ("approved", "rejected"):
             observe(
                 "request_to_decision",
-                event("approval", approval.id, "approval_requested"),
+                requested_event(approval),
                 event("approval", approval.id, f"approval_{approval.status}")
                 if valid_decision(approval)
                 else None,
@@ -358,7 +382,7 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             observe(
                 "intake_to_review_request",
                 queued,
-                event("approval", revisions[0].id, "approval_requested"),
+                requested_event(revisions[0]),
             )
         persisted = [executions.get(f"approval:{row.id}") for row in revisions]
         successes = [
@@ -383,13 +407,17 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             )
             for row, execution in zip(revisions, persisted, strict=True)
         )
-        requested = event("approval", latest.id, "approval_requested")
+        requested = requested_event(latest)
         decision = event("approval", latest.id, f"approval_{latest.status}")
         completed = event("approval", latest.id, "action_execution_succeeded")
         earlier_completion = any(
             conclusions.get(row.id) == "confirmed_completed" for row in revisions[:-1]
         )
-        if invalid_reconciliation:
+        rejected_with_execution = any(
+            row.status == "rejected" and execution is not None
+            for row, execution in zip(revisions, persisted, strict=True)
+        )
+        if invalid_reconciliation or rejected_with_execution:
             outcomes["inconsistent"] += 1
         elif uncertain:
             outcomes["uncertain"] += 1
