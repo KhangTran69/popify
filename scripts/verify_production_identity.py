@@ -499,7 +499,8 @@ def verify_order_pilot(sessions, worker, reviewer, reviewer_token):
         == 303
     )
     assert (
-        reviewer.post(f"/approvals/{reviews[cohort_keys[2]]}/decision", data=form).status_code == 303
+        reviewer.post(f"/approvals/{reviews[cohort_keys[2]]}/decision", data=form).status_code
+        == 303
     )
     old_ambiguous = settings.mock_action_ambiguous
     try:
@@ -732,7 +733,9 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
             db.rollback()
             restored = summarize_synthetic_support(db, ["production-uncertain"])
             assert restored["case_outcomes"]["mock_success"] == 1
-        print("PASS: missing reconciliation audit excludes replacement success from cohort evidence")
+        print(
+            "PASS: missing reconciliation audit excludes replacement success from cohort evidence"
+        )
         print(
             "PASS: PostgreSQL HTTP recovery: uncertainty blocked, reconciliation idempotent, fresh approval required, due retry only, persisted started attempt fails closed"
         )

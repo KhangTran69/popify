@@ -379,8 +379,7 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             or (
                 execution is not None
                 and execution.state == "ambiguous"
-                and conclusions.get(row.id)
-                not in ("confirmed_not_executed", "confirmed_completed")
+                and conclusions.get(row.id) not in ("confirmed_not_executed", "confirmed_completed")
             )
             for row, execution in zip(revisions, persisted, strict=True)
         )
