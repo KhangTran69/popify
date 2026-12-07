@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import timedelta
 
 from sqlalchemy import String, cast, exists, func, literal, select
@@ -10,6 +11,7 @@ from app.action_provider import (
     normalize_adapter_result,
 )
 from app.config import settings
+from app.db import bound_worker_lock_wait
 from app.models import (
     ActionExecution,
     Approval,
@@ -376,8 +378,38 @@ def reconcile_approval_execution(
     return reconciliation
 
 
-def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
-    """Run an approved mock action; ``mock_outcome`` is preview-only injection."""
+ATTEMPT_CHECKPOINT = "Durable mock attempt prepared; terminal result not recorded."
+ATTEMPT_GRACE_SECONDS = 30
+
+
+def quarantine_started(db, approval, execution, reason):
+    execution.state = "ambiguous"
+    execution.detail = (
+        "A prior attempt was recorded without a terminal result. Reconcile before any new action."
+    )
+    execution.updated_at = utcnow()
+    approval.execution_status = "ambiguous"
+    approval.failure_detail = execution.detail
+    approval.next_attempt_at = None
+    audit(
+        db,
+        "approval",
+        approval.id,
+        "action_execution_ambiguous",
+        details={"reason": reason, "attempt": execution.attempts},
+        correlation_id=(approval.supporting_facts or {}).get("correlation_id"),
+    )
+    db.flush()
+
+
+def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=False):
+    """Run a mock action; scheduled workers persist a checkpoint before invocation.
+
+    The preview callback intentionally remains atomic with its local decision.
+    No production provider implementation is registered by this protocol.
+    """
+    if durable:
+        bound_worker_lock_wait(db)
     approval = lock_approval_lifecycle(db, approval.id)
     if approval.status != "approved":
         raise PermissionError("operator approval is required")
@@ -407,8 +439,22 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
     lock_approval_sources(db, approval)
     key = f"approval:{approval.id}"
     execution = db.scalar(
-        select(ActionExecution).where(ActionExecution.idempotency_key == key).with_for_update()
+        select(ActionExecution)
+        .where(ActionExecution.idempotency_key == key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
+    if execution and execution.state == "started":
+        if (
+            durable
+            and execution.detail == ATTEMPT_CHECKPOINT
+            and approval.next_attempt_at
+            and as_utc(approval.next_attempt_at) > utcnow()
+        ):
+            # Never take over another worker's prepared attempt.
+            return
+        quarantine_started(db, approval, execution, "persisted_started_attempt")
+        return
     if execution and (
         execution.proposed_action not in (None, approval.proposed_action)
         or execution.evidence_hash not in (None, approval.evidence_hash)
@@ -422,23 +468,6 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
             "action_execution_contract_mismatch",
             details={"action": approval.proposed_action},
             correlation_id=approval.supporting_facts.get("correlation_id"),
-        )
-        db.flush()
-        return
-    if execution and execution.state == "started":
-        execution.state = "ambiguous"
-        execution.detail = "A prior attempt was recorded without a terminal result. Reconcile before any new action."
-        execution.updated_at = utcnow()
-        approval.execution_status = "ambiguous"
-        approval.failure_detail = execution.detail
-        approval.next_attempt_at = None
-        audit(
-            db,
-            "approval",
-            approval.id,
-            "action_execution_ambiguous",
-            details={"reason": "persisted_started_attempt"},
-            correlation_id=(approval.supporting_facts or {}).get("correlation_id"),
         )
         db.flush()
         return
@@ -529,9 +558,10 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         )
         db.add(execution)
         db.flush()
-    elif execution:
+    else:
         execution.proposed_action = approval.proposed_action
         execution.evidence_hash = approval.evidence_hash
+    execution.state = "started"
     execution.attempts += 1
     approval.attempts = execution.attempts
     request = ActionRequest(
@@ -539,11 +569,63 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         subject_type=approval.subject_type,
         subject_id=approval.subject_id,
         action_name=approval.proposed_action,
-        reviewed_evidence=dict(approval.supporting_facts or {}),
+        reviewed_evidence=deepcopy(approval.supporting_facts or {}),
         evidence_hash=approval.evidence_hash,
         idempotency_key=key,
         attempt=execution.attempts,
     )
+    if durable:
+        approval_id = approval.id
+        execution.detail = ATTEMPT_CHECKPOINT
+        execution.updated_at = utcnow()
+        approval.next_attempt_at = utcnow() + timedelta(seconds=ATTEMPT_GRACE_SECONDS)
+        audit(
+            db,
+            "approval",
+            approval_id,
+            "action_attempt_prepared",
+            details={
+                "attempt": request.attempt,
+                "action": request.action_name,
+                "evidence_hash": request.evidence_hash,
+            },
+            correlation_id=approval.supporting_facts.get("correlation_id"),
+        )
+        # A lost process or failed result commit must not erase the attempt.
+        db.commit()
+        bound_worker_lock_wait(db)
+        approval = lock_approval_lifecycle(db, approval_id)
+        lock_approval_sources(db, approval)
+        execution = db.scalar(
+            select(ActionExecution)
+            .where(ActionExecution.idempotency_key == key)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if (
+            not execution
+            or execution.state != "started"
+            or execution.attempts != request.attempt
+            or execution.detail != ATTEMPT_CHECKPOINT
+        ):
+            return
+        if (
+            approval.status != "approved"
+            or approval.execution_status not in ("queued", "retryable")
+            or approval.replacement_approval_id
+            or approval.attempts != request.attempt
+            or (approval.kind, approval.subject_type, approval.proposed_action) != request.action
+            or approval.subject_id != request.subject_id
+            or execution.proposed_action != request.action_name
+            or execution.evidence_hash != request.evidence_hash
+            or approval.evidence_hash != request.evidence_hash
+            or not approval.next_attempt_at
+            or as_utc(approval.next_attempt_at) <= utcnow()
+            or services_api.approval_freshness_differences(db, approval)
+            or prior_terminal_execution(db, approval)
+        ):
+            quarantine_started(db, approval, execution, "prepared_attempt_no_longer_eligible")
+            return
     outcome_adapter = adapter if adapter is not None else MockActionAdapter(outcome=mock_outcome)
     result = normalize_adapter_result(outcome_adapter, request)
     execution.state = result.state

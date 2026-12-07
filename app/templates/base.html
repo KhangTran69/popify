@@ -3,13 +3,14 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>{{ title or 'Welcome' }} · PoPify</title>
+    <title>{{ title or ('Sign in' if request.url.path == '/login' else 'Welcome') }} · PoPify</title>
     <link rel="stylesheet" href="/static/style.css">
     <link rel="stylesheet" href="/static/recovery.css">
     <script src="/static/app.js" defer></script>
   </head>
   <body class="{{ 'authenticated' if actor else 'guest' }}">
     <a class="skip" href="#main">Skip to content</a>
+    <div id="submission-status" class="sr-only" role="status"></div>
     {% if preview_mode %}
       <div class="preview-banner" role="status">Isolated preview · Synthetic records · n8n and paid integrations disabled</div>
     {% endif %}

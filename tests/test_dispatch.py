@@ -10,6 +10,12 @@ from app.config import settings
 from tests.workflows_common import client, sig
 
 
+def mock_http(monkeypatch, handler):
+    monkeypatch.setattr(
+        dispatch, "_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+
+
 @pytest.fixture(autouse=True)
 def clean_dispatch():
     dispatch.reset()
@@ -27,7 +33,11 @@ def test_dispatch_debounces_a_burst(monkeypatch):
     calls = []
     monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
     monkeypatch.setattr(settings, "preview_mode", False)
-    monkeypatch.setattr(dispatch, "_post", lambda kind: calls.append(kind))
+
+    async def record(kind):
+        calls.append(kind)
+
+    monkeypatch.setattr(dispatch, "_post", record)
     background = BackgroundTasks()
     assert dispatch.notify(background, "orders") is True
     assert dispatch.notify(background, "orders") is False
@@ -42,7 +52,7 @@ def test_dispatch_failure_is_logged_and_swallowed(monkeypatch, caplog):
     def boom(*args, **kwargs):
         raise httpx.ConnectError("n8n down")
 
-    monkeypatch.setattr(dispatch.httpx, "post", boom)
+    mock_http(monkeypatch, boom)
     background = BackgroundTasks()
     assert dispatch.notify(background, "orders") is True
     with caplog.at_level(logging.WARNING, logger="commerceops"):
@@ -54,10 +64,10 @@ def test_dispatch_http_error_is_logged_and_swallowed(monkeypatch, caplog):
     monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
     monkeypatch.setattr(settings, "preview_mode", False)
 
-    def fail(url, **kwargs):
-        return httpx.Response(500, request=httpx.Request("POST", url))
+    def fail(request):
+        return httpx.Response(500, request=request)
 
-    monkeypatch.setattr(dispatch.httpx, "post", fail)
+    mock_http(monkeypatch, fail)
     background = BackgroundTasks()
     assert dispatch.notify(background, "orders") is True
     with caplog.at_level(logging.WARNING, logger="commerceops"):
@@ -74,13 +84,12 @@ def test_order_webhook_schedules_one_dispatch(monkeypatch):
     monkeypatch.setattr(settings, "n8n_base_url", "http://n8n.test")
     monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
     monkeypatch.setattr(settings, "preview_mode", False)
-    monkeypatch.setattr(
-        dispatch.httpx,
-        "post",
-        lambda url, **kwargs: (
-            posts.append(url) or httpx.Response(200, request=httpx.Request("POST", url))
-        ),
-    )
+
+    def succeed(request):
+        posts.append(str(request.url))
+        return httpx.Response(200, request=request)
+
+    mock_http(monkeypatch, succeed)
     monkeypatch.setattr(dispatch, "MIN_INTERVAL_SECONDS", 0.0)
     raw = b'{"id": 77, "name": "#77", "updated_at": "2026-11-01T00:00:00Z"}'
     headers = {
@@ -102,7 +111,7 @@ def test_dispatch_does_not_overlap_and_releases_after_failure(monkeypatch):
         attempts.append(1)
         raise httpx.InvalidURL("synthetic invalid URL")
 
-    monkeypatch.setattr(dispatch.httpx, "post", fail)
+    mock_http(monkeypatch, fail)
     first = BackgroundTasks()
     assert dispatch.notify(first, "orders")
     assert not dispatch.notify(BackgroundTasks(), "orders")
@@ -126,7 +135,11 @@ def test_abandoned_background_notice_can_be_replaced(monkeypatch):
     now = [100.0]
     calls = []
     monkeypatch.setattr(dispatch.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(dispatch, "_post", calls.append)
+
+    async def record(kind):
+        calls.append(kind)
+
+    monkeypatch.setattr(dispatch, "_post", record)
     abandoned = BackgroundTasks()
     assert dispatch.notify(abandoned, "orders")
     now[0] += dispatch.PENDING_LEASE_SECONDS + 1
@@ -135,3 +148,40 @@ def test_abandoned_background_notice_can_be_replaced(monkeypatch):
     asyncio.run(abandoned())
     asyncio.run(replacement())
     assert calls == ["orders"]
+
+
+def test_total_dispatch_deadline_releases_notice_slot(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+    monkeypatch.setattr(dispatch, "MIN_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(dispatch, "DISPATCH_TIMEOUT_SECONDS", 0.02)
+
+    async def stall(_request):
+        await asyncio.Event().wait()
+
+    mock_http(monkeypatch, stall)
+    first = BackgroundTasks()
+    assert dispatch.notify(first, "orders")
+    with caplog.at_level(logging.WARNING, logger="commerceops"):
+        asyncio.run(first())
+    assert "TimeoutError" in caplog.text
+
+    mock_http(monkeypatch, lambda request: httpx.Response(200, request=request))
+    second = BackgroundTasks()
+    assert dispatch.notify(second, "orders")
+    asyncio.run(second())
+
+
+def test_dispatch_does_not_read_response_body(monkeypatch):
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+
+    class UnneededBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            raise AssertionError("Dispatch must not consume a workflow response body")
+            yield b""  # pragma: no cover
+
+    mock_http(monkeypatch, lambda request: httpx.Response(200, stream=UnneededBody()))
+    task = BackgroundTasks()
+    assert dispatch.notify(task, "orders")
+    asyncio.run(task())

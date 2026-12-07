@@ -819,3 +819,257 @@ def test_preview_settings_ignore_dotenv_and_integration_environment(monkeypatch)
     assert preview.llm_mode == "mock" and preview.openai_api_key == ""
     assert preview.shopify_admin_token == "" and preview.n8n_base_url == ""
     assert preview.database_url == os.environ["DATABASE_URL"]
+
+
+def test_adapter_retry_budget_is_enforced_outside_adapter(monkeypatch):
+    monkeypatch.setattr(settings, "max_action_attempts", 2)
+
+    class AlwaysRetry:
+        calls = 0
+
+        def execute(self, request):
+            self.calls += 1
+            return ActionResult("retryable", "Synthetic definite non-execution")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        adapter = AlwaysRetry()
+        execute_approved(db, approval, adapter=adapter)
+        assert approval.execution_status == "retryable"
+        approval.next_attempt_at = utcnow() - timedelta(seconds=1)
+        execute_approved(db, approval, adapter=adapter)
+        assert approval.execution_status == "exhausted"
+        assert approval.next_attempt_at is None
+        execute_approved(db, approval, adapter=adapter)
+        assert adapter.calls == 2
+
+
+@pytest.mark.parametrize("invalid_detail", ["invalid\x00detail", "invalid\ud800"])
+def test_adapter_database_unsafe_detail_is_ambiguous(invalid_detail):
+    class InvalidDetail:
+        def execute(self, request):
+            return ActionResult("succeeded", invalid_detail)
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        execute_approved(db, approval, adapter=InvalidDetail())
+        execution = db.scalar(select(ActionExecution))
+        assert execution.state == "ambiguous"
+        assert approval.next_attempt_at is None
+        assert invalid_detail not in execution.detail
+
+
+def test_adapter_cannot_mutate_nested_reviewed_evidence():
+    class MutatingAdapter:
+        def execute(self, request):
+            request.reviewed_evidence["nested"]["value"] = "changed"
+            return ActionResult("succeeded", "Synthetic result")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db,
+            "exception",
+            "order",
+            123,
+            "review_delayed_order",
+            {"order_number": "#123", "nested": {"value": "reviewed"}},
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        original_hash = approval.evidence_hash
+        execute_approved(db, approval, adapter=MutatingAdapter())
+        assert approval.execution_status == "succeeded"
+        assert approval.supporting_facts["nested"]["value"] == "reviewed"
+        assert approval.evidence_hash == original_hash
+
+
+def test_scheduled_attempt_checkpoint_survives_interrupted_adapter():
+    from app.services.execution import ATTEMPT_CHECKPOINT
+
+    class Interrupted(BaseException):
+        pass
+
+    class CrashAdapter:
+        def execute(self, request):
+            with TestingSession() as other:
+                saved = other.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == request.idempotency_key
+                    )
+                )
+                assert saved.state == "started"
+                assert saved.detail == ATTEMPT_CHECKPOINT
+                assert saved.attempts == request.attempt
+                assert saved.evidence_hash == request.evidence_hash
+            raise Interrupted
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        approval_id = approval.id
+        with pytest.raises(Interrupted):
+            execute_approved(db, approval, adapter=CrashAdapter(), durable=True)
+        db.rollback()
+
+    class RecordingAdapter:
+        calls = 0
+
+        def execute(self, request):
+            self.calls += 1
+            return ActionResult("succeeded", "Unexpected invocation")
+
+    adapter = RecordingAdapter()
+    with TestingSession() as db:
+        approval = db.get(Approval, approval_id)
+        execute_approved(db, approval, adapter=adapter, durable=True)
+        assert approval.execution_status == "queued"
+        approval.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        execute_approved(db, approval, adapter=adapter, durable=True)
+        db.commit()
+        assert approval.execution_status == "ambiguous"
+        assert approval.attempts == 1
+        assert approval.next_attempt_at is None
+        execution = db.scalar(select(ActionExecution))
+        assert execution.state == "ambiguous" and execution.attempts == 1
+        assert db.scalar(select(Audit).where(Audit.event == "action_attempt_prepared"))
+        assert adapter.calls == 0
+
+
+def test_durable_retry_reuses_identity_and_persists_new_attempt(monkeypatch):
+    monkeypatch.setattr(settings, "max_action_attempts", 3)
+    requests = []
+
+    class RetryAdapter:
+        def execute(self, request):
+            requests.append(request)
+            state = "retryable" if request.attempt == 1 else "succeeded"
+            return ActionResult(state, "Synthetic result")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        execute_approved(db, approval, adapter=RetryAdapter(), durable=True)
+        db.commit()
+        assert approval.execution_status == "retryable"
+        approval.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        execute_approved(db, approval, adapter=RetryAdapter(), durable=True)
+        db.commit()
+        assert approval.execution_status == "succeeded"
+        assert requests[0].idempotency_key == requests[1].idempotency_key
+        assert [request.attempt for request in requests] == [1, 2]
+        execution = db.scalar(select(ActionExecution))
+        assert execution.state == "succeeded" and execution.attempts == 2
+        execute_approved(db, approval, adapter=RetryAdapter(), durable=True)
+        assert len(requests) == 2
+
+
+def test_prepared_checkpoint_revalidates_source_after_commit(monkeypatch):
+    calls = []
+
+    class RecordingAdapter:
+        def execute(self, request):
+            calls.append(request)
+            return ActionResult("succeeded", "Unexpected invocation")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        original_commit = db.commit
+        changed = False
+
+        def commit_and_change_source():
+            nonlocal changed
+            original_commit()
+            if not changed:
+                changed = True
+                with TestingSession() as other:
+                    order = other.get(Order, 123)
+                    order.fulfillment_status = "fulfilled"
+                    other.commit()
+
+        monkeypatch.setattr(db, "commit", commit_and_change_source)
+        execute_approved(db, approval, adapter=RecordingAdapter(), durable=True)
+        original_commit()
+        assert changed and calls == []
+        assert approval.execution_status == "ambiguous"
+        assert db.scalar(select(ActionExecution)).attempts == 1
+
+
+def test_scheduled_batch_preserves_earlier_result_on_later_database_failure(monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from app.routes import integrations
+
+    with TestingSession() as db:
+        ids = []
+        for subject in (123, 124):
+            approval = create_approval(
+                db, "exception", "order", subject, "review_delayed_order", {}
+            )
+            decide_approval(db, approval.id, "approved", "operator")
+            ids.append(approval.id)
+
+    def interrupted_batch(db, approval, **kwargs):
+        if approval.id == ids[1]:
+            raise OperationalError("synthetic", {}, RuntimeError("synthetic database outage"))
+        return execute_approved(db, approval, **kwargs)
+
+    headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    monkeypatch.setattr(integrations, "execute_approved", interrupted_batch)
+    assert client.post("/api/n8n/delayed-exceptions", headers=headers).status_code == 503
+    with TestingSession() as db:
+        assert db.get(Approval, ids[0]).execution_status == "succeeded"
+        assert db.get(Approval, ids[1]).execution_status == "queued"
+    monkeypatch.setattr(integrations, "execute_approved", execute_approved)
+    assert client.post("/api/n8n/delayed-exceptions", headers=headers).status_code == 200
+    with TestingSession() as db:
+        assert all(db.get(Approval, aid).execution_status == "succeeded" for aid in ids)
+        assert len(db.scalars(select(ActionExecution)).all()) == 2
+        assert all(item.attempts == 1 for item in db.scalars(select(ActionExecution)))
+
+
+def test_started_checkpoint_recovery_guidance_blocks_retry():
+    from app.recovery import recovery_counts, recovery_page
+    from app.services.execution import ATTEMPT_CHECKPOINT
+
+    sign_in()
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        approval.attempts = 1
+        approval.next_attempt_at = utcnow() + timedelta(seconds=30)
+        db.add(
+            ActionExecution(
+                idempotency_key=f"approval:{approval.id}",
+                proposed_action=approval.proposed_action,
+                evidence_hash=approval.evidence_hash,
+                state="started",
+                detail=ATTEMPT_CHECKPOINT,
+                attempts=1,
+            )
+        )
+        db.commit()
+        aid = approval.id
+        assert recovery_counts(db)["uncertain"] == 1
+        rows, _, _, _ = recovery_page(db, category="uncertain")
+        assert rows[0]["raw_state"] == "started"
+        assert "do not retry" in rows[0]["next_action"]
+    response = client.get(f"/approvals/{aid}")
+    assert response.status_code == 200
+    assert "Execution outcome not recorded" in response.text
+    assert "Retrying is blocked" in response.text

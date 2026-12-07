@@ -429,3 +429,115 @@ def test_missing_source_timestamp_cannot_overwrite_order_and_created_time_is_sta
         db.commit()
         assert process_delivery(db, d.id)["status"] == "processed"
         assert as_utc(order.created_at) == as_utc(created)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"id":1,"id":2,"updated_at":"2026-01-01T00:00:00Z"}',
+        b'{"id":1,"metadata":{"duplicate":1,"duplicate":2}}',
+        b'{"id":1,"metadata":NaN}',
+    ],
+)
+def test_signed_ambiguous_json_is_not_persisted(monkeypatch, raw):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    response = client.post(
+        "/webhooks/shopify/orders",
+        content=raw,
+        headers={
+            "X-Shopify-Hmac-SHA256": sig(raw),
+            "X-Shopify-Webhook-Id": "ambiguous-json",
+            "X-Shopify-Shop-Domain": "demo.myshopify.com",
+        },
+    )
+    assert response.status_code == 400
+    with TestingSession() as db:
+        assert db.scalar(select(Delivery).where(Delivery.webhook_id == "ambiguous-json")) is None
+
+
+def test_repeated_signed_webhook_headers_are_rejected(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    raw = b'{"id":1,"updated_at":"2026-01-01T00:00:00Z"}'
+    headers = [
+        ("X-Shopify-Hmac-SHA256", sig(raw)),
+        ("X-Shopify-Webhook-Id", "duplicate-header"),
+        ("X-Shopify-Shop-Domain", "demo.myshopify.com"),
+        ("X-Shopify-Shop-Domain", "different.myshopify.com"),
+    ]
+    response = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+    assert response.status_code == 400
+    with TestingSession() as db:
+        assert db.scalar(select(Delivery).where(Delivery.webhook_id == "duplicate-header")) is None
+
+
+def test_durable_receipt_does_not_require_post_commit_refresh(monkeypatch):
+    from sqlalchemy.orm import Session
+
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", False)
+
+    def unavailable(*args, **kwargs):
+        raise AssertionError("Post-commit refresh must not be required")
+
+    monkeypatch.setattr(Session, "refresh", unavailable)
+    raw = b'{"id":1,"updated_at":"2026-01-01T00:00:00Z"}'
+    response = client.post(
+        "/webhooks/shopify/orders",
+        content=raw,
+        headers={
+            "X-Shopify-Hmac-SHA256": sig(raw),
+            "X-Shopify-Webhook-Id": "no-refresh",
+            "X-Shopify-Shop-Domain": "demo.myshopify.com",
+        },
+    )
+    assert response.status_code == 202
+    with TestingSession() as db:
+        assert db.get(Delivery, response.json()["delivery_id"]).webhook_id == "no-refresh"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/n8n/process-delivery/1",
+        "/api/n8n/process-next",
+        "/api/n8n/triage-next",
+        "/api/n8n/delayed-exceptions",
+        "/api/support",
+    ],
+)
+def test_repeated_worker_secret_is_rejected(path):
+    secret = settings.n8n_webhook_secret
+    response = client.post(
+        path,
+        headers=[("X-N8N-Secret", secret), ("X-N8N-Secret", secret)],
+        json={"message": "Synthetic inquiry"},
+    )
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://n8n.test",
+        "http://operator:synthetic-secret@n8n.test",
+        "http://n8n.test/webhook",
+        "http://n8n.test?token=synthetic-secret",
+        "http://n8n.test/#fragment",
+        "http://n8n.test:invalid",
+        "http://n8n.test\\other",
+    ],
+)
+def test_worker_url_rejects_ambiguous_or_credential_bearing_origins(url):
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    with pytest.raises(ValidationError) as exc:
+        Settings(n8n_base_url=url)
+    assert "synthetic-secret" not in str(exc.value)
+
+
+def test_worker_origin_accepts_internal_http_and_canonicalizes_slash():
+    from app.config import Settings
+
+    assert Settings(n8n_base_url="http://n8n:5678/").n8n_base_url == "http://n8n:5678"

@@ -25,7 +25,7 @@ def canonical_shop_domain(value: str) -> str:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
     database_url: str = "sqlite:///./commerceops.db"
     preview_mode: bool = False
     app_secret: str = "local-development-secret-change-me"
@@ -55,6 +55,34 @@ class Settings(BaseSettings):
     retry_base_seconds: int = Field(default=30, ge=1, le=3600)
     mock_retry_after_seconds: int = Field(default=0, ge=0, le=86400)
     store_policies: dict[str, str] = DEFAULT_STORE_POLICIES.copy()
+
+    @field_validator("n8n_base_url")
+    @classmethod
+    def validate_worker_origin(cls, value):
+        if not value:
+            return ""
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+            valid = (
+                parsed.scheme in ("http", "https")
+                and parsed.hostname
+                and parsed.username is None
+                and parsed.password is None
+                and (port is None or port > 0)
+                and parsed.path in ("", "/")
+                and not parsed.query
+                and not parsed.fragment
+                and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+                and "\\" not in value
+                and value
+                in (f"{parsed.scheme}://{parsed.netloc}", f"{parsed.scheme}://{parsed.netloc}/")
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("N8N_BASE_URL must be an HTTP(S) origin without credentials")
+        return value.rstrip("/")
 
     @field_validator("operator_origin")
     @classmethod
@@ -117,6 +145,7 @@ def load_settings():
             llm_mode="mock",
             openai_api_key="",
             n8n_base_url="",
+            n8n_dispatch_enabled=False,
             n8n_webhook_secret=secrets.token_urlsafe(32),
             order_delay_hours=48,
             mock_action_failures=0,

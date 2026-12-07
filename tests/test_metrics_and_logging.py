@@ -68,3 +68,12 @@ def test_queue_wait_clamps_clock_skew_to_zero():
     body = render()
     assert 'commerceops_queue_wait_seconds_bucket{kind="clock-skew-test",le="1"} 1' in body
     assert 'commerceops_queue_wait_seconds_sum{kind="clock-skew-test"} 0' in body
+
+
+def test_http_method_labels_are_bounded_and_do_not_leak_request_tokens():
+    client = TestClient(main.app, raise_server_exceptions=False)
+    for method in ("SYNTHETIC-UNRECOGNIZED-ONE", "SYNTHETIC-UNRECOGNIZED-TWO"):
+        assert client.request(method, "/live").status_code == 405
+    body = client.get("/metrics").text
+    assert 'method="OTHER"' in body
+    assert "SYNTHETIC-UNRECOGNIZED" not in body

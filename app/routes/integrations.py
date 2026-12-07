@@ -1,6 +1,7 @@
 """Shopify intake webhooks and n8n worker endpoints."""
 
 import json
+from typing import Annotated
 
 from fastapi import (
     APIRouter,
@@ -42,8 +43,41 @@ from app.workers import (
 router = APIRouter()
 
 
+def valid_worker_header(values: list[str] | None) -> bool:
+    return bool(
+        values
+        and len(values) == 1
+        and valid_integration_secret(values[0], settings.n8n_webhook_secret)
+    )
+
+
 async def webhook_body(request: Request):
     return await request.body()
+
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def reject_json_constant(_value):
+    raise ValueError("Nonstandard JSON constant")
+
+
+def reject_ambiguous_shopify_headers(request: Request):
+    for name in (
+        "x-shopify-hmac-sha256",
+        "x-shopify-webhook-id",
+        "x-shopify-shop-domain",
+        "x-shopify-topic",
+        "x-shopify-event-id",
+    ):
+        if len(request.headers.getlist(name)) > 1:
+            raise HTTPException(400, "Repeated Shopify header")
 
 
 def acknowledge_existing_delivery(db, existing, *, shop, topic, event_id, payload):
@@ -82,10 +116,13 @@ def shopify_order(
     db: Session = Depends(get_db),
 ):
     # Database operations run in the sync worker pool, not on the ASGI event loop.
+    reject_ambiguous_shopify_headers(request)
     if not verify_shopify(raw, request.headers.get("x-shopify-hmac-sha256")):
         raise HTTPException(401, "invalid webhook signature")
     try:
-        payload = json.loads(raw)
+        payload = json.loads(
+            raw, object_pairs_hook=unique_json_object, parse_constant=reject_json_constant
+        )
     except (ValueError, RecursionError):
         raise HTTPException(400, "invalid JSON") from None
     if not isinstance(payload, dict):
@@ -132,6 +169,7 @@ def shopify_order(
     try:
         db.add(delivery)
         db.flush()
+        delivery_id = delivery.id
         audit(
             db,
             "delivery",
@@ -149,29 +187,30 @@ def shopify_order(
                 db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
             )
         raise
-    db.refresh(delivery)
+    # The acknowledged ID was captured in the transaction; do not introduce a
+    # new database dependency after committing the durable delivery.
     notify(background, "orders")
-    return JSONResponse({"received": True, "delivery_id": delivery.id}, status_code=202)
+    return JSONResponse({"received": True, "delivery_id": delivery_id}, status_code=202)
 
 
 @router.post("/api/n8n/process-delivery/{delivery_id}")
 def n8n_process(
     delivery_id: int,
-    x_n8n_secret: str | None = Header(default=None),
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
     db: Session = Depends(get_db),
 ):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     return process_delivery(db, delivery_id)
 
 
 @router.post("/api/n8n/process-next")
 def n8n_next(
-    x_n8n_secret: str | None = Header(default=None),
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
     db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
 ):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     return run_batch(db, 1, process_next_delivery, batch_size, "processed")
 
@@ -187,10 +226,10 @@ class Inquiry(BaseModel):
 def support_api(
     data: Inquiry,
     background: BackgroundTasks,
-    x_n8n_secret: str | None = Header(default=None),
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
     db: Session = Depends(get_db),
 ):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     if not data.message.strip() or not valid_text_fields(
         data.message, data.order_ref, data.email, data.request_key
@@ -210,12 +249,12 @@ def support_api(
 
 @router.post("/api/n8n/triage-next")
 def triage_next(
-    x_n8n_secret: str | None = Header(default=None),
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
     db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
     mock_only: bool = Query(False),
 ):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     # The extra scheduled poll must never increase external AI invocation cadence.
     if mock_only and settings.llm_mode != "mock":
@@ -232,8 +271,11 @@ def triage_next(
 
 
 @router.post("/api/n8n/delayed-exceptions")
-def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+def scan_delayed(
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
+    db: Session = Depends(get_db),
+):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     scanned, new_exceptions, delayed_scan_has_more = scan_delayed_orders(db)
     # Select candidates without row locks: execute_approved acquires the shared
@@ -251,6 +293,8 @@ def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = 
     ).all()
     action_outcomes = {
         "succeeded": 0,
+        "blocked_prior_outcome": 0,
+        "superseded": 0,
         "retryable": 0,
         "exhausted": 0,
         "ambiguous": 0,
@@ -258,10 +302,12 @@ def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = 
         "invalid_action": 0,
     }
     for approval in pending:
-        execute_approved(db, approval)
-        if approval.execution_status in action_outcomes:
-            action_outcomes[approval.execution_status] += 1
-    db.commit()
+        # A later lock timeout or outage cannot roll back an earlier outcome.
+        execute_approved(db, approval, durable=True)
+        state = approval.execution_status
+        db.commit()
+        if state in action_outcomes:
+            action_outcomes[state] += 1
     return heartbeat(
         db,
         3,
@@ -281,6 +327,8 @@ def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = 
                 "ambiguous",
                 "evidence_changed",
                 "invalid_action",
+                "blocked_prior_outcome",
+                "superseded",
             )
         ),
     )

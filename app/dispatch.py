@@ -1,5 +1,6 @@
 """Best-effort n8n wake-up notices after durable enqueue."""
 
+import asyncio
 import json
 import logging
 import threading
@@ -16,6 +17,7 @@ log = logging.getLogger("commerceops")
 PATHS = {"orders": "orders/process", "support": "support/triage", "approvals": "exceptions/scan"}
 MIN_INTERVAL_SECONDS = 2.0
 PENDING_LEASE_SECONDS = 30.0
+DISPATCH_TIMEOUT_SECONDS = 2.0
 
 _lock = threading.Lock()
 _last_notice: dict[str, float] = {}
@@ -55,7 +57,7 @@ def notify(background: BackgroundTasks, kind: str) -> bool:
     return True
 
 
-def _deliver(kind: str, token: object) -> None:
+async def _deliver(kind: str, token: object) -> None:
     with _lock:
         pending = _pending.get(kind)
         if pending is None or pending[1] is not token:
@@ -63,22 +65,30 @@ def _deliver(kind: str, token: object) -> None:
         del _pending[kind]
         _in_flight.add(kind)
     try:
-        _post(kind)
+        await _post(kind)
     finally:
         with _lock:
             _in_flight.discard(kind)
 
 
-def _post(kind: str) -> None:
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=DISPATCH_TIMEOUT_SECONDS, trust_env=False, follow_redirects=False
+    )
+
+
+async def _post(kind: str) -> None:
     url = f"{settings.n8n_base_url}/webhook/commerceops/{PATHS[kind]}"
     try:
-        response = httpx.post(
-            url,
-            json={"event": "work_available", "kind": kind},
-            timeout=2.0,
-        )
-        response.raise_for_status()
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        # One total deadline, including connect and response headers. The notice
+        # does not need the response body and must not occupy a sync worker.
+        async with (
+            asyncio.timeout(DISPATCH_TIMEOUT_SECONDS),
+            _client() as client,
+            client.stream("POST", url, json={"event": "work_available", "kind": kind}) as response,
+        ):
+            response.raise_for_status()
+    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL) as exc:
         inc_counter("popify_dispatch_attempts_total", kind=kind, outcome="failed")
         log.warning(
             json.dumps(
