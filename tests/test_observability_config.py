@@ -15,6 +15,10 @@ ALERT_NAMES = [
     "PopifyQueueWaitP95High",
     "PopifyDatabaseMetricsUnavailable",
     "PopifyEligibleQueueOverdue",
+    "PopifyWorkerAttention",
+    "PopifyRecoveryAttention",
+    "PopifyQueueExhausted",
+    "PopifyDispatchFailures",
 ]
 
 EXPECTED_RULES = {
@@ -40,6 +44,26 @@ EXPECTED_RULES = {
     },
     "PopifyEligibleQueueOverdue": {
         "expr": 'popify_queue_oldest_due_seconds{job="popify-api"} >= 120',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyWorkerAttention": {
+        "expr": 'popify_worker_attention{job="popify-api"} > 0',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyRecoveryAttention": {
+        "expr": 'popify_recovery_attention_items{job="popify-api"} > 0',
+        "for": "1m",
+        "severity": "critical",
+    },
+    "PopifyQueueExhausted": {
+        "expr": 'popify_queue_exhausted_items{job="popify-api"} > 0',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyDispatchFailures": {
+        "expr": 'increase(popify_dispatch_attempts_total{job="popify-api",outcome="failed"}[5m]) > 0',
         "for": "1m",
         "severity": "warning",
     },
