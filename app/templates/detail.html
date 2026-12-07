@@ -6,6 +6,7 @@
     <div><div class="eyebrow">{{ kind|upper }} RECORD · MOCK MODE</div><h1>{{ title }}</h1><p class="sub">Recorded facts, human decisions, and a traceable outcome.</p></div>
     <button class="secondary" type="button" data-refresh-page>Refresh status ↻</button>
   </div>
+  {% if decision_error %}<section class="notice error" aria-labelledby="decision-error"><h2 id="decision-error" tabindex="-1" data-focus-on-load>Decision not saved</h2><p>{{ decision_error }}</p><a href="#approval-actions">Review current decision and recovery</a></section>{% endif %}
   <section class="notice {{ record_guidance.tone }} record-guidance" aria-labelledby="record-guidance-title">
     <span class="eyebrow">CURRENT STATE · PERSISTED RECORD</span>
     <h2 id="record-guidance-title">{{ record_guidance.state }}</h2>

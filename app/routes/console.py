@@ -434,7 +434,7 @@ def queue_page(
     )
 
 
-def detail_response(kind, record_id, request, actor, db, status_code=200):
+def detail_response(kind, record_id, request, actor, db, status_code=200, decision_error=None):
     model = {"order": Order, "case": Case, "approval": Approval, "delivery": Delivery}[kind]
     entity = db.get(model, record_id)
     if not entity:
@@ -714,6 +714,7 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "ambiguous_execution": ambiguous_execution,
             "own_action_execution": own_action_execution,
             "record_guidance": guidance,
+            "decision_error": decision_error,
             "scenario_id": scenario_id,
             "refresh_supported": refresh_supported,
             "preview_can_demonstrate_blocked": settings.preview_mode
@@ -820,9 +821,31 @@ def approval_decision(
     except LookupError:
         raise HTTPException(404) from None
     except ApprovalEvidenceStale:
-        return detail_response("approval", approval_id, request, actor, db, status_code=409)
+        return detail_response(
+            "approval",
+            approval_id,
+            request,
+            actor,
+            db,
+            status_code=409,
+            decision_error="The evidence changed. Review the current facts before deciding.",
+        )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
+    if decision != approval.status and "text/html" in request.headers.get("accept", ""):
+        db.rollback()
+        return detail_response(
+            "approval",
+            approval_id,
+            request,
+            actor,
+            db,
+            status_code=409,
+            decision_error=(
+                "Your decision was not saved because this approval changed. "
+                "Review the recorded decision and current recovery options."
+            ),
+        )
     if decision == "approved" and approval.status == "approved":
         notify(background, "approvals")
     scenario_id = request.query_params.get("from_scenario")

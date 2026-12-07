@@ -1468,3 +1468,48 @@ def test_scheduled_manual_requeue_remains_visible_in_processing_queues():
             f"/{record_path}/{record_id}?"
             not in client.get(f"/queues/{section}?status=eligible").text
         )
+
+
+def test_browser_conflicting_decision_reports_saved_state_without_second_action():
+    token = sign_in()
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 5901, "review_delayed_order", {"order_number": "#5901"}
+        )
+        approval_id = approval.id
+        db.commit()
+    path = f"/approvals/{approval_id}/decision?from_queue=approvals&status=pending"
+    headers = {"Accept": "text/html"}
+    rejected = {"csrf_token": token, "decision": "rejected"}
+    assert (
+        client.post(path, data=rejected, headers=headers, follow_redirects=False).status_code == 303
+    )
+    conflict = client.post(
+        path,
+        data={**rejected, "decision": "approved"},
+        headers=headers,
+        follow_redirects=False,
+    )
+    assert conflict.status_code == 409
+    assert 'id="decision-error" tabindex="-1" data-focus-on-load' in conflict.text
+    assert "Your decision was not saved" in conflict.text
+    assert "Rejected by" in conflict.text
+    assert 'href="/queues/approvals?status=pending"' in conflict.text
+    assert (
+        client.post(path, data=rejected, headers=headers, follow_redirects=False).status_code == 303
+    )
+    with TestingSession() as db:
+        assert db.get(Approval, approval_id).status == "rejected"
+        assert db.scalar(select(ActionExecution)) is None
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Audit)
+                .where(
+                    Audit.entity_type == "approval",
+                    Audit.entity_id == approval_id,
+                    Audit.event.in_(["approval_approved", "approval_rejected"]),
+                )
+            )
+            == 1
+        )
