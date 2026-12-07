@@ -11,6 +11,7 @@ from threading import Event
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -93,6 +94,79 @@ def measure_workflow_index(isolated):
         )
 
 
+def verify_intake_contention(sessions, raw, headers):
+    """Hold real relation locks; verify bounded HTTP failure and durable retry."""
+    sqlstates = []
+    previous_override = main.app.dependency_overrides[get_db]
+
+    def bounded_session_override():
+        with sessions() as db:
+            # Test-only backstop: a regression cannot leave CI waiting indefinitely.
+            db.execute(text("SET LOCAL statement_timeout = '10s'"))
+            try:
+                yield db
+            except DBAPIError as exc:
+                sqlstates.append(getattr(exc.orig, "sqlstate", None))
+                raise
+
+    delivery_headers = {**headers, "X-Shopify-Webhook-Id": "intake-lock-probe"}
+    support_payload = {
+        "message": "Synthetic intake contention probe",
+        "request_key": "intake-lock-probe",
+    }
+    support_headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    probes = (
+        (
+            "deliveries",
+            "/webhooks/shopify/orders",
+            {"content": raw, "headers": delivery_headers},
+            Delivery,
+            Delivery.webhook_id,
+            200,
+        ),
+        (
+            "support_cases",
+            "/api/support",
+            {"json": support_payload, "headers": support_headers},
+            Case,
+            Case.request_key,
+            202,
+        ),
+    )
+    main.app.dependency_overrides[get_db] = bounded_session_override
+    try:
+        with TestClient(main.app) as client:
+            for table, path, kwargs, model, key, replay_status in probes:
+                with sessions() as holder:
+                    holder.execute(text(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+                    response = client.post(path, **kwargs)
+                    assert response.status_code == 503, response.status_code
+                    assert response.headers.get("Retry-After") == "5"
+                    assert "Database temporarily unavailable" in response.json()["detail"]
+                    assert sqlstates[-1:] == ["55P03"], sqlstates
+                    holder.rollback()
+                with sessions() as db:
+                    assert (
+                        db.scalar(
+                            select(func.count()).select_from(model).where(key == "intake-lock-probe")
+                        )
+                        == 0
+                    )
+                assert client.post(path, **kwargs).status_code == 202
+                assert client.post(path, **kwargs).status_code == replay_status
+                with sessions() as db:
+                    assert (
+                        db.scalar(
+                            select(func.count()).select_from(model).where(key == "intake-lock-probe")
+                        )
+                        == 1
+                    )
+        assert sqlstates == ["55P03", "55P03"], sqlstates
+    finally:
+        main.app.dependency_overrides[get_db] = previous_override
+    print("PASS: signed intake without event ID and support intake recover from bounded locks")
+
+
 def run():
     if engine.dialect.name != "postgresql":
         raise RuntimeError("Run inside the Compose API container")
@@ -108,8 +182,6 @@ def run():
         Base.metadata.create_all(isolated)
         # Actual PostgreSQL snapshot sees a consistent committed version even
         # when another session commits during a poll.
-        from sqlalchemy.exc import DBAPIError
-
         with sessions() as monitor:
             configure_monitor_transaction(monitor)
             assert monitor.scalar(text("SHOW transaction_isolation")) == "repeatable read"
@@ -1087,6 +1159,7 @@ def run():
             )
             assert original.state == "ambiguous" and original.attempts == 1
 
+        verify_intake_contention(sessions, raw, headers)
         measure_workflow_index(isolated)
         print(
             "PASS: concurrent webhook duplicates, duplicate workers, first-insert/out-of-order races, conflicting support request-key reuse, repeated and conflicting approval decisions, source freshness locking, refresh/execution and retry/execution races, concurrent replacement requests, immutable reconciliation follow-ups, later evidence racing replacement execution, duplicate decision callbacks, concurrent blocker resolution/requeue, and repeated execution."
