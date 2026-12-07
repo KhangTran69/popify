@@ -133,6 +133,21 @@ try {
   await Promise.all([support.page.waitForURL(/\/cases\/\d+/),support.page.getByRole("button",{name:"Queue inquiry"}).click()]);
   const approved = {url:support.page.url(),csrf};
   await support.page.setViewportSize({width:1280,height:900});
+  await support.page.goto(base+"/queues/cases?q=STALE-MATCH-CI");
+  const staleMatch = support.page.getByRole("row").filter({hasText:"No longer verified"});
+  assert.equal(await staleMatch.count(),1);
+  await staleMatch.getByRole("link",{name:/Case #/}).focus();
+  await Promise.all([support.page.waitForURL(/\/cases\/\d+/),support.page.keyboard.press("Enter")]);
+  assert(await support.page.getByRole("status").filter({hasText:"Order match is no longer verified"}).isVisible());
+  assert(await support.page.getByRole("heading",{name:"Historical draft response"}).isVisible());
+  assert.equal(await support.page.locator('a[href^="/orders/"]').count(),0);
+  await scan(support.page,"managed-stale-order-case");
+  const staleMatchApproval = await findApproval(support.page,support.page.url());
+  await support.page.goto(staleMatchApproval);
+  assert(await support.page.getByRole("status").filter({hasText:"Order match is no longer verified"}).isVisible());
+  assert.equal(await support.page.getByRole("link",{name:/Open current order/}).count(),0);
+  assert(!(await support.page.locator("main").innerText()).includes("98.76"));
+  await scan(support.page,"managed-stale-order-approval");
   const rejected = await queueInquiry(support.page,"Synthetic staging inquiry rejected");
   // Exercise the actual app refresh script with its strict CSP intact.
   await Promise.all([support.page.waitForNavigation(),support.page.getByRole("button",{name:"Refresh status"}).click()]);

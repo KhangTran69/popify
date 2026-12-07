@@ -30,10 +30,11 @@
         <dl class="facts">
           <dt>Status</dt><dd><span class="pill">{{ entity.status.replace('_', ' ') }}</span></dd>
           <dt>Category</dt><dd>{{ 'Awaiting classification' if entity.status == 'queued' else entity.category.replace('_', ' ') ~ ' · ' ~ entity.confidence ~ '% confidence' }}</dd>
-          <dt>Matched order</dt><dd>{% if entity.order %}<a href="/orders/{{ entity.order_id }}{{ detail_query }}">{{ entity.order.order_number }} ↗</a>{% else %}{{ 'Pending verification' if entity.status == 'queued' else 'No matching order' }}{% endif %}</dd>
+          <dt>Matched order</dt><dd>{% if current_order %}<a href="/orders/{{ current_order.id }}{{ detail_query }}">{{ current_order.order_number }} ↗</a>{% elif case_order_invalid %}No longer verified{% else %}{{ 'Pending verification' if entity.status == 'queued' else 'No matching order' }}{% endif %}</dd>
         </dl>
         <h3>Customer message</h3><div class="message">{{ entity.message }}</div>
-        <h3>Draft response</h3><div class="draft">{{ entity.draft or 'Queued for triage. Refresh after the next n8n run.' }}</div>
+        {% if case_order_invalid %}<div class="notice warn" role="status"><strong>Order match is no longer verified.</strong><p>The saved draft is historical. Review current inquiry facts before using it.</p></div>{% endif %}
+        <h3>{{ 'Historical draft response' if case_order_invalid else 'Draft response' }}</h3><div class="draft">{{ entity.draft or 'Queued for triage. Refresh after the next n8n run.' }}</div>
         <p class="field-help">Draft only. Any completed response is a mock action.</p>
         {% if entity.missing_info %}<div class="notice warn"><strong>Review needed</strong><p>{{ entity.missing_info }}</p></div>{% endif %}
         {% if entity.failure_detail and entity.execution_status not in ['evidence_changed', 'invalid_action'] %}<div class="notice error">{{ entity.failure_detail }}</div>{% endif %}
@@ -106,7 +107,7 @@
               {% if facts.get('hours_threshold') is not none %}<dt>Delay threshold</dt><dd>{{ facts.hours_threshold }} hours</dd>{% endif %}
             {% endif %}
           </dl>
-          {% if current_order %}<p class="field-help">Current order state: {{ current_order.fulfillment_status }} · {{ current_order.currency }} {{ current_order.total }}. <a href="/orders/{{ current_order.id }}{{ detail_query }}">Open current order ↗</a></p>{% endif %}
+          {% if current_order %}<p class="field-help">Current order state: {{ current_order.fulfillment_status }} · {{ current_order.currency }} {{ current_order.total }}. <a href="/orders/{{ current_order.id }}{{ detail_query }}">Open current order ↗</a></p>{% elif case_order_invalid %}<p class="notice warn" role="status">Order match is no longer verified. The recorded order context above is historical.</p>{% endif %}
           {% if not facts.get('order_fulfillment_status') %}<p class="field-help">Full order state was not captured in this older approval. Check the current order separately.</p>{% endif %}
         </div>
         {% if entity.kind == 'support' or entity.subject_type == 'case' %}

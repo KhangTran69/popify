@@ -17,7 +17,7 @@ from fastapi import (
 )
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import String, cast, func, literal, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
@@ -66,6 +66,7 @@ from app.services import (
     reconcile_approval_execution,
     refresh_approval,
 )
+from app.services.approvals import verified_linked_order
 from app.templating import templates
 
 router = APIRouter()
@@ -389,8 +390,6 @@ def queue_page(
     pages = max(1, ceil(total / 12))
     page = min(page, pages)
     query = select(model)
-    if section == "cases":
-        query = query.options(selectinload(Case.order))
     query = (
         query.where(*conditions)
         .order_by(model.id.desc())  # type: ignore[attr-defined]
@@ -404,6 +403,13 @@ def queue_page(
         recovery_states = {row[0].id: row[1] for row in recovered}
     else:
         rows = list(db.scalars(query))
+    # The queue is bounded to twelve records. Use the same identity rule as
+    # approval freshness, rather than treating a historical FK as a match.
+    current_orders = (
+        {row.id: verified_linked_order(db, row) for row in rows if row.order_id}
+        if section == "cases"
+        else {}
+    )
     return templates.TemplateResponse(
         request,
         "queue.html",
@@ -419,6 +425,7 @@ def queue_page(
             }.get(section, section.title()),
             "rows": rows,
             "recovery_states": recovery_states,
+            "current_orders": current_orders,
             "q": q,
             "status": status,
             "options": options,
@@ -473,7 +480,8 @@ def detail_response(kind, record_id, request, actor, db, status_code=200, decisi
     )
     related = journey["related"]
     subject = None
-    current_order = None
+    current_order = verified_linked_order(db, entity) if kind == "case" else None
+    case_order_invalid = bool(kind == "case" and entity.order_id and current_order is None)
     freshness_differences = []
     approval_history = []
     approval_history_total = 0
@@ -497,7 +505,14 @@ def detail_response(kind, record_id, request, actor, db, status_code=200, decisi
     if kind == "approval":
         subject = db.get(Order if entity.subject_type == "order" else Case, entity.subject_id)
         current_order = (
-            subject if entity.subject_type == "order" else subject.order if subject else None
+            subject
+            if entity.subject_type == "order"
+            else verified_linked_order(db, subject)
+            if subject
+            else None
+        )
+        case_order_invalid = bool(
+            entity.subject_type == "case" and subject and subject.order_id and current_order is None
         )
         freshness_differences = approval_freshness_differences(db, entity)
         prior_execution = db.scalar(
@@ -682,6 +697,7 @@ def detail_response(kind, record_id, request, actor, db, status_code=200, decisi
             "preview_run_due": preview_run_due,
             "subject": subject,
             "current_order": current_order,
+            "case_order_invalid": case_order_invalid,
             "freshness_differences": freshness_differences,
             "freshness_comparison": approval_freshness_comparison(db, entity)
             if kind == "approval"

@@ -524,6 +524,18 @@ def test_signed_order_identity_change_requires_redacted_fresh_support_review(mon
     with TestingSession() as db:
         assert db.get(Approval, approval_id).execution_status == "evidence_changed"
         assert db.scalar(select(ActionExecution)) is None
+        case_id = db.scalar(select(Case.id))
+        linked_order_id = db.scalar(select(Case.order_id))
+    case_page = client.get(f"/cases/{case_id}").text
+    approval_page = client.get(f"/approvals/{approval_id}").text
+    queue_page = client.get("/queues/cases").text
+    assert "Order match is no longer verified" in case_page and "Historical draft" in case_page
+    assert "Order match is no longer verified" in approval_page
+    assert "No longer verified" in queue_page
+    for page in (case_page, approval_page):
+        assert f'href="/orders/{linked_order_id}' not in page
+        assert "98.76" not in page
+    assert "12.34" in approval_page  # Preserve the reviewed historical snapshot.
     assert (
         client.post(
             f"/approvals/{approval_id}/refresh",
