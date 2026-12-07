@@ -1,4 +1,4 @@
-"""Aggregate elapsed lifecycle evidence for an explicitly disposable support cohort.
+"""Aggregate elapsed lifecycle evidence for explicitly disposable order and support cohorts.
 
 Only counts and durations are returned. Automated elapsed time is not human
 handling time, production reliability, or measured business value.
@@ -11,21 +11,121 @@ from statistics import median
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import ActionExecution, Approval, Audit, Case, ExecutionReconciliation
+from app.models import (
+    ActionExecution,
+    Approval,
+    Audit,
+    Case,
+    Delivery,
+    ExecutionReconciliation,
+    Order,
+)
 from app.services.common import as_utc
 
 MAX_CASES = 100
 MAX_AUDIT_EVENTS = 10000
 
 
-def summarize_synthetic_support(db, case_keys):
+def require_synthetic_cohort(keys):
     if os.environ.get("POPIFY_CONFIRM_DISPOSABLE") != "1" or settings.llm_mode != "mock":
         raise RuntimeError("Synthetic cohort evidence requires disposable mock configuration")
-    if not 1 <= len(case_keys) <= MAX_CASES or len(set(case_keys)) != len(case_keys):
+    if not 1 <= len(keys) <= MAX_CASES or len(set(keys)) != len(keys):
         raise ValueError("Require a bounded explicit cohort with unique keys")
+
+
+def chronological(*values):
+    return all(value is not None for value in values) and all(
+        start <= end for start, end in zip(values, values[1:], strict=False)
+    )
+
+
+def summarize_synthetic_support(db, case_keys):
+    require_synthetic_cohort(case_keys)
     cases = db.execute(select(Case.id, Case.status).where(Case.request_key.in_(case_keys))).all()
     if len(cases) != len(case_keys):
         raise ValueError("Synthetic cohort is incomplete")
+    return summarize_review_lifecycle(db, cases, subject_type="case", action="send_reply")
+
+
+def summarize_synthetic_orders(db, delivery_keys):
+    """Use explicit initial order receipts, not order timestamps or a broad database scan."""
+    require_synthetic_cohort(delivery_keys)
+    deliveries = db.scalars(select(Delivery).where(Delivery.webhook_id.in_(delivery_keys))).all()
+    if len(deliveries) != len(delivery_keys):
+        raise ValueError("Synthetic cohort is incomplete")
+    receipt_outcomes = dict.fromkeys(("processed", "incomplete", "inconsistent"), 0)
+    records = []
+    source_times = {}
+    for delivery in deliveries:
+        if delivery.status != "processed":
+            receipt_outcomes["incomplete"] += 1
+            continue
+        events = db.scalars(
+            select(Audit)
+            .where(
+                Audit.entity_type == "delivery",
+                Audit.entity_id == delivery.id,
+                Audit.event.in_(("delivery_received", "delivery_processed")),
+            )
+            .limit(3)
+        ).all()
+        received = [item for item in events if item.event == "delivery_received"]
+        processed = [item for item in events if item.event == "delivery_processed"]
+        if len(received) != 1 or len(processed) != 1 or delivery.topic != "orders/create":
+            receipt_outcomes["inconsistent"] += 1
+            continue
+        order_id = processed[0].details.get("order_id")
+        order = db.get(Order, order_id) if type(order_id) is int else None
+        external_id = delivery.payload.get("id") or delivery.payload.get("order_id")
+        if not order or (
+            order.shop_domain != delivery.shop_domain or order.external_id != str(external_id)
+        ):
+            receipt_outcomes["inconsistent"] += 1
+            continue
+        created = db.scalars(
+            select(Audit)
+            .where(
+                Audit.entity_type == "order",
+                Audit.entity_id == order.id,
+                Audit.event == "order_created",
+                Audit.correlation_id == delivery.webhook_id,
+            )
+            .limit(2)
+        ).all()
+        start = as_utc(received[0].created_at)
+        end = as_utc(processed[0].created_at)
+        if (
+            len(created) != 1
+            or not delivery.processed_at
+            or not chronological(start, as_utc(created[0].created_at), end)
+            or not chronological(as_utc(delivery.received_at), as_utc(delivery.processed_at), end)
+            or received[0].correlation_id != delivery.webhook_id
+            or processed[0].correlation_id != delivery.webhook_id
+        ):
+            receipt_outcomes["inconsistent"] += 1
+            continue
+        if order.id in source_times:
+            raise ValueError("Synthetic order cohort must use unique initial order receipts")
+        records.append(order)
+        source_times[order.id] = (start, end)
+        receipt_outcomes["processed"] += 1
+    report = summarize_review_lifecycle(
+        db,
+        records,
+        subject_type="order",
+        action="review_delayed_order",
+        source_times=source_times,
+    )
+    report["delivery_receipts"] = len(deliveries)
+    report["receipt_outcomes"] = receipt_outcomes
+    return report
+
+
+def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=None):
+    """Share outcome attribution across explicitly selected support and order reviews."""
+    support = subject_type == "case"
+    first_interval = "queue_to_draft" if support else "intake_to_processed"
+    success_interval = "queue_to_mock_success" if support else "intake_to_mock_success"
     case_ids = [row.id for row in cases]
     approvals = db.execute(
         select(
@@ -36,9 +136,9 @@ def summarize_synthetic_support(db, case_keys):
             Approval.revision,
         )
         .where(
-            Approval.subject_type == "case",
+            Approval.subject_type == subject_type,
             Approval.subject_id.in_(case_ids),
-            Approval.proposed_action == "send_reply",
+            Approval.proposed_action == action,
         )
         .order_by(Approval.revision, Approval.id)
         .limit(MAX_AUDIT_EVENTS + 1)
@@ -68,7 +168,7 @@ def summarize_synthetic_support(db, case_keys):
     conclusions = {row.approval_id: row.outcome for row in reconciliation_rows}
     history = defaultdict(list)
     for kind, records, events in (
-        ("case", case_ids, ("inquiry_queued", "draft_created")),
+        ("case", case_ids if support else [], ("inquiry_queued", "draft_created")),
         (
             "approval",
             ids,
@@ -98,16 +198,9 @@ def summarize_synthetic_support(db, case_keys):
         values = history[kind, record_id, name]
         return values[0] if len(values) == 1 else None
 
-    def chronological(*values):
-        return all(value is not None for value in values) and all(
-            start <= end for start, end in zip(values, values[1:], strict=False)
-        )
-
-    samples = {
-        "queue_to_draft": [],
-        "request_to_decision": [],
-        "queue_to_mock_success": [],
-    }
+    samples = {first_interval: [], "request_to_decision": [], success_interval: []}
+    if not support:
+        samples["intake_to_review_request"] = []
     invalid = dict.fromkeys(samples, 0)
 
     def observe(name, start, end):
@@ -129,14 +222,23 @@ def summarize_synthetic_support(db, case_keys):
                 event("approval", approval.id, f"approval_{approval.status}"),
             )
     for case in cases:
-        queued = event("case", case.id, "inquiry_queued")
-        drafted = event("case", case.id, "draft_created")
-        observe("queue_to_draft", queued, drafted)
+        if support:
+            queued = event("case", case.id, "inquiry_queued")
+            drafted = event("case", case.id, "draft_created")
+        else:
+            queued, drafted = source_times[case.id]
+        observe(first_interval, queued, drafted)
         revisions = by_case[case.id]
         if not revisions:
             outcomes["incomplete"] += 1
             continue
         latest = revisions[-1]
+        if not support:
+            observe(
+                "intake_to_review_request",
+                queued,
+                event("approval", revisions[0].id, "approval_requested"),
+            )
         persisted = [executions.get(f"approval:{row.id}") for row in revisions]
         successes = [
             (row, execution)
@@ -176,13 +278,17 @@ def summarize_synthetic_support(db, case_keys):
             and successes[0][0].id == latest.id
             and latest.status == "approved"
             and latest.execution_status == "succeeded"
-            and case.status == "resolved_mock"
+            and (not support or case.status == "resolved_mock")
             and not earlier_completion
             and chronological(queued, drafted, requested, decision, completed)
         ):
             outcomes["mock_success"] += 1
-            observe("queue_to_mock_success", queued, completed)
-        elif successes or case.status == "resolved_mock" or latest.execution_status == "succeeded":
+            observe(success_interval, queued, completed)
+        elif (
+            successes
+            or (support and case.status == "resolved_mock")
+            or latest.execution_status == "succeeded"
+        ):
             outcomes["inconsistent"] += 1
         elif latest.status == "rejected" and persisted[-1] is None:
             if not earlier_completion and chronological(queued, drafted, requested, decision):
@@ -192,8 +298,8 @@ def summarize_synthetic_support(db, case_keys):
         else:
             outcomes["incomplete"] += 1
     return {
-        "scope": "synthetic disposable mock support cohort",
-        "cases": len(cases),
+        "scope": f"synthetic disposable mock {'support' if support else 'order'} cohort",
+        "cases" if support else "orders": len(cases),
         "approval_revisions": len(approvals),
         "persisted_execution_attempts": sum(row.attempts for row in executions.values()),
         "case_outcomes": outcomes,

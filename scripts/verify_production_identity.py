@@ -40,7 +40,7 @@ from app.models import (
 )
 from app.schema import migration_paths
 from scripts.migrate import migrate
-from scripts.pilot_evidence import summarize_synthetic_support
+from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
 
 PASSWORD = "synthetic-production-test-password"
 
@@ -379,6 +379,102 @@ def verify_signed_event_contention(sessions):
         )
         assert response.json()["status"] == "processed"
     print("PASS: competing signed event bodies preserve one accepted delivery and conflict audit")
+
+
+def verify_order_pilot(sessions, worker, reviewer, reviewer_token):
+    """Signed initial receipts, stale decision, fresh review and completed mock action."""
+    key = "ci-order-pilot"
+    shop = settings.shopify_store_domain or "demo.myshopify.com"
+    created = utcnow() - timedelta(hours=settings.order_delay_hours + 2)
+    timestamp = utcnow()
+    body = {
+        "id": key,
+        "name": "#CI-ORDER-PILOT",
+        "created_at": created.isoformat(),
+        "updated_at": timestamp.isoformat(),
+        "fulfillment_status": "unfulfilled",
+        "financial_status": "paid",
+        "total_price": "12.00",
+    }
+    worker_headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+
+    def send(payload, receipt, topic):
+        raw = json.dumps(payload).encode()
+        signature = base64.b64encode(
+            hmac.new(settings.shopify_webhook_secret.encode(), raw, hashlib.sha256).digest()
+        ).decode()
+        return worker.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": signature,
+                "X-Shopify-Webhook-Id": receipt,
+                "X-Shopify-Event-Id": receipt,
+                "X-Shopify-Shop-Domain": shop,
+                "X-Shopify-Topic": topic,
+            },
+        )
+
+    def process(response):
+        assert response.status_code == 202
+        assert (
+            worker.post(
+                f"/api/n8n/process-delivery/{response.json()['delivery_id']}",
+                headers=worker_headers,
+            ).json()["status"]
+            == "processed"
+        )
+
+    def scan():
+        assert worker.post("/api/n8n/delayed-exceptions", headers=worker_headers).status_code == 200
+
+    process(send(body, key, "orders/create"))
+    assert send(body, key, "orders/create").status_code == 200
+    scan()
+    with sessions() as db:
+        order = db.scalar(select(Order).where(Order.external_id == key))
+        original = db.scalar(
+            select(Approval).where(
+                Approval.subject_type == "order", Approval.subject_id == order.id
+            )
+        )
+        original_id = original.id
+    changed = {
+        **body,
+        "total_price": "14.00",
+        "updated_at": (timestamp + timedelta(seconds=1)).isoformat(),
+    }
+    process(send(changed, key + "-update", "orders/updated"))
+    process(send(body, key + "-late", "orders/updated"))
+    form = {"csrf_token": reviewer_token, "decision": "approved"}
+    assert reviewer.post(f"/approvals/{original_id}/decision", data=form).status_code == 409
+    assert (
+        reviewer.post(
+            f"/approvals/{original_id}/refresh", data={"csrf_token": reviewer_token}
+        ).status_code
+        == 303
+    )
+    with sessions() as db:
+        replacement = db.get(Approval, original_id).replacement_approval_id
+        assert replacement
+        assert db.get(Approval, replacement).status == "pending"
+        assert not db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{original_id}"
+            )
+        )
+    assert reviewer.post(f"/approvals/{replacement}/decision", data=form).status_code == 303
+    scan()
+    scan()
+    with sessions() as db:
+        order = db.scalar(select(Order).where(Order.external_id == key))
+        assert order.total == "14.00" and order.fulfillment_status == "unfulfilled"
+        report = summarize_synthetic_orders(db, [key])
+        assert report["receipt_outcomes"]["processed"] == 1
+        assert report["case_outcomes"]["mock_success"] == 1
+        assert report["approval_revisions"] == 2
+        assert report["persisted_execution_attempts"] == 1
+    print("SYNTHETIC ORDER PILOT EVIDENCE " + json.dumps(report, sort_keys=True))
 
 
 def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer_token):
@@ -948,6 +1044,7 @@ def run():
             verify_worker_lock_contention(sessions)
             verify_delayed_scan_contention(sessions)
             verify_signed_event_contention(sessions)
+            verify_order_pilot(sessions, admin, reviewer, reviewer_token)
             verify_recovery(sessions, admin, support, support_token, reviewer, reviewer_token)
             cookie = reviewer.cookies.get("session")
             assert (

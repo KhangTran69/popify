@@ -7,9 +7,9 @@ import pytest
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import Approval, Audit, Case
-from scripts.pilot_evidence import summarize_synthetic_support
-from tests.workflows_common import TestingSession, client, sign_in
+from app.models import Approval, Audit, Case, Order, utcnow
+from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
+from tests.workflows_common import TestingSession, client, sig, sign_in
 
 
 def test_synthetic_evidence_counts_outcomes_and_refuses_missing_evidence(monkeypatch):
@@ -71,3 +71,68 @@ def test_synthetic_evidence_counts_outcomes_and_refuses_missing_evidence(monkeyp
         monkeypatch.delenv("POPIFY_CONFIRM_DISPOSABLE")
         with pytest.raises(RuntimeError, match="disposable"):
             summarize_synthetic_support(db, keys)
+
+
+def test_synthetic_order_lifecycle_requires_initial_receipt_and_persisted_success(monkeypatch):
+    monkeypatch.setenv("POPIFY_CONFIRM_DISPOSABLE", "1")
+    monkeypatch.setattr(settings, "llm_mode", "mock")
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    token = sign_in()
+    worker = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    now = utcnow()
+    raw = json.dumps(
+        {
+            "id": "private-synthetic-order",
+            "created_at": (now - timedelta(hours=settings.order_delay_hours + 1)).isoformat(),
+            "updated_at": now.isoformat(),
+        }
+    ).encode()
+    headers = {
+        "X-Shopify-Hmac-SHA256": sig(raw),
+        "X-Shopify-Webhook-Id": "order-pilot-receipt",
+        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+        "X-Shopify-Topic": "orders/create",
+    }
+    accepted = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+    assert accepted.status_code == 202
+    assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 200
+    with TestingSession() as db:
+        pending = summarize_synthetic_orders(db, ["order-pilot-receipt"])
+        assert pending["receipt_outcomes"]["incomplete"] == 1
+    assert (
+        client.post(
+            f"/api/n8n/process-delivery/{accepted.json()['delivery_id']}", headers=worker
+        ).json()["status"]
+        == "processed"
+    )
+    assert client.post("/api/n8n/delayed-exceptions", headers=worker).status_code == 200
+    with TestingSession() as db:
+        approval = db.scalar(select(Approval).where(Approval.subject_type == "order"))
+        approval_id = approval.id
+        report = summarize_synthetic_orders(db, ["order-pilot-receipt"])
+        assert report["case_outcomes"]["incomplete"] == 1
+    assert (
+        client.post(
+            f"/approvals/{approval_id}/decision",
+            data={"csrf_token": token, "decision": "approved"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert client.post("/api/n8n/delayed-exceptions", headers=worker).status_code == 200
+    with TestingSession() as db:
+        report = summarize_synthetic_orders(db, ["order-pilot-receipt"])
+        assert report["case_outcomes"]["mock_success"] == 1
+        assert report["receipt_outcomes"]["processed"] == 1
+        assert report["durations_seconds"]["intake_to_processed"]["samples"] == 1
+        assert report["durations_seconds"]["intake_to_review_request"]["samples"] == 1
+        assert "private-synthetic-order" not in json.dumps(report)
+        assert "order-pilot-receipt" not in json.dumps(report)
+        assert db.scalar(select(Order)).fulfillment_status == "unfulfilled"
+        event = db.scalar(select(Audit).where(Audit.event == "delivery_processed"))
+        event.details = {**event.details, "order_id": 999999}
+        db.commit()
+        invalid = summarize_synthetic_orders(db, ["order-pilot-receipt"])
+        assert invalid["receipt_outcomes"]["inconsistent"] == 1
+        assert invalid["case_outcomes"]["mock_success"] == 0
