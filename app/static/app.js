@@ -23,7 +23,10 @@ if (refreshToggle) {
   const key = 'popify:auto-refresh:' + location.pathname;
   let enabled = false;
   try { enabled = sessionStorage.getItem(key) === 'true'; } catch { /* manual default */ }
-  const update = () => refreshToggle.setAttribute('aria-pressed', String(enabled));
+  const update = () => {
+    refreshToggle.setAttribute('aria-pressed', String(enabled));
+    refreshToggle.querySelector('[data-refresh-state]').textContent = enabled ? 'On' : 'Off';
+  };
   refreshToggle.hidden = false;
   update();
   refreshToggle.addEventListener('click', () => {

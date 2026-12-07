@@ -306,3 +306,27 @@ def test_health_does_not_count_same_directory_as_independent_copy(tmp_path, monk
     )
     assert result["integrity"] == "verified"
     assert result["redundancy"] == "failed"
+
+
+def test_health_does_not_publish_during_custody_mutation(tmp_path, monkeypatch):
+    from scripts.archive_lifecycle import custody_lock
+
+    primary_parent, secondary_parent, status = [
+        tmp_path / name for name in ("first", "second", "status")
+    ]
+    for directory in (primary_parent, secondary_parent, status):
+        directory.mkdir(mode=0o700)
+    primary, secondary = primary_parent / "set", secondary_parent / "set"
+    for directory in (primary, secondary):
+        directory.mkdir(mode=0o700)
+    path = status / "health.json"
+    monkeypatch.setattr(recovery_health, "verify_set", lambda *args: {"synthetic": True})
+    args = (path, primary, secondary, "a" * 64, status / "absent")
+    options = {"maximum_rehearsal_age": 60, "require_distinct_device": False}
+    recovery_health.publish(*args, now=1000, **options)
+    original = path.read_bytes()
+    with custody_lock(secondary_parent), pytest.raises(BlockingIOError):
+        recovery_health.publish(*args, now=1001, **options)
+    assert path.read_bytes() == original
+    recovery_health.publish(*args, now=1002, **options)
+    assert recovery_health.read_status(path, 1002, 60)["redundancy"] == "verified"
