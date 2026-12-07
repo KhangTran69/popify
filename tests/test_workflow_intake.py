@@ -493,3 +493,58 @@ def test_durable_receipt_does_not_require_post_commit_refresh(monkeypatch):
     assert response.status_code == 202
     with TestingSession() as db:
         assert db.get(Delivery, response.json()["delivery_id"]).webhook_id == "no-refresh"
+
+
+def test_synthetic_shopify_event_headers_replay_and_minimized_payload(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    body = {
+        "id": 987,
+        "name": "#SYNTHETIC",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "shipping_address": {"address1": "Synthetic private fixture"},
+    }
+    raw = json.dumps(body).encode()
+    headers = {
+        "X-Shopify-Hmac-SHA256": sig(raw),
+        "X-Shopify-Webhook-Id": "synthetic-webhook",
+        "X-Shopify-Event-Id": "synthetic-event",
+        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+        "X-Shopify-Topic": "orders/create",
+    }
+    assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 202
+    conflict = client.post(
+        "/webhooks/shopify/orders",
+        content=raw,
+        headers={**headers, "X-Shopify-Event-Id": "different-event"},
+    )
+    assert conflict.status_code == 409
+    assert (
+        client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={**headers, "X-Shopify-Shop-Domain": "other.myshopify.com"},
+        ).status_code
+        == 403
+    )
+    # An event redelivered under a new delivery ID cannot overwrite the order
+    # at the same source timestamp. No claim of real Shopify event semantics.
+    duplicate = client.post(
+        "/webhooks/shopify/orders",
+        content=raw,
+        headers={**headers, "X-Shopify-Webhook-Id": "synthetic-redelivery"},
+    )
+    assert duplicate.status_code == 202
+    with TestingSession() as db:
+        rows = list(db.scalars(select(Delivery).order_by(Delivery.id)))
+        assert len(rows) == 2
+        assert {row.event_id for row in rows} == {"synthetic-event"}
+        assert all("shipping_address" not in row.payload for row in rows)
+        for row in rows:
+            assert process_delivery(db, row.id)["status"] == "processed"
+        assert db.scalar(select(func.count()).select_from(Order)) == 1
+        order = db.scalar(select(Order))
+        assert order.order_number == "#SYNTHETIC"
+        assert "shipping_address" not in order.payload
+        assert db.scalar(select(func.count()).where(Audit.event == "stale_event_ignored")) == 1
