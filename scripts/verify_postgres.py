@@ -867,6 +867,21 @@ def run():
             assert rows[1].previous_reconciliation_id == rows[0].id
             disputed = db.get(Approval, conflicting_id)
             assert disputed.execution_status == "disputed"
+            first_outcome = rows[0].outcome
+
+        # Replays of the first assertion must not silently settle a newer dispute.
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            replays = list(pool.map(lambda _: conflicting_request(first_outcome), range(6)))
+        assert replays == [("conflict", None)] * 6, replays
+        with sessions() as db:
+            rows = db.scalars(
+                select(ExecutionReconciliation)
+                .where(ExecutionReconciliation.approval_id == conflicting_id)
+                .order_by(ExecutionReconciliation.revision)
+            ).all()
+            assert len(rows) == 2
+            disputed = db.get(Approval, conflicting_id)
+            assert disputed.execution_status == "disputed"
             resolved = reconcile_approval_execution(
                 db,
                 conflicting_id,

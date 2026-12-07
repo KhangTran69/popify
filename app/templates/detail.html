@@ -156,11 +156,12 @@
               {% if request.state.operator_role in ["admin", "reviewer"] %}<form class="reconciliation-form" method="post" action="/approvals/{{ entity.id }}/reconcile{{ detail_query }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf }}">
                 {% if scenario_id %}<input type="hidden" name="scenario_id" value="{{ scenario_id }}">{% endif %}
+                <input type="hidden" name="observed_revision" value="{{ reconciliation.revision if reconciliation else 0 }}">
                 <label for="reconcile-outcome">New operator conclusion</label>
                 <select id="reconcile-outcome" name="outcome" required><option value="still_unknown">Still unknown · keep recovery blocked</option><option value="confirmed_completed">Confirmed completed · close recovery</option><option value="confirmed_not_executed">Confirmed not executed · require a fresh approval</option></select>
                 <label for="reconcile-explanation">Evidence and explanation</label><textarea id="reconcile-explanation" name="explanation" minlength="10" maxlength="2000" required aria-describedby="reconcile-help"></textarea>
                 <label for="reconcile-reference">Supporting reference</label><input id="reconcile-reference" name="reference" maxlength="240" aria-describedby="reconcile-help">
-                <p id="reconcile-help" class="field-help">A definite conclusion requires a reference. New assertions are appended to history; the reference is stored as supplied and is not externally verified.</p>
+                <p id="reconcile-help" class="field-help">A definite conclusion requires a reference. Review the current assertion before resolving conflicting evidence. Repeated old assertions cannot change the current conclusion. New assertions are appended to history; the reference is stored as supplied and is not externally verified.</p>
                 <button>Append reconciliation</button>
               </form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}
           {% else %}<div class="notice error"><strong>Outcome uncertain · retry blocked</strong><p>No ambiguous execution record exists to reconcile. A maintainer must inspect the audit history; do not create a replacement or retry.</p></div>{% endif %}

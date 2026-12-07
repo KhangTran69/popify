@@ -862,6 +862,7 @@ def reconcile_approval_route(
     explanation: str = Form(...),
     reference: str = Form(""),
     scenario_id: int | None = Form(None),
+    observed_revision: int = Form(0, ge=0),
     csrf_token: str = Form(...),
     actor=Depends(review_operator),
     db: Session = Depends(get_db),
@@ -878,6 +879,7 @@ def reconcile_approval_route(
             reference,
             actor,
             synthetic=settings.preview_mode,
+            observed_revision=observed_revision,
         )
     except LookupError:
         raise HTTPException(404) from None

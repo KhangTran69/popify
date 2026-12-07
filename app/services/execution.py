@@ -19,6 +19,7 @@ from app.models import (
     ExecutionReconciliation,
     utcnow,
 )
+from app.privacy import valid_text_fields
 from app.services.approvals import (
     ACTION_CONTRACTS,
     create_approval,
@@ -253,9 +254,11 @@ def queue_approval_retry(db, approval_id, actor):
 
 
 def reconcile_approval_execution(
-    db, approval_id, outcome, explanation, reference, actor, synthetic=False
+    db, approval_id, outcome, explanation, reference, actor, synthetic=False, *, observed_revision=None
 ):
     """Append an operator assertion without changing the original execution."""
+    if not valid_text_fields(outcome, explanation, reference, actor):
+        raise ValueError("Invalid reconciliation fields")
     outcomes = {"confirmed_completed", "confirmed_not_executed", "still_unknown"}
     if outcome not in outcomes:
         raise ValueError("Choose a valid reconciliation outcome")
@@ -293,6 +296,33 @@ def reconcile_approval_execution(
         )
         if same_request:
             return latest
+        # A delayed retry of an older assertion must never resolve a newer
+        # dispute or change the current conclusion. The lifecycle lock covers
+        # this history lookup and the append below.
+        prior_replay = db.scalar(
+            select(ExecutionReconciliation.id)
+            .where(
+                ExecutionReconciliation.action_execution_id == execution.id,
+                func.coalesce(
+                    ExecutionReconciliation.asserted_outcome, ExecutionReconciliation.outcome
+                )
+                == outcome,
+                ExecutionReconciliation.explanation == explanation,
+                ExecutionReconciliation.reference == reference,
+                ExecutionReconciliation.actor == actor,
+                ExecutionReconciliation.synthetic == bool(synthetic),
+            )
+            .limit(1)
+        )
+        if prior_replay is not None:
+            raise ValueError("This assertion is already in history. Review the current conclusion.")
+        if (
+            latest.outcome == "conflicting_evidence"
+            and outcome != "still_unknown"
+            and observed_revision is not None
+            and observed_revision != latest.revision
+        ):
+            raise ValueError("Conflicting evidence changed. Review the latest assertion before resolving.")
     if approval.status != "approved" or execution.state != "ambiguous":
         raise ValueError("Only an approved ambiguous execution can be reconciled")
     if approval.execution_status not in (
