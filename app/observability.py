@@ -8,8 +8,9 @@ from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 
+from app.config import settings
 from app.models import ActionExecution, Approval, Audit, Case, Delivery
-from app.operations import queue_summary
+from app.operations import queue_summary, workflow_activity
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts
 
 PROM_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -88,6 +89,7 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
         snapshot.extend(
             [
                 ("popify_queue_due_items", float(summary["due"]), {"queue": queue}),
+                ("popify_queue_exhausted_items", float(summary["exhausted"]), {"queue": queue}),
                 (
                     "popify_queue_oldest_due_seconds",
                     float(summary["oldest_due_seconds"] or 0),
@@ -95,6 +97,21 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
                 ),
             ]
         )
+    for kind in ("uncertain_actions", "started_executions"):
+        snapshot.append(("popify_recovery_attention_items", float(queues[kind]), {"kind": kind}))
+    for item in workflow_activity(db):
+        last = item["last"]
+        for state, active in (
+            ("stale", not item["recent"]),
+            ("failed", item["recent"] and last.event == "work_failed"),
+        ):
+            snapshot.append(
+                (
+                    "popify_worker_attention",
+                    float(active and not settings.preview_mode),
+                    {"workflow": str(item["number"]), "state": state},
+                )
+            )
     counts = recovery_counts(db)
     for category in RECOVERY_CATEGORIES:
         snapshot.append(("popify_recovery_items", float(counts[category]), {"category": category}))
