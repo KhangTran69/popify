@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app import main, services
+from app.action_provider import ActionResult
 from app.config import settings
 from app.db import Base, engine, get_db
 from app.identity import manage_account, managed_login, session_account
@@ -45,6 +46,7 @@ from app.services import (
     reconcile_approval_execution,
     refresh_approval,
 )
+from app.services.execution import ATTEMPT_CHECKPOINT
 from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
 
 
@@ -681,7 +683,7 @@ def run():
 
         # Concurrent duplicate assertions are idempotent; conflicting claims
         # serialize and leave exactly one immutable operator record.
-        def ambiguous_case(correlation):
+        def ambiguous_case(correlation, *, execute_attempt=True):
             with sessions() as db:
                 case = Case(
                     message="Synthetic ambiguous outcome",
@@ -721,9 +723,47 @@ def run():
                     },
                 )
                 decide_approval(db, approval.id, "approved", "test-operator")
-                execute_approved(db, approval, mock_outcome="ambiguous")
-                db.commit()
+                if execute_attempt:
+                    execute_approved(db, approval, mock_outcome="ambiguous")
+                    db.commit()
                 return approval.id
+
+        durable_id = ambiguous_case("concurrent-durable-attempt", execute_attempt=False)
+        invocations = []
+
+        class CheckpointAdapter:
+            def execute(self, request):
+                with sessions() as observer:
+                    saved = observer.scalar(
+                        select(ActionExecution).where(
+                            ActionExecution.idempotency_key == request.idempotency_key
+                        )
+                    )
+                    assert saved.state == "started" and saved.detail == ATTEMPT_CHECKPOINT
+                    assert saved.evidence_hash == request.evidence_hash
+                    assert saved.attempts == request.attempt == 1
+                invocations.append(request.idempotency_key)
+                return ActionResult("succeeded", "Synthetic confirmed outcome")
+
+        def execute_durable(_):
+            with sessions() as db:
+                execute_approved(
+                    db, db.get(Approval, durable_id), adapter=CheckpointAdapter(), durable=True
+                )
+                db.commit()
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(execute_durable, range(6)))
+        assert invocations == [f"approval:{durable_id}"], invocations
+        with sessions() as db:
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{durable_id}"
+                )
+            )
+            assert action.state == "succeeded" and action.attempts == 1
+            assert db.get(Approval, durable_id).execution_status == "succeeded"
+        print("PASS: concurrent scheduled actions observed durable preparation and invoked once")
 
         def reconciliation_request(approval_id, outcome, explanation, reference):
             with sessions() as db:
