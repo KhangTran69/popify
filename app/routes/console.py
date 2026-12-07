@@ -993,8 +993,7 @@ def retry_case(
     return RedirectResponse(f"/cases/{case.id}{suffix}", 303)
 
 
-@router.get("/support", response_class=HTMLResponse)
-def support_form(request: Request, actor=Depends(support_operator)):
+def support_form_response(request, actor, request_key, *, values=None, errors=None, status=200):
     return templates.TemplateResponse(
         request,
         "support.html",
@@ -1004,10 +1003,18 @@ def support_form(request: Request, actor=Depends(support_operator)):
             "csrf": csrf(request),
             "mock": True,
             "llm": settings.llm_mode,
-            "request_key": uuid.uuid4().hex,
+            "request_key": request_key,
+            "values": values or {},
+            "errors": errors or {},
             "title": "New inquiry",
         },
+        status_code=status,
     )
+
+
+@router.get("/support", response_class=HTMLResponse)
+def support_form(request: Request, actor=Depends(support_operator)):
+    return support_form_response(request, actor, uuid.uuid4().hex)
 
 
 @router.post("/support")
@@ -1022,21 +1029,47 @@ def support_submit(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    if (
-        not message.strip()
-        or not valid_text_fields(message, order_ref, email, request_key)
-        or len(message) > 5000
-        or len(order_ref) > 100
-        or len(email) > 320
-        or len(request_key) > 150
+    errors = {}
+    values = {}
+    for name, value, maximum in (
+        ("message", message, 5000),
+        ("order_ref", order_ref, 100),
+        ("email", email, 320),
     ):
+        if len(value) > maximum or not valid_text_fields(value):
+            errors[name] = f"Enter valid text of at most {maximum} characters."
+        else:
+            values[name] = value
+    if not message.strip():
+        errors["message"] = "Enter a customer message."
+    if not request_key.strip() or len(request_key) > 150 or not valid_text_fields(request_key):
+        errors["request_key"] = "This form has an invalid request key. Open a new inquiry."
+    if errors:
+        if "text/html" in request.headers.get("accept", ""):
+            return support_form_response(
+                request,
+                actor,
+                request_key if "request_key" not in errors else "",
+                values=values,
+                errors=errors,
+                status=422,
+            )
         raise HTTPException(422, "Check the inquiry fields")
     try:
         case = queue_support(
             db, message, order_ref or None, email or None, request_key=request_key, actor=actor
         )
     except SupportRequestKeyConflict:
-        raise HTTPException(
-            409, "This request key is already associated with different inquiry details."
-        ) from None
+        db.rollback()
+        detail = "This request key is already associated with different inquiry details."
+        if "text/html" in request.headers.get("accept", ""):
+            return support_form_response(
+                request,
+                actor,
+                request_key,
+                values=values,
+                errors={"request_key": detail},
+                status=409,
+            )
+        raise HTTPException(409, detail) from None
     return RedirectResponse(f"/cases/{case.id}", status_code=303)

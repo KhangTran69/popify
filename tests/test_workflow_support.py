@@ -400,3 +400,47 @@ def test_unapproved_external_classifier_uses_local_policy_and_refuses_direct_cal
         assert case.category == "order_status" and case.status == "needs_review"
         assert db.scalar(select(Approval)).status == "pending"
     assert calls == []
+
+
+def test_browser_inquiry_validation_preserves_safe_fields_and_request_identity():
+    token = sign_in()
+    headers = {"Accept": "text/html"}
+    fields = {
+        "csrf_token": token,
+        "request_key": "synthetic-form-correction",
+        "message": "   ",
+        "order_ref": "#SYNTH-42",
+        "email": "buyer@example.test",
+    }
+    error = client.post("/support", data=fields, headers=headers, follow_redirects=False)
+    assert error.status_code == 422
+    assert 'id="inquiry-errors" tabindex="-1" data-focus-on-load' in error.text
+    assert 'href="#message"' in error.text
+    assert 'aria-invalid="true" aria-describedby="message-error"' in error.text
+    assert 'value="#SYNTH-42"' in error.text
+    assert 'value="buyer@example.test"' in error.text
+    assert 'value="synthetic-form-correction"' in error.text
+    with TestingSession() as db:
+        assert db.scalar(select(Case)) is None
+    fields["message"] = "Where is my synthetic order?"
+    first = client.post("/support", data=fields, headers=headers, follow_redirects=False)
+    replay = client.post("/support", data=fields, headers=headers, follow_redirects=False)
+    assert first.status_code == replay.status_code == 303
+    assert first.headers["location"] == replay.headers["location"]
+    conflict = client.post(
+        "/support",
+        data={**fields, "message": "Different synthetic inquiry <script>alert(1)</script>"},
+        headers=headers,
+        follow_redirects=False,
+    )
+    assert conflict.status_code == 409
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in conflict.text
+    assert 'value="synthetic-form-correction"' in conflict.text
+    assert "Open a blank inquiry" in conflict.text
+    with TestingSession() as db:
+        assert len(list(db.scalars(select(Case)))) == 1
+    worker = client.post("/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret})
+    assert worker.json()["status"] == "needs_review"
+    with TestingSession() as db:
+        approval = db.scalar(select(Approval))
+        assert approval.status == "pending" and approval.execution_status == "not_started"

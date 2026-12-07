@@ -1,1 +1,36 @@
-{% extends 'base.html' %}{% block content %}<main id="main" tabindex="-1" class="wrap"><div class="headline"><div><div class="eyebrow">SUPPORT / NEW INQUIRY</div><h1>Start with the customer</h1><p class="sub">Queue an inquiry for classification and a draft response.</p></div></div><div class="detailgrid"><form class="box" method="post" action="/support"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="request_key" value="{{ request_key }}"><h2>Inquiry details</h2><label for="order">Order reference</label><input id="order" aria-describedby="order-match-help" name="order_ref" maxlength="100" placeholder="#1001"><label for="email">Customer email</label><input id="email" aria-describedby="order-match-help" type="email" name="email" maxlength="320" placeholder="customer@example.test"><p class="field-help" id="order-match-help">Both the reference and email must match before order facts appear in a draft.</p><label for="message">Customer message</label><textarea id="message" name="message" required maxlength="5000" placeholder="What does the customer need help with?"></textarea><button class="submit">Queue inquiry →</button></form><aside class="box guidance"><div class="eyebrow">WHAT HAPPENS NEXT</div><ol><li><strong>Match the order</strong><p>Find the record using the supplied reference and email.</p></li><li><strong>Prepare a grounded draft</strong><p>n8n picks up the inquiry on its next scheduled run. Missing facts and uncertainty are flagged.</p></li><li><strong>Review before action</strong><p>A reviewer or administrator approves or rejects the proposal. Approved actions are simulated and audited.</p></li></ol></aside></div></main>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+<main id="main" tabindex="-1" class="wrap">
+  <div class="headline"><div><div class="eyebrow">SUPPORT / NEW INQUIRY</div><h1>Start with the customer</h1><p class="sub">Queue an inquiry for classification and a draft response.</p></div></div>
+  <div class="detailgrid">
+    <form class="box" method="post" action="/support">
+      <input type="hidden" name="csrf_token" value="{{ csrf }}">
+      <input type="hidden" name="request_key" value="{{ request_key }}">
+      <h2>Inquiry details</h2>
+      {% if errors %}
+      <div class="notice error" aria-labelledby="inquiry-errors">
+        <h3 id="inquiry-errors" tabindex="-1" data-focus-on-load>Check your inquiry</h3>
+        <ul>
+          {% for field, label, control in [('order_ref', 'Order reference', 'order'), ('email', 'Customer email', 'email'), ('message', 'Customer message', 'message')] %}
+          {% if field in errors %}<li><a href="#{{ control }}">{{ label }}: {{ errors[field] }}</a></li>{% endif %}
+          {% endfor %}
+          {% if errors.request_key %}<li>{{ errors.request_key }} <a href="/support">Open a blank inquiry</a> to deliberately start a separate request.</li>{% endif %}
+        </ul>
+      </div>
+      {% endif %}
+      <label for="order">Order reference</label>
+      <input id="order" aria-describedby="order-match-help{% if errors.order_ref %} order-error{% endif %}" {% if errors.order_ref %}aria-invalid="true"{% endif %} name="order_ref" maxlength="100" placeholder="#1001" value="{{ values.get('order_ref', '') }}">
+      {% if errors.order_ref %}<p class="field-help" id="order-error">{{ errors.order_ref }}</p>{% endif %}
+      <label for="email">Customer email</label>
+      <input id="email" aria-describedby="order-match-help{% if errors.email %} email-error{% endif %}" {% if errors.email %}aria-invalid="true"{% endif %} type="email" name="email" maxlength="320" placeholder="customer@example.test" value="{{ values.get('email', '') }}">
+      {% if errors.email %}<p class="field-help" id="email-error">{{ errors.email }}</p>{% endif %}
+      <p class="field-help" id="order-match-help">Both the reference and email must match before order facts appear in a draft.</p>
+      <label for="message">Customer message</label>
+      <textarea id="message" name="message" required maxlength="5000" placeholder="What does the customer need help with?" {% if errors.message %}aria-invalid="true" aria-describedby="message-error"{% endif %}>{{ values.get('message', '') }}</textarea>
+      {% if errors.message %}<p class="field-help" id="message-error">{{ errors.message }}</p>{% endif %}
+      {% if request_key %}<button class="submit">Queue inquiry →</button>{% endif %}
+    </form>
+    <aside class="box guidance"><div class="eyebrow">WHAT HAPPENS NEXT</div><ol><li><strong>Match the order</strong><p>Find the record using the supplied reference and email.</p></li><li><strong>Prepare a grounded draft</strong><p>n8n picks up the inquiry on its next scheduled run. Missing facts and uncertainty are flagged.</p></li><li><strong>Review before action</strong><p>A reviewer or administrator approves or rejects the proposal. Approved actions are simulated and audited.</p></li></ol></aside>
+  </div>
+</main>
+{% endblock %}

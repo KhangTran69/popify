@@ -98,8 +98,27 @@ try {
   await support.page.setViewportSize({width:390,height:844});
   await scan(support.page,"mobile-managed-support-form");
   assert(await support.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),"Mobile support form overflows");
+  // A real browser submission that passes native required validation but fails
+  // server validation must keep the form, key, and useful input for correction.
+  const form = support.page.locator('form[action="/support"]');
+  const preservedKey = await form.locator('input[name="request_key"]').inputValue();
+  await support.page.getByLabel("Order reference").fill("#SYNTH-FORM");
+  await support.page.getByLabel("Customer email").fill("buyer@example.test");
+  await support.page.getByLabel("Customer message").fill("   ");
+  await Promise.all([support.page.waitForNavigation(),support.page.getByRole("button",{name:"Queue inquiry"}).click()]);
+  const errorHeading = support.page.getByRole("heading",{name:"Check your inquiry"});
+  assert(await errorHeading.evaluate(el=>document.activeElement===el));
+  assert.equal(await support.page.getByLabel("Order reference").inputValue(),"#SYNTH-FORM");
+  assert.equal(await form.locator('input[name="request_key"]').inputValue(),preservedKey);
+  await support.page.getByRole("link",{name:/Customer message: Enter a customer message/}).focus();
+  await support.page.keyboard.press("Enter");
+  assert.equal(await support.page.evaluate(()=>document.activeElement.id),"message");
+  await scan(support.page,"mobile-managed-support-validation");
+  await support.page.getByLabel("Customer message").fill("Synthetic staging inquiry approved");
+  const csrf = await form.locator('input[name="csrf_token"]').inputValue();
+  await Promise.all([support.page.waitForURL(/\/cases\/\d+/),support.page.getByRole("button",{name:"Queue inquiry"}).click()]);
+  const approved = {url:support.page.url(),csrf};
   await support.page.setViewportSize({width:1280,height:900});
-  const approved = await queueInquiry(support.page,"Synthetic staging inquiry approved");
   const rejected = await queueInquiry(support.page,"Synthetic staging inquiry rejected");
   // Exercise the actual app refresh script with its strict CSP intact.
   await Promise.all([support.page.waitForNavigation(),support.page.getByRole("button",{name:"Refresh status"}).click()]);
