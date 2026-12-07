@@ -599,30 +599,42 @@ def test_old_reconciliation_replay_cannot_release_blocked_replacement():
     with TestingSession() as db:
         original = db.get(Approval, original_id)
         assert original.execution_status == "disputed"
-        assert db.scalar(
-            select(func.count(ExecutionReconciliation.id)).where(
-                ExecutionReconciliation.approval_id == original_id
+        assert (
+            db.scalar(
+                select(func.count(ExecutionReconciliation.id)).where(
+                    ExecutionReconciliation.approval_id == original_id
+                )
             )
-        ) == 2
+            == 2
+        )
         replacement = db.get(Approval, replacement_id)
         execute_approved(db, replacement, durable=True)
         db.commit()
         assert replacement.execution_status == "blocked_prior_outcome"
-        assert db.scalar(
-            select(ActionExecution).where(
-                ActionExecution.idempotency_key == f"approval:{replacement_id}"
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{replacement_id}"
+                )
             )
-        ) is None
+            is None
+        )
 
     page = client.get(f"/approvals/{original_id}")
     assert 'name="observed_revision" value="2"' in page.text
-    assert client.post(
-        url, data={**fresh, "observed_revision": "2"}, follow_redirects=False
-    ).status_code == 303
+    assert (
+        client.post(
+            url, data={**fresh, "observed_revision": "2"}, follow_redirects=False
+        ).status_code
+        == 303
+    )
     # Even a fresh form cannot use an identical historical assertion to change state.
-    assert client.post(
-        url, data={**conflict, "observed_revision": "3"}, follow_redirects=False
-    ).status_code == 409
+    assert (
+        client.post(
+            url, data={**conflict, "observed_revision": "3"}, follow_redirects=False
+        ).status_code
+        == 409
+    )
     with TestingSession() as db:
         original = db.get(Approval, original_id)
         assert original.execution_status == "reconciled_not_executed"
@@ -631,8 +643,11 @@ def test_old_reconciliation_replay_cannot_release_blocked_replacement():
         execute_approved(db, replacement, durable=True)
         db.commit()
         assert replacement.execution_status == "succeeded" and replacement.attempts == 1
-        assert db.scalar(
-            select(func.count(ExecutionReconciliation.id)).where(
-                ExecutionReconciliation.approval_id == original_id
+        assert (
+            db.scalar(
+                select(func.count(ExecutionReconciliation.id)).where(
+                    ExecutionReconciliation.approval_id == original_id
+                )
             )
-        ) == 3
+            == 3
+        )
