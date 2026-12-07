@@ -4,6 +4,7 @@ The HTTPS TestClient models secure cookies, not a real TLS network connection.
 Run only on an explicitly disposable database; each run owns a unique schema.
 """
 
+import json
 import os
 import re
 import time
@@ -36,6 +37,7 @@ from app.models import (
 )
 from app.schema import migration_paths
 from scripts.migrate import migrate
+from scripts.pilot_evidence import summarize_synthetic_support
 
 PASSWORD = "synthetic-production-test-password"
 
@@ -480,6 +482,38 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
                 execution(db, started).state == "ambiguous" and execution(db, started).attempts == 1
             )
             assert db.get(Approval, started).execution_status == "ambiguous"
+        rejected = queue_case("production-rejected")
+        assert (
+            reviewer.post(
+                f"/approvals/{rejected}/decision",
+                data={"decision": "rejected", "csrf_token": reviewer_token},
+            ).status_code
+            == 303
+        )
+        scan()
+        with sessions() as db:
+            assert execution(db, rejected) is None
+            report = summarize_synthetic_support(
+                db,
+                [
+                    "production-identity-test",
+                    "production-uncertain",
+                    "production-transient",
+                    "production-started",
+                    "production-rejected",
+                ],
+            )
+        assert report["case_outcomes"] == {
+            "mock_success": 3,
+            "rejected": 1,
+            "uncertain": 1,
+            "incomplete": 0,
+            "inconsistent": 0,
+        }
+        assert report["durations_seconds"]["queue_to_draft"]["samples"] == 5
+        assert report["durations_seconds"]["request_to_decision"]["samples"] == 6
+        assert report["durations_seconds"]["queue_to_mock_success"]["samples"] == 3
+        print("SYNTHETIC PILOT EVIDENCE " + json.dumps(report, sort_keys=True))
         print(
             "PASS: PostgreSQL HTTP recovery: uncertainty blocked, reconciliation idempotent, fresh approval required, due retry only, persisted started attempt fails closed"
         )

@@ -439,7 +439,9 @@ def test_browser_inquiry_validation_preserves_safe_fields_and_request_identity()
     assert "Open a blank inquiry" in conflict.text
     with TestingSession() as db:
         assert len(list(db.scalars(select(Case)))) == 1
-    worker = client.post("/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret})
+    worker = client.post(
+        "/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+    )
     assert worker.json()["status"] == "needs_review"
     with TestingSession() as db:
         approval = db.scalar(select(Approval))
