@@ -169,3 +169,74 @@ def test_metrics_report_query_failure_without_false_empty_queue(monkeypatch):
     assert "commerceops_process_uptime_seconds" in response.text
     assert "popify_queue_oldest_due_seconds" not in response.text
     assert "synthetic database failure" not in response.text
+
+
+def test_worker_and_recovery_metrics_reflect_persisted_state(monkeypatch):
+    from datetime import timedelta
+
+    from app.config import settings
+    from app.models import Approval, Audit, Delivery, utcnow
+    from tests.conftest import TestingSession
+
+    monkeypatch.setattr(settings, "preview_mode", False)
+    now = utcnow()
+    with TestingSession() as db:
+        for number, event, age in (
+            (1, "poll_completed", 0),
+            (2, "work_failed", 0),
+            (3, "poll_completed", 240),
+        ):
+            db.add(
+                Audit(
+                    correlation_id="synthetic-metric",
+                    entity_type="workflow",
+                    entity_id=number,
+                    event=event,
+                    created_at=now - timedelta(seconds=age),
+                )
+            )
+        db.add(
+            Approval(
+                kind="support",
+                subject_type="case",
+                subject_id=1,
+                proposed_action="send_reply",
+                status="approved",
+                execution_status="ambiguous",
+            )
+        )
+        db.add(
+            Delivery(
+                webhook_id="exhausted-metric",
+                topic="orders/create",
+                shop_domain="metrics.myshopify.com",
+                payload={"id": "synthetic"},
+                status="exhausted",
+            )
+        )
+        db.commit()
+
+    body = client.get("/metrics").text
+    assert 'popify_worker_attention{workflow="1",state="stale"} 0.0' in body
+    assert 'popify_worker_attention{workflow="1",state="failed"} 0.0' in body
+    assert 'popify_worker_attention{workflow="2",state="failed"} 1.0' in body
+    assert 'popify_worker_attention{workflow="2",state="stale"} 0.0' in body
+    assert 'popify_worker_attention{workflow="3",state="stale"} 1.0' in body
+    assert 'popify_recovery_attention_items{kind="uncertain_actions"} 1.0' in body
+    assert 'popify_queue_exhausted_items{queue="orders"} 1.0' in body
+
+    with TestingSession() as db:
+        db.add(
+            Audit(
+                correlation_id="synthetic-recovered",
+                entity_type="workflow",
+                entity_id=2,
+                event="poll_completed",
+                created_at=now,
+            )
+        )
+        db.commit()
+    assert 'popify_worker_attention{workflow="2",state="failed"} 0.0' in client.get("/metrics").text
+
+    monkeypatch.setattr(settings, "preview_mode", True)
+    assert 'popify_worker_attention{workflow="3",state="stale"} 0.0' in client.get("/metrics").text
