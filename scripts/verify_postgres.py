@@ -10,7 +10,7 @@ from datetime import timedelta
 from threading import Event
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select, text
+from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
@@ -165,6 +165,52 @@ def verify_intake_contention(sessions, raw, headers):
     finally:
         main.app.dependency_overrides[get_db] = previous_override
     print("PASS: signed intake without event ID and support intake recover from bounded locks")
+
+
+def verify_observation_contention(isolated, sessions):
+    """A held relation must produce unavailable observations, then recover."""
+    sqlstates = []
+    previous_override = main.app.dependency_overrides[get_db]
+
+    def bounded_session_override():
+        with sessions() as db:
+            db.execute(text("SET LOCAL statement_timeout = '10s'"))
+            yield db
+
+    def record_error(context):
+        sqlstates.append(getattr(context.original_exception, "sqlstate", None))
+
+    main.app.dependency_overrides[get_db] = bounded_session_override
+    event.listen(isolated, "handle_error", record_error)
+    try:
+        with TestClient(main.app) as client:
+            with sessions() as holder:
+                holder.execute(text("LOCK TABLE orders IN ACCESS EXCLUSIVE MODE"))
+                response = client.get("/ready")
+                assert response.status_code == 503
+                assert response.json() == {"status": "not_ready"}
+                assert sqlstates == ["55P03"], sqlstates
+                assert client.get("/live").status_code == 200
+                holder.rollback()
+            assert client.get("/ready").json() == {"status": "ready"}
+
+            with sessions() as holder:
+                holder.execute(text("LOCK TABLE approvals IN ACCESS EXCLUSIVE MODE"))
+                response = client.get("/metrics")
+                assert response.status_code == 200
+                assert "popify_database_metrics_available 0" in response.text
+                assert "commerceops_process_uptime_seconds" in response.text
+                assert "popify_queue_oldest_due_seconds" not in response.text
+                assert sqlstates == ["55P03", "55P03"], sqlstates
+                holder.rollback()
+            recovered = client.get("/metrics")
+            assert recovered.status_code == 200
+            assert "popify_database_metrics_available 1" in recovered.text
+            assert "popify_queue_oldest_due_seconds" in recovered.text
+    finally:
+        event.remove(isolated, "handle_error", record_error)
+        main.app.dependency_overrides[get_db] = previous_override
+    print("PASS: bounded readiness and metrics queries recover after actual PostgreSQL contention")
 
 
 def run():
@@ -1160,6 +1206,7 @@ def run():
             assert original.state == "ambiguous" and original.attempts == 1
 
         verify_intake_contention(sessions, raw, headers)
+        verify_observation_contention(isolated, sessions)
         measure_workflow_index(isolated)
         print(
             "PASS: concurrent webhook duplicates, duplicate workers, first-insert/out-of-order races, conflicting support request-key reuse, repeated and conflicting approval decisions, source freshness locking, refresh/execution and retry/execution races, concurrent replacement requests, immutable reconciliation follow-ups, later evidence racing replacement execution, duplicate decision callbacks, concurrent blocker resolution/requeue, and repeated execution."
