@@ -109,6 +109,8 @@ jobs:
           APP_SECRET: synthetic-ci-only-app-secret-32-characters
           N8N_WEBHOOK_SECRET: synthetic-ci-only-worker-secret-32-characters
           N8N_ENCRYPTION_KEY: synthetic-ci-only-encryption-key-32-characters
+          SHOPIFY_WEBHOOK_SECRET: synthetic-ci-only-shopify-signature-secret
+          SHOPIFY_STORE_DOMAIN: demo.myshopify.com
         run: python -m scripts.verify_production_identity
 
   postgres-pitr:

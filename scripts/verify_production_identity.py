@@ -915,9 +915,15 @@ def run():
         or not settings.managed_identity
         or engine.dialect.name != "postgresql"
         or os.environ.get("POPIFY_ENV") != "production"
+        or settings.shopify_webhook_secret != "synthetic-ci-only-shopify-signature-secret"
+        or settings.shopify_store_domain != "demo.myshopify.com"
+        or settings.llm_mode != "mock"
+        or settings.openai_api_key
+        or settings.shopify_admin_token
+        or settings.allow_external_ai
     ):
         raise RuntimeError(
-            "Requires explicit disposable PostgreSQL and production managed-identity configuration."
+            "Requires disposable PostgreSQL, synthetic signing configuration and mock-only managed identity."
         )
     schema = "production_identity_" + uuid.uuid4().hex
     with engine.begin() as connection:
