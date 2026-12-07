@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 
 from app.models import ActionExecution, Approval, Audit, Case, Delivery
+from app.operations import queue_summary
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts
 
 PROM_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -81,6 +82,19 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
         ("popify_queued_cases", float(queued_cases), None),
         ("popify_actions_completed_total", float(completed_actions), None),
     ]
+    queues = queue_summary(db)
+    for queue in ("orders", "support", "actions"):
+        summary = queues[queue]
+        snapshot.extend(
+            [
+                ("popify_queue_due_items", float(summary["due"]), {"queue": queue}),
+                (
+                    "popify_queue_oldest_due_seconds",
+                    float(summary["oldest_due_seconds"] or 0),
+                    {"queue": queue},
+                ),
+            ]
+        )
     counts = recovery_counts(db)
     for category in RECOVERY_CATEGORIES:
         snapshot.append(("popify_recovery_items", float(counts[category]), {"category": category}))
