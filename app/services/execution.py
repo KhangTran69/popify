@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import timedelta
 
 from sqlalchemy import String, cast, exists, func, literal, select
@@ -539,7 +540,7 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         subject_type=approval.subject_type,
         subject_id=approval.subject_id,
         action_name=approval.proposed_action,
-        reviewed_evidence=dict(approval.supporting_facts or {}),
+        reviewed_evidence=deepcopy(approval.supporting_facts or {}),
         evidence_hash=approval.evidence_hash,
         idempotency_key=key,
         attempt=execution.attempts,
