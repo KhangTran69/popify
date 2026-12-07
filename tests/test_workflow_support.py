@@ -111,7 +111,7 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
                             }
                         ],
                     }
-                ]
+                ],
             }
 
     calls = []
