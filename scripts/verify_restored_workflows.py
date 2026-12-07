@@ -233,7 +233,9 @@ def main():
                 if args.attempt_stage == "recovered":
                     assert inspect_completed() == completed_id
                     print("PASS: restored interrupted attempt quarantined by n8n without replay")
-                    print("PASS: completed mock result and inquiry identity survived resumed polling")
+                    print(
+                        "PASS: completed mock result and inquiry identity survived resumed polling"
+                    )
                 print(
                     json.dumps(
                         {
