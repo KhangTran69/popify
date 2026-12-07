@@ -15,9 +15,11 @@ log = logging.getLogger("commerceops")
 
 PATHS = {"orders": "orders/process", "support": "support/triage", "approvals": "exceptions/scan"}
 MIN_INTERVAL_SECONDS = 2.0
+PENDING_LEASE_SECONDS = 30.0
 
 _lock = threading.Lock()
 _last_notice: dict[str, float] = {}
+_pending: dict[str, tuple[float, object]] = {}
 _in_flight: set[str] = set()
 
 for _kind in PATHS:
@@ -28,6 +30,7 @@ for _kind in PATHS:
 def reset() -> None:
     with _lock:
         _last_notice.clear()
+        _pending.clear()
         _in_flight.clear()
 
 
@@ -40,15 +43,25 @@ def notify(background: BackgroundTasks, kind: str) -> bool:
     now = time.monotonic()
     with _lock:
         last = _last_notice.get(kind)
+        pending = _pending.get(kind)
         if kind in _in_flight or (last is not None and now - last < MIN_INTERVAL_SECONDS):
             return False
+        if pending is not None and now - pending[0] < PENDING_LEASE_SECONDS:
+            return False
+        token = object()
         _last_notice[kind] = now
-        _in_flight.add(kind)
-    background.add_task(_deliver, kind)
+        _pending[kind] = (now, token)
+    background.add_task(_deliver, kind, token)
     return True
 
 
-def _deliver(kind: str) -> None:
+def _deliver(kind: str, token: object) -> None:
+    with _lock:
+        pending = _pending.get(kind)
+        if pending is None or pending[1] is not token:
+            return
+        del _pending[kind]
+        _in_flight.add(kind)
     try:
         _post(kind)
     finally:
