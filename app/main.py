@@ -77,7 +77,9 @@ async def lifespan(app):
                     "Cannot verify the database migration ledger at API startup."
                 ) from None
             if not current:
-                raise RuntimeError("Database migration ledger does not match the application bundle.")
+                raise RuntimeError(
+                    "Database migration ledger does not match the application bundle."
+                )
     yield
 
 
