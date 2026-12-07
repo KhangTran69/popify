@@ -301,9 +301,12 @@ def manage_account(
     account = db.scalar(
         select(OperatorAccount).where(OperatorAccount.username == username).with_for_update()
     )
-    if account and observed_version is not None:
-        if db.scalar(select(account_change_version(account.id))) != observed_version:
-            raise ValueError("Account access changed. Review the current account before trying again.")
+    if (
+        account
+        and observed_version is not None
+        and db.scalar(select(account_change_version(account.id))) != observed_version
+    ):
+        raise ValueError("Account access changed. Review the current account before trying again.")
     if (
         protect_last_admin
         and account

@@ -166,6 +166,7 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
         row.idempotency_key: row
         for row in db.execute(
             select(
+                ActionExecution.id,
                 ActionExecution.idempotency_key,
                 ActionExecution.state,
                 ActionExecution.attempts,
@@ -174,18 +175,17 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             ).where(ActionExecution.idempotency_key.in_([f"approval:{i}" for i in ids]))
         )
     }
-    reconciliation_rows = db.execute(
-        select(
-            ExecutionReconciliation.approval_id,
-            ExecutionReconciliation.outcome,
-        )
+    reconciliation_rows = db.scalars(
+        select(ExecutionReconciliation)
         .where(ExecutionReconciliation.approval_id.in_(ids))
         .order_by(ExecutionReconciliation.revision, ExecutionReconciliation.id)
         .limit(MAX_AUDIT_EVENTS + 1)
     ).all()
     if len(reconciliation_rows) > MAX_AUDIT_EVENTS:
         raise ValueError("Synthetic cohort evidence exceeds the reconciliation bound")
-    conclusions = {row.approval_id: row.outcome for row in reconciliation_rows}
+    reconciliations = defaultdict(list)
+    for row in reconciliation_rows:
+        reconciliations[row.approval_id].append(row)
     history = defaultdict(list)
     for kind, records, events in (
         ("case", case_ids if support else [], ("inquiry_queued", "draft_created")),
@@ -197,11 +197,19 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
                 "approval_approved",
                 "approval_rejected",
                 "action_execution_succeeded",
+                "execution_outcome_reconciled",
             ),
         ),
     ):
         rows = db.execute(
-            select(Audit.entity_id, Audit.event, Audit.created_at, Audit.actor, Audit.details)
+            select(
+                Audit.entity_id,
+                Audit.event,
+                Audit.created_at,
+                Audit.actor,
+                Audit.details,
+                Audit.correlation_id,
+            )
             .where(
                 Audit.entity_type == kind,
                 Audit.entity_id.in_(records),
@@ -221,6 +229,67 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
     def event(kind, record_id, name):
         row = event_row(kind, record_id, name)
         return as_utc(row.created_at) if row else None
+
+    def reconciliation_conclusion(approval, execution):
+        """A conclusion is usable only with its complete linked and attributable audit chain."""
+        rows = reconciliations[approval.id]
+        events = history["approval", approval.id, "execution_outcome_reconciled"]
+        expected = {
+            "reconciled_not_executed": "confirmed_not_executed",
+            "reconciled_completed": "confirmed_completed",
+            "ambiguous": "still_unknown",
+            "disputed": "conflicting_evidence",
+        }.get(approval.execution_status)
+        if not rows and not events:
+            return None, approval.execution_status in (
+                "reconciled_not_executed",
+                "reconciled_completed",
+                "disputed",
+            )
+        if (
+            not execution
+            or execution.state != "ambiguous"
+            or approval.status != "approved"
+            or len(rows) != len(events)
+        ):
+            return None, True
+        previous = None
+        by_revision = defaultdict(list)
+        for event in events:
+            if not isinstance(event.details, dict):
+                return None, True
+            revision = event.details.get("revision")
+            if type(revision) is not int:
+                return None, True
+            by_revision[revision].append(event)
+        for revision, row in enumerate(rows, 1):
+            matching = by_revision[revision]
+            details = {
+                "execution_id": execution.id,
+                "outcome": row.outcome,
+                "asserted_outcome": row.asserted_outcome,
+                "revision": revision,
+                "previous_reconciliation_id": previous.id if previous else None,
+                "explanation": row.explanation,
+                "reference": row.reference,
+                "original_execution_state": "ambiguous",
+                "synthetic": row.synthetic,
+            }
+            if (
+                row.action_execution_id != execution.id
+                or row.revision != revision
+                or row.previous_reconciliation_id != details["previous_reconciliation_id"]
+                or len(matching) != 1
+                or matching[0].actor != row.actor
+                or matching[0].correlation_id != row.correlation_id
+                or matching[0].details != details
+                or (previous and as_utc(row.created_at) < as_utc(previous.created_at))
+            ):
+                return None, True
+            previous = row
+        if previous.outcome != expected:
+            return None, True
+        return previous.outcome, False
 
     def valid_decision(approval):
         decision = event_row("approval", approval.id, f"approval_{approval.status}")
@@ -298,22 +367,20 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             if execution is not None and execution.state == "succeeded"
         ]
 
-        def recorded_conclusion(row):
-            return {
-                "reconciled_not_executed": "confirmed_not_executed",
-                "reconciled_completed": "confirmed_completed",
-            }.get(row.execution_status)
-
+        assessed = [
+            reconciliation_conclusion(row, execution)
+            for row, execution in zip(revisions, persisted, strict=True)
+        ]
+        conclusions = {row.id: result[0] for row, result in zip(revisions, assessed, strict=True)}
+        invalid_reconciliation = any(result[1] for result in assessed)
         uncertain = any(
             row.execution_status in ("ambiguous", "disputed")
             or (execution is not None and execution.state == "started")
             or (
                 execution is not None
                 and execution.state == "ambiguous"
-                and (
-                    recorded_conclusion(row) is None
-                    or conclusions.get(row.id) != recorded_conclusion(row)
-                )
+                and conclusions.get(row.id)
+                not in ("confirmed_not_executed", "confirmed_completed")
             )
             for row, execution in zip(revisions, persisted, strict=True)
         )
@@ -323,7 +390,9 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
         earlier_completion = any(
             conclusions.get(row.id) == "confirmed_completed" for row in revisions[:-1]
         )
-        if uncertain:
+        if invalid_reconciliation:
+            outcomes["inconsistent"] += 1
+        elif uncertain:
             outcomes["uncertain"] += 1
         elif (
             len(successes) == 1

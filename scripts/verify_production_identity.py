@@ -710,6 +710,29 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
         assert report["durations_seconds"]["request_to_decision"]["samples"] == 6
         assert report["durations_seconds"]["queue_to_mock_success"]["samples"] == 3
         print("SYNTHETIC PILOT EVIDENCE " + json.dumps(report, sort_keys=True))
+        # A replacement success cannot hide missing predecessor reconciliation evidence.
+        # Corrupt only the disposable transaction, then roll it back.
+        with sessions() as db:
+            events = list(
+                db.scalars(
+                    select(Audit).where(
+                        Audit.entity_type == "approval",
+                        Audit.entity_id == ambiguous,
+                        Audit.event == "execution_outcome_reconciled",
+                    )
+                )
+            )
+            assert len(events) == 2
+            db.delete(events[0])
+            db.flush()
+            damaged = summarize_synthetic_support(db, ["production-uncertain"])
+            assert damaged["case_outcomes"]["inconsistent"] == 1
+            assert damaged["case_outcomes"]["mock_success"] == 0
+            assert damaged["durations_seconds"]["queue_to_mock_success"]["samples"] == 0
+            db.rollback()
+            restored = summarize_synthetic_support(db, ["production-uncertain"])
+            assert restored["case_outcomes"]["mock_success"] == 1
+        print("PASS: missing reconciliation audit excludes replacement success from cohort evidence")
         print(
             "PASS: PostgreSQL HTTP recovery: uncertainty blocked, reconciliation idempotent, fresh approval required, due retry only, persisted started attempt fails closed"
         )
@@ -834,6 +857,49 @@ def verify_admin_logout_order(sessions):
     print(
         "PASS: administrator logout serialized with account mutation; logged-out administrator denied"
     )
+
+
+def verify_account_version_contention(sessions, admin, admin_token):
+    """Two competing browser forms cannot both mutate a reviewed account version."""
+    username = "ci-stale-account"
+    with sessions() as db:
+        manage_account(db, username, "create", role="support", password=PASSWORD)
+        account = db.scalar(select(OperatorAccount).where(OperatorAccount.username == username))
+        observed = db.scalar(select(identity.account_change_version(account.id)))
+        account_id = account.id
+
+    def change(role):
+        with TestClient(main.app, base_url="https://testserver", follow_redirects=False) as client:
+            client.cookies.set("session", admin.cookies.get("session"))
+            response = client.post(
+                f"/operators/{username}",
+                headers={"Accept": "text/html"},
+                data={
+                    "action": "role",
+                    "role": role,
+                    "csrf_token": admin_token,
+                    "observed_version": observed,
+                },
+            )
+            return role, response.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(change, ("reviewer", "auditor")))
+    assert sorted(status for _, status in results) == [303, 409], results
+    winner = next(role for role, status in results if status == 303)
+    with sessions() as db:
+        assert db.get(OperatorAccount, account_id).role == winner
+        events = list(
+            db.scalars(
+                select(Audit).where(
+                    Audit.entity_type == "operator",
+                    Audit.entity_id == account_id,
+                    Audit.event == "operator_account_role",
+                )
+            )
+        )
+        assert len(events) == 1 and events[0].actor == "ci-admin"
+    print("PASS: concurrent stale account forms preserve one authorized role change")
 
 
 def verify_session_expiry_during_lock(sessions):
@@ -1090,6 +1156,7 @@ def run():
                 assert execution and execution.state == "succeeded"
             verify_mutation_revocation_order(sessions)
             verify_admin_logout_order(sessions)
+            verify_account_version_contention(sessions, admin, admin_token)
             verify_session_expiry_during_lock(sessions)
             verify_identity_lock_contention(sessions)
             verify_delivery_batches(sessions)
