@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The project has no publ
 ## [Unreleased]
 
 ### Changed
+- Bound HTTP request metric labels and reject ambiguous signed Shopify input; preserve durable acknowledgment without a post-commit refresh.
+- Bound optional asynchronous dispatch by an absolute deadline; enforce the mock adapter retry budget and keep reviewed evidence isolated.
+- Improve keyboard table navigation, login headings and error focus, recovery navigation, native form submission, and opt-in guided refresh.
+- Collect worker activity consistently in one statement and exercise failed/missing/recovered backup receipt transitions in the disposable full-stack drill.
 - `app/services.py` is now the `app/services/` package (`approvals`, `common`, `execution`, `intake`, `support`) behind a stable 31-name surface; behavior is unchanged.
 
 ### Added
