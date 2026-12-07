@@ -214,6 +214,14 @@ def record_guidance(
                 "href": "#operational-journey",
                 "link": "Inspect saved history",
             }
+        if action_execution and action_execution.state == "started":
+            return {
+                "tone": "bad",
+                "state": "Execution outcome not recorded",
+                "action": "An attempt has been durably prepared. Wait for its saved result or worker quarantine; do not submit another action.",
+                "href": "#operational-journey",
+                "link": "Inspect attempt history",
+            }
         if status in ("ambiguous", "disputed"):
             return {
                 "tone": "bad",
