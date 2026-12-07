@@ -11,7 +11,7 @@ from statistics import median
 from sqlalchemy import select
 
 from app.config import settings
-from app.models import ActionExecution, Approval, Audit, Case
+from app.models import ActionExecution, Approval, Audit, Case, ExecutionReconciliation
 from app.services.common import as_utc
 
 MAX_CASES = 100
@@ -23,9 +23,7 @@ def summarize_synthetic_support(db, case_keys):
         raise RuntimeError("Synthetic cohort evidence requires disposable mock configuration")
     if not 1 <= len(case_keys) <= MAX_CASES or len(set(case_keys)) != len(case_keys):
         raise ValueError("Require a bounded explicit cohort with unique keys")
-    cases = db.execute(
-        select(Case.id, Case.status).where(Case.request_key.in_(case_keys))
-    ).all()
+    cases = db.execute(select(Case.id, Case.status).where(Case.request_key.in_(case_keys))).all()
     if len(cases) != len(case_keys):
         raise ValueError("Synthetic cohort is incomplete")
     case_ids = [row.id for row in cases]
@@ -43,7 +41,10 @@ def summarize_synthetic_support(db, case_keys):
             Approval.proposed_action == "send_reply",
         )
         .order_by(Approval.revision, Approval.id)
+        .limit(MAX_AUDIT_EVENTS + 1)
     ).all()
+    if len(approvals) > MAX_AUDIT_EVENTS:
+        raise ValueError("Synthetic cohort evidence exceeds the approval bound")
     ids = [row.id for row in approvals]
     executions = {
         row.idempotency_key: row
@@ -53,6 +54,18 @@ def summarize_synthetic_support(db, case_keys):
             ).where(ActionExecution.idempotency_key.in_([f"approval:{i}" for i in ids]))
         )
     }
+    reconciliation_rows = db.execute(
+        select(
+            ExecutionReconciliation.approval_id,
+            ExecutionReconciliation.outcome,
+        )
+        .where(ExecutionReconciliation.approval_id.in_(ids))
+        .order_by(ExecutionReconciliation.revision, ExecutionReconciliation.id)
+        .limit(MAX_AUDIT_EVENTS + 1)
+    ).all()
+    if len(reconciliation_rows) > MAX_AUDIT_EVENTS:
+        raise ValueError("Synthetic cohort evidence exceeds the reconciliation bound")
+    conclusions = {row.approval_id: row.outcome for row in reconciliation_rows}
     history = defaultdict(list)
     for kind, records, events in (
         ("case", case_ids, ("inquiry_queued", "draft_created")),
@@ -85,6 +98,11 @@ def summarize_synthetic_support(db, case_keys):
         values = history[kind, record_id, name]
         return values[0] if len(values) == 1 else None
 
+    def chronological(*values):
+        return all(value is not None for value in values) and all(
+            start <= end for start, end in zip(values, values[1:], strict=False)
+        )
+
     samples = {
         "queue_to_draft": [],
         "request_to_decision": [],
@@ -112,7 +130,8 @@ def summarize_synthetic_support(db, case_keys):
             )
     for case in cases:
         queued = event("case", case.id, "inquiry_queued")
-        observe("queue_to_draft", queued, event("case", case.id, "draft_created"))
+        drafted = event("case", case.id, "draft_created")
+        observe("queue_to_draft", queued, drafted)
         revisions = by_case[case.id]
         if not revisions:
             outcomes["incomplete"] += 1
@@ -124,15 +143,30 @@ def summarize_synthetic_support(db, case_keys):
             for row, execution in zip(revisions, persisted, strict=True)
             if execution is not None and execution.state == "succeeded"
         ]
+        def recorded_conclusion(row):
+            return {
+                "reconciled_not_executed": "confirmed_not_executed",
+                "reconciled_completed": "confirmed_completed",
+            }.get(row.execution_status)
+
         uncertain = any(
             row.execution_status in ("ambiguous", "disputed")
             or (execution is not None and execution.state == "started")
             or (
                 execution is not None
                 and execution.state == "ambiguous"
-                and row.execution_status not in ("reconciled_not_executed", "reconciled_completed")
+                and (
+                    recorded_conclusion(row) is None
+                    or conclusions.get(row.id) != recorded_conclusion(row)
+                )
             )
             for row, execution in zip(revisions, persisted, strict=True)
+        )
+        requested = event("approval", latest.id, "approval_requested")
+        decision = event("approval", latest.id, f"approval_{latest.status}")
+        completed = event("approval", latest.id, "action_execution_succeeded")
+        earlier_completion = any(
+            conclusions.get(row.id) == "confirmed_completed" for row in revisions[:-1]
         )
         if uncertain:
             outcomes["uncertain"] += 1
@@ -142,19 +176,15 @@ def summarize_synthetic_support(db, case_keys):
             and latest.status == "approved"
             and latest.execution_status == "succeeded"
             and case.status == "resolved_mock"
-            and event("approval", latest.id, "approval_approved") is not None
-            and event("approval", latest.id, "action_execution_succeeded") is not None
+            and not earlier_completion
+            and chronological(queued, drafted, requested, decision, completed)
         ):
             outcomes["mock_success"] += 1
-            observe(
-                "queue_to_mock_success",
-                queued,
-                event("approval", latest.id, "action_execution_succeeded"),
-            )
+            observe("queue_to_mock_success", queued, completed)
         elif successes or case.status == "resolved_mock" or latest.execution_status == "succeeded":
             outcomes["inconsistent"] += 1
         elif latest.status == "rejected" and persisted[-1] is None:
-            if event("approval", latest.id, "approval_rejected") is not None:
+            if not earlier_completion and chronological(queued, drafted, requested, decision):
                 outcomes["rejected"] += 1
             else:
                 outcomes["inconsistent"] += 1

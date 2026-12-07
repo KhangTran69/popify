@@ -1,6 +1,7 @@
 """Synthetic cohort reporting uses persisted evidence, never raw inquiry data."""
 
 import json
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
@@ -24,7 +25,9 @@ def test_synthetic_evidence_counts_outcomes_and_refuses_missing_evidence(monkeyp
             follow_redirects=False,
         )
         assert result.status_code == 303
-        assert client.post("/api/n8n/triage-next", headers=headers).json()["status"] == "needs_review"
+        assert (
+            client.post("/api/n8n/triage-next", headers=headers).json()["status"] == "needs_review"
+        )
     with TestingSession() as db:
         approval_ids = list(db.scalars(select(Approval.id).order_by(Approval.id)))
     for approval_id, decision in zip(approval_ids, ["approved", "rejected"], strict=True):
@@ -45,8 +48,18 @@ def test_synthetic_evidence_counts_outcomes_and_refuses_missing_evidence(monkeyp
         assert "Private synthetic message" not in json.dumps(report)
         assert keys[0] not in json.dumps(report)
         assert report["active_human_handling_time"] == "not measured"
-        event = db.scalar(select(Audit).where(Audit.event == "action_execution_succeeded"))
-        db.delete(event)
+        success_event = db.scalar(
+            select(Audit).where(Audit.event == "action_execution_succeeded")
+        )
+        original_time = success_event.created_at
+        success_event.created_at -= timedelta(days=1)
+        db.commit()
+        reversed_time = summarize_synthetic_support(db, keys)
+        assert reversed_time["case_outcomes"]["inconsistent"] == 1
+        assert reversed_time["case_outcomes"]["mock_success"] == 0
+        success_event.created_at = original_time
+        db.commit()
+        db.delete(success_event)
         db.commit()
         broken = summarize_synthetic_support(db, keys)
         assert broken["case_outcomes"]["inconsistent"] == 1
