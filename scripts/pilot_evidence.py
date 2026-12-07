@@ -143,6 +143,7 @@ def summarize_synthetic_support(db, case_keys):
             for row, execution in zip(revisions, persisted, strict=True)
             if execution is not None and execution.state == "succeeded"
         ]
+
         def recorded_conclusion(row):
             return {
                 "reconciled_not_executed": "confirmed_not_executed",

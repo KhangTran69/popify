@@ -48,9 +48,7 @@ def test_synthetic_evidence_counts_outcomes_and_refuses_missing_evidence(monkeyp
         assert "Private synthetic message" not in json.dumps(report)
         assert keys[0] not in json.dumps(report)
         assert report["active_human_handling_time"] == "not measured"
-        success_event = db.scalar(
-            select(Audit).where(Audit.event == "action_execution_succeeded")
-        )
+        success_event = db.scalar(select(Audit).where(Audit.event == "action_execution_succeeded"))
         original_time = success_event.created_at
         success_event.created_at -= timedelta(days=1)
         db.commit()
