@@ -61,6 +61,7 @@ def workflow_activity(db):
         )
     return result
 
+
 def queue_summary(db):
     now = utcnow()
     result: dict[str, Any] = {}
