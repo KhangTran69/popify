@@ -3,7 +3,7 @@ import logging
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from sqlalchemy.orm import Session
@@ -12,8 +12,8 @@ from app.config import settings
 from app.db import bound_worker_lock_wait
 from app.integrations import external_classifier_allowed, generate_support_content
 from app.metrics import record_queue_wait
-from app.models import Case, Order, utcnow
-from app.services.approvals import create_approval
+from app.models import Case, utcnow
+from app.services.approvals import create_approval, find_matching_order
 from app.services.common import as_utc, audit
 from app.services.execution import retry_delay
 
@@ -27,22 +27,9 @@ class SupportRequestKeyConflict(ValueError):
 def create_support_case(
     db: Session, message: str, order_ref: str | None, email: str | None, case=None
 ):
-    order = None
-    if order_ref and email:
-        matches = list(
-            db.scalars(
-                select(Order)
-                .where(
-                    (Order.order_number == order_ref) | (Order.external_id == order_ref),
-                    func.lower(Order.email) == email.strip().lower(),
-                    Order.shop_domain == (settings.shopify_store_domain or "demo.myshopify.com"),
-                )
-                .limit(2)
-            )
-        )
-        # A reference can match one external ID and another display number.
-        # Never disclose facts or bind an approval to an arbitrary match.
-        order = matches[0] if len(matches) == 1 else None
+    order = find_matching_order(
+        db, order_ref, email, shop=settings.shopify_store_domain or "demo.myshopify.com"
+    )
     category, confidence = classify(message)
     facts_text = (
         f"Order {order.order_number} is {order.fulfillment_status}; total {order.currency} {order.total}."

@@ -254,6 +254,25 @@ def revoke_session(db, token, account):
     db.commit()
 
 
+def account_change_version(account_id):
+    """Use the persisted administration history, not session activity, as the form version."""
+    return (
+        select(func.coalesce(func.max(Audit.id), 0))
+        .where(
+            Audit.entity_type == "operator",
+            Audit.entity_id == account_id,
+            Audit.event.in_(
+                tuple(
+                    "operator_account_" + action
+                    for action in ("create", "password", "role", "disable", "enable", "revoke")
+                )
+            ),
+        )
+        .correlate(OperatorAccount)
+        .scalar_subquery()
+    )
+
+
 def manage_account(
     db,
     username,
@@ -264,6 +283,7 @@ def manage_account(
     actor="deployment_admin",
     protect_last_admin=False,
     administrator_token=None,
+    observed_version=None,
 ):
     """Manage a stable operator identity under a trusted administrator boundary."""
     validate_username(username)
@@ -281,6 +301,9 @@ def manage_account(
     account = db.scalar(
         select(OperatorAccount).where(OperatorAccount.username == username).with_for_update()
     )
+    if account and observed_version is not None:
+        if db.scalar(select(account_change_version(account.id))) != observed_version:
+            raise ValueError("Account access changed. Review the current account before trying again.")
     if (
         protect_last_admin
         and account

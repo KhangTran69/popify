@@ -20,6 +20,7 @@ from app.models import (
     ExecutionReconciliation,
     Order,
 )
+from app.services.approvals import current_approval_evidence_hash
 from app.services.common import as_utc
 
 MAX_CASES = 100
@@ -27,7 +28,13 @@ MAX_AUDIT_EVENTS = 10000
 
 
 def require_synthetic_cohort(keys):
-    if os.environ.get("POPIFY_CONFIRM_DISPOSABLE") != "1" or settings.llm_mode != "mock":
+    if (
+        os.environ.get("POPIFY_CONFIRM_DISPOSABLE") != "1"
+        or settings.llm_mode != "mock"
+        or settings.allow_external_ai
+        or settings.openai_api_key
+        or settings.shopify_admin_token
+    ):
         raise RuntimeError("Synthetic cohort evidence requires disposable mock configuration")
     if not 1 <= len(keys) <= MAX_CASES or len(set(keys)) != len(keys):
         raise ValueError("Require a bounded explicit cohort with unique keys")
@@ -118,6 +125,8 @@ def summarize_synthetic_orders(db, delivery_keys):
     )
     report["delivery_receipts"] = len(deliveries)
     report["receipt_outcomes"] = receipt_outcomes
+    report["case_outcomes"]["incomplete"] += receipt_outcomes["incomplete"]
+    report["case_outcomes"]["inconsistent"] += receipt_outcomes["inconsistent"]
     return report
 
 
@@ -134,6 +143,13 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             Approval.status,
             Approval.execution_status,
             Approval.revision,
+            Approval.actor,
+            Approval.evidence_hash,
+            Approval.kind,
+            Approval.subject_type,
+            Approval.proposed_action,
+            Approval.supporting_facts,
+            Approval.attempts,
         )
         .where(
             Approval.subject_type == subject_type,
@@ -150,7 +166,11 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
         row.idempotency_key: row
         for row in db.execute(
             select(
-                ActionExecution.idempotency_key, ActionExecution.state, ActionExecution.attempts
+                ActionExecution.idempotency_key,
+                ActionExecution.state,
+                ActionExecution.attempts,
+                ActionExecution.proposed_action,
+                ActionExecution.evidence_hash,
             ).where(ActionExecution.idempotency_key.in_([f"approval:{i}" for i in ids]))
         )
     }
@@ -181,7 +201,7 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
         ),
     ):
         rows = db.execute(
-            select(Audit.entity_id, Audit.event, Audit.created_at)
+            select(Audit.entity_id, Audit.event, Audit.created_at, Audit.actor, Audit.details)
             .where(
                 Audit.entity_type == kind,
                 Audit.entity_id.in_(records),
@@ -192,11 +212,41 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
         if len(rows) > MAX_AUDIT_EVENTS:
             raise ValueError("Synthetic cohort evidence exceeds the event bound")
         for row in rows:
-            history[kind, row.entity_id, row.event].append(as_utc(row.created_at))
+            history[kind, row.entity_id, row.event].append(row)
 
-    def event(kind, record_id, name):
+    def event_row(kind, record_id, name):
         values = history[kind, record_id, name]
         return values[0] if len(values) == 1 else None
+
+    def event(kind, record_id, name):
+        row = event_row(kind, record_id, name)
+        return as_utc(row.created_at) if row else None
+
+    def valid_decision(approval):
+        decision = event_row("approval", approval.id, f"approval_{approval.status}")
+        opposite = "rejected" if approval.status == "approved" else "approved"
+        return bool(
+            decision
+            and approval.actor
+            and decision.actor == approval.actor
+            and not history["approval", approval.id, f"approval_{opposite}"]
+        )
+
+    def valid_success(approval, execution):
+        result = event_row("approval", approval.id, "action_execution_succeeded")
+        return bool(
+            result
+            and isinstance(result.details, dict)
+            and approval.evidence_hash
+            and approval.evidence_hash == current_approval_evidence_hash(approval)
+            and execution.evidence_hash == approval.evidence_hash
+            and execution.proposed_action == approval.proposed_action
+            and execution.attempts == approval.attempts
+            and execution.attempts > 0
+            and result.details.get("evidence_hash") == approval.evidence_hash
+            and result.details.get("action") == approval.proposed_action
+            and result.details.get("attempt") == execution.attempts
+        )
 
     samples = {first_interval: [], "request_to_decision": [], success_interval: []}
     if not support:
@@ -219,7 +269,9 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             observe(
                 "request_to_decision",
                 event("approval", approval.id, "approval_requested"),
-                event("approval", approval.id, f"approval_{approval.status}"),
+                event("approval", approval.id, f"approval_{approval.status}")
+                if valid_decision(approval)
+                else None,
             )
     for case in cases:
         if support:
@@ -278,6 +330,8 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
             and successes[0][0].id == latest.id
             and latest.status == "approved"
             and latest.execution_status == "succeeded"
+            and valid_decision(latest)
+            and valid_success(latest, successes[0][1])
             and (not support or case.status == "resolved_mock")
             and not earlier_completion
             and chronological(queued, drafted, requested, decision, completed)
@@ -291,7 +345,11 @@ def summarize_review_lifecycle(db, cases, *, subject_type, action, source_times=
         ):
             outcomes["inconsistent"] += 1
         elif latest.status == "rejected" and persisted[-1] is None:
-            if not earlier_completion and chronological(queued, drafted, requested, decision):
+            if (
+                not earlier_completion
+                and valid_decision(latest)
+                and chronological(queued, drafted, requested, decision)
+            ):
                 outcomes["rejected"] += 1
             else:
                 outcomes["inconsistent"] += 1

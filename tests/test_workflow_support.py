@@ -1,12 +1,14 @@
 """Workflows: support triage, inquiry intake and LLM behaviour tests."""
 
 import json
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
 from app.config import settings
 from app.models import (
+    ActionExecution,
     Approval,
     Audit,
     Case,
@@ -446,3 +448,108 @@ def test_browser_inquiry_validation_preserves_safe_fields_and_request_identity()
     with TestingSession() as db:
         approval = db.scalar(select(Approval))
         assert approval.status == "pending" and approval.execution_status == "not_started"
+
+
+def test_signed_order_identity_change_requires_redacted_fresh_support_review(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    token = sign_in()
+    worker = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    now = utcnow()
+    original = {
+        "id": "support-identity-order",
+        "name": "#IDENTITY",
+        "email": "original@example.test",
+        "total_price": "12.34",
+        "created_at": now.isoformat(),
+        "updated_at": now.isoformat(),
+    }
+
+    def send(payload, key, topic):
+        raw = json.dumps(payload).encode()
+        result = client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": sig(raw),
+                "X-Shopify-Webhook-Id": key,
+                "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                "X-Shopify-Topic": topic,
+            },
+        )
+        assert result.status_code == 202
+        assert (
+            client.post(
+                f"/api/n8n/process-delivery/{result.json()['delivery_id']}", headers=worker
+            ).json()["status"]
+            == "processed"
+        )
+
+    send(original, "support-identity-create", "orders/create")
+    response = client.post(
+        "/support",
+        data={
+            "csrf_token": token,
+            "request_key": "support-identity-case",
+            "message": "Where is my order?",
+            "order_ref": "#IDENTITY",
+            "email": "original@example.test",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert client.post("/api/n8n/triage-next", headers=worker).json()["status"] == "needs_review"
+    with TestingSession() as db:
+        approval = db.scalar(select(Approval))
+        approval_id = approval.id
+        assert "12.34" in approval.supporting_facts["draft"]
+    decision = {"csrf_token": token, "decision": "approved"}
+    assert (
+        client.post(
+            f"/approvals/{approval_id}/decision", data=decision, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    send(
+        {
+            **original,
+            "email": "changed@example.test",
+            "total_price": "98.76",
+            "updated_at": (now + timedelta(seconds=1)).isoformat(),
+        },
+        "support-identity-update",
+        "orders/updated",
+    )
+    assert client.post("/api/n8n/delayed-exceptions", headers=worker).status_code == 200
+    with TestingSession() as db:
+        assert db.get(Approval, approval_id).execution_status == "evidence_changed"
+        assert db.scalar(select(ActionExecution)) is None
+    assert (
+        client.post(
+            f"/approvals/{approval_id}/refresh",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    with TestingSession() as db:
+        replacement = db.get(Approval, db.get(Approval, approval_id).replacement_approval_id)
+        assert replacement.status == "pending"
+        assert replacement.supporting_facts["order_id"] is None
+        assert replacement.supporting_facts["order_email"] is None
+        assert "No matching order" in replacement.supporting_facts["draft"]
+        assert "98.76" not in replacement.supporting_facts["draft"]
+        assert db.scalar(select(Case)).order_id is None
+        assert db.scalar(select(Audit).where(Audit.event == "support_order_link_invalidated"))
+        replacement_id = replacement.id
+    assert (
+        client.post(
+            f"/approvals/{replacement_id}/decision", data=decision, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    assert client.post("/api/n8n/delayed-exceptions", headers=worker).status_code == 200
+    with TestingSession() as db:
+        execution = db.scalar(select(ActionExecution))
+        assert execution.idempotency_key == f"approval:{replacement_id}"
+        assert execution.state == "succeeded" and execution.attempts == 1

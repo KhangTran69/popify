@@ -57,6 +57,14 @@ def test_synthetic_evidence_counts_outcomes_and_refuses_missing_evidence(monkeyp
         assert reversed_time["case_outcomes"]["mock_success"] == 0
         success_event.created_at = original_time
         db.commit()
+        original_details = dict(success_event.details)
+        success_event.details = {**original_details, "attempt": 999}
+        db.commit()
+        wrong_attempt = summarize_synthetic_support(db, keys)
+        assert wrong_attempt["case_outcomes"]["inconsistent"] == 1
+        assert wrong_attempt["case_outcomes"]["mock_success"] == 0
+        success_event.details = original_details
+        db.commit()
         db.delete(success_event)
         db.commit()
         broken = summarize_synthetic_support(db, keys)
@@ -100,6 +108,7 @@ def test_synthetic_order_lifecycle_requires_initial_receipt_and_persisted_succes
     with TestingSession() as db:
         pending = summarize_synthetic_orders(db, ["order-pilot-receipt"])
         assert pending["receipt_outcomes"]["incomplete"] == 1
+        assert pending["case_outcomes"]["incomplete"] == 1
     assert (
         client.post(
             f"/api/n8n/process-delivery/{accepted.json()['delivery_id']}", headers=worker
@@ -135,4 +144,5 @@ def test_synthetic_order_lifecycle_requires_initial_receipt_and_persisted_succes
         db.commit()
         invalid = summarize_synthetic_orders(db, ["order-pilot-receipt"])
         assert invalid["receipt_outcomes"]["inconsistent"] == 1
+        assert invalid["case_outcomes"]["inconsistent"] == 1
         assert invalid["case_outcomes"]["mock_success"] == 0

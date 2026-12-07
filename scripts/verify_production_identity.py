@@ -476,6 +476,53 @@ def verify_order_pilot(sessions, worker, reviewer, reviewer_token):
         assert report["persisted_execution_attempts"] == 1
     print("SYNTHETIC ORDER PILOT EVIDENCE " + json.dumps(report, sort_keys=True))
 
+    cohort_keys = [key, key + "-rejected", key + "-uncertain", key + "-pending"]
+    for extra in cohort_keys[1:]:
+        process(send({**body, "id": extra, "name": extra}, extra, "orders/create"))
+    scan()
+    with sessions() as db:
+        reviews = dict(
+            db.execute(
+                select(Order.external_id, Approval.id)
+                .join(Approval, Approval.subject_id == Order.id)
+                .where(
+                    Order.external_id.in_(cohort_keys[1:]),
+                    Approval.subject_type == "order",
+                )
+            ).all()
+        )
+    assert (
+        reviewer.post(
+            f"/approvals/{reviews[cohort_keys[1]]}/decision",
+            data={**form, "decision": "rejected"},
+        ).status_code
+        == 303
+    )
+    assert (
+        reviewer.post(f"/approvals/{reviews[cohort_keys[2]]}/decision", data=form).status_code == 303
+    )
+    old_ambiguous = settings.mock_action_ambiguous
+    try:
+        settings.mock_action_ambiguous = True
+        scan()
+        scan()
+    finally:
+        settings.mock_action_ambiguous = old_ambiguous
+    with sessions() as db:
+        mixed = summarize_synthetic_orders(db, cohort_keys)
+        assert mixed["receipt_outcomes"] == {"processed": 4, "incomplete": 0, "inconsistent": 0}
+        assert mixed["case_outcomes"] == {
+            "mock_success": 1,
+            "rejected": 1,
+            "uncertain": 1,
+            "incomplete": 1,
+            "inconsistent": 0,
+        }
+        assert mixed["approval_revisions"] == 5
+        assert mixed["persisted_execution_attempts"] == 2
+        assert mixed["durations_seconds"]["intake_to_mock_success"]["samples"] == 1
+    print("SYNTHETIC MIXED ORDER EVIDENCE " + json.dumps(mixed, sort_keys=True))
+
 
 def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer_token):
     """Exercise actual HTTP contracts and PostgreSQL state, all provider outcomes synthetic."""
