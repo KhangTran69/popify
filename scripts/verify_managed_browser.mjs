@@ -62,6 +62,12 @@ try {
   await scan(admin.page,"admin-operator-accounts");
   await admin.page.setViewportSize({width:390,height:844});
   await scan(admin.page,"mobile-admin-operator-accounts");
+  const accounts = admin.page.getByRole("region",{name:"Managed operator accounts"});
+  await accounts.focus();
+  assert(await accounts.evaluate(el => document.activeElement === el));
+  assert(await accounts.evaluate(el => el.scrollWidth > el.clientWidth), "Expected scrollable mobile account table");
+  await admin.page.keyboard.press("ArrowRight");
+  await admin.page.waitForFunction(() => document.activeElement.scrollLeft > 0);
   const auditor = await signIn("auditor");
   await auditor.page.goto(base + "/operations");
   assert.equal(await auditor.page.getByRole("link",{name:"Operator accounts"}).count(),0);
