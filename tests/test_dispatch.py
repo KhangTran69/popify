@@ -33,6 +33,7 @@ def test_dispatch_debounces_a_burst(monkeypatch):
     calls = []
     monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
     monkeypatch.setattr(settings, "preview_mode", False)
+
     async def record(kind):
         calls.append(kind)
 
@@ -83,6 +84,7 @@ def test_order_webhook_schedules_one_dispatch(monkeypatch):
     monkeypatch.setattr(settings, "n8n_base_url", "http://n8n.test")
     monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
     monkeypatch.setattr(settings, "preview_mode", False)
+
     def succeed(request):
         posts.append(str(request.url))
         return httpx.Response(200, request=request)
@@ -133,6 +135,7 @@ def test_abandoned_background_notice_can_be_replaced(monkeypatch):
     now = [100.0]
     calls = []
     monkeypatch.setattr(dispatch.time, "monotonic", lambda: now[0])
+
     async def record(kind):
         calls.append(kind)
 
