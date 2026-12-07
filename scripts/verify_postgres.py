@@ -148,7 +148,9 @@ def verify_intake_contention(sessions, raw, headers):
                 with sessions() as db:
                     assert (
                         db.scalar(
-                            select(func.count()).select_from(model).where(key == "intake-lock-probe")
+                            select(func.count())
+                            .select_from(model)
+                            .where(key == "intake-lock-probe")
                         )
                         == 0
                     )
@@ -157,7 +159,9 @@ def verify_intake_contention(sessions, raw, headers):
                 with sessions() as db:
                     assert (
                         db.scalar(
-                            select(func.count()).select_from(model).where(key == "intake-lock-probe")
+                            select(func.count())
+                            .select_from(model)
+                            .where(key == "intake-lock-probe")
                         )
                         == 1
                     )
