@@ -43,8 +43,20 @@ def _minimize_customer_message(message: str) -> str:
     return text[:4000]
 
 
+def external_classifier_allowed():
+    """Require explicit data-processing permission at every invocation."""
+    return bool(
+        not settings.preview_mode
+        and settings.allow_external_ai
+        and settings.llm_mode == "openai"
+        and settings.openai_api_key
+    )
+
+
 def generate_support_content(message, order_facts, policies):
     """Call OpenAI Responses API with untrusted customer text isolated as user input."""
+    if not external_classifier_allowed():
+        raise PermissionError("External classification is not authorized")
     allowed = ["order_status", "cancellation", "refund", "damaged_item", "other"]
     safe_openers = ["Thanks for contacting us.", "Thanks for reaching out."]
     schema = {

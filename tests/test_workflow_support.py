@@ -121,6 +121,7 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
         return FakeResponse()
 
     monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
     monkeypatch.setattr(settings, "openai_api_key", "test-key")
     monkeypatch.setattr(settings, "mock_action_ambiguous", False)
     monkeypatch.setattr("app.integrations.httpx.post", fake_post)
@@ -277,6 +278,7 @@ def test_support_request_key_conflict_in_service():
 
 def test_llm_cannot_erase_required_missing_information(monkeypatch):
     monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
     monkeypatch.setattr(settings, "openai_api_key", "test")
     monkeypatch.setattr(
         "app.services.support.generate_support_content",
@@ -338,6 +340,7 @@ def test_invalid_provider_classification_falls_back_to_local_pending_review(
             }
 
     monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
     monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
     monkeypatch.setattr("app.integrations.httpx.post", lambda *args, **kwargs: FakeResponse())
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
@@ -361,6 +364,7 @@ def test_invalid_provider_classification_falls_back_to_local_pending_review(
 def test_preview_support_never_invokes_optional_classifier(monkeypatch):
     monkeypatch.setattr(settings, "preview_mode", True)
     monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
     monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
     calls = []
 
@@ -373,3 +377,26 @@ def test_preview_support_never_invokes_optional_classifier(monkeypatch):
         case = create_support_case(db, "Where is my order?", None, None)
         assert case.category == "order_status" and case.status == "needs_review"
         assert not calls
+
+
+def test_unapproved_external_classifier_uses_local_policy_and_refuses_direct_call(monkeypatch):
+    from app.integrations import generate_support_content
+
+    monkeypatch.setattr(settings, "preview_mode", False)
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", False)
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("Unapproved external classification")
+
+    monkeypatch.setattr("app.integrations.httpx.post", forbidden)
+    with pytest.raises(PermissionError, match="not authorized"):
+        generate_support_content("Synthetic inquiry", "Synthetic facts", settings.store_policies)
+    with TestingSession() as db:
+        case = create_support_case(db, "Where is my order?", None, None)
+        assert case.category == "order_status" and case.status == "needs_review"
+        assert db.scalar(select(Approval)).status == "pending"
+    assert calls == []

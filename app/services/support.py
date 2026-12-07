@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import bound_worker_lock_wait
-from app.integrations import generate_support_content
+from app.integrations import external_classifier_allowed, generate_support_content
 from app.metrics import record_queue_wait
 from app.models import Case, Order, utcnow
 from app.services.approvals import create_approval
@@ -52,7 +52,7 @@ def create_support_case(
     policies = settings.store_policies
     draft = f"Thanks for contacting us. {facts_text} {policies[category]}"
     missing = ""
-    if not settings.preview_mode and settings.llm_mode == "openai" and settings.openai_api_key:
+    if external_classifier_allowed():
         try:
             category, confidence, draft, missing = generate_support_content(
                 message, facts_text, policies
