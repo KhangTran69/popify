@@ -1,11 +1,16 @@
-"""Verify migration 0008 on fresh and populated PostgreSQL schemas."""
+"""Verify fresh, populated, concurrent and interrupted PostgreSQL upgrades."""
 
+import shutil
+import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 
+from app import schema
 from app.config import settings
 from app.db import engine
 from app.schema import ledger_is_current
@@ -20,6 +25,86 @@ def apply(connection, path):
             connection.exec_driver_sql(statement)
 
 
+def verify_transactional_upgrade(target, migrations):
+    """Run the production migration entrypoint against a real prior ledger."""
+    legacy = migrations[:-1]
+    assert migrations[-1].name == "0009_operator_identity.sql"
+    with tempfile.TemporaryDirectory(prefix="popify-migration-") as temporary:
+        root = Path(temporary)
+        for migration in legacy:
+            shutil.copyfile(migration, root / migration.name)
+        with patch.object(schema, "MIGRATIONS", root):
+            migrate(target)
+        with target.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO orders
+                    (shop_domain, external_id, order_number, currency, total,
+                     fulfillment_status, financial_status, created_at, source_updated_at, payload)
+                VALUES ('demo.myshopify.com', 'upgrade-fixture', '#UPGRADE', 'USD', '12.34',
+                        'unfulfilled', 'paid', now(), now(), '{}')
+            """)
+            assert not ledger_is_current(connection)
+        shutil.copyfile(migrations[-1], root / migrations[-1].name)
+        invalid = root / "9999_disposable_failure.sql"
+        invalid.write_text("CREATE TABLE rollback_probe (id INTEGER); SELECT 1 / 0;")
+        with patch.object(schema, "MIGRATIONS", root):
+            try:
+                migrate(target)
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "22012"
+            else:
+                raise AssertionError("Invalid migration unexpectedly committed")
+        with target.connect() as connection:
+            assert schema.applied_versions(connection) == [item.name for item in legacy]
+            for table in (
+                "operator_accounts",
+                "operator_sessions",
+                "login_buckets",
+                "rollback_probe",
+            ):
+                assert (
+                    connection.execute(
+                        text("SELECT to_regclass(:table)"), {"table": table}
+                    ).scalar_one()
+                    is None
+                )
+            assert (
+                connection.exec_driver_sql(
+                    "SELECT total FROM orders WHERE external_id = 'upgrade-fixture'"
+                ).scalar_one()
+                == "12.34"
+            )
+        # Recover without editing ledger history, using the actual bundled files.
+        migrate(target)
+        migrate(target)
+        with target.connect() as connection:
+            assert ledger_is_current(connection)
+            assert (
+                connection.exec_driver_sql(
+                    "SELECT total FROM orders WHERE external_id = 'upgrade-fixture'"
+                ).scalar_one()
+                == "12.34"
+            )
+            assert (
+                connection.exec_driver_sql("SELECT count(*) FROM operator_accounts").scalar_one()
+                == 0
+            )
+
+        # A stalled migration lock must not allow competing DDL or alter the ledger.
+        with target.begin() as blocker:
+            blocker.execute(text("SELECT pg_advisory_xact_lock(607291042)"))
+            try:
+                migrate(target)
+            except DBAPIError as exc:
+                assert getattr(exc.orig, "sqlstate", None) == "55P03"
+            else:
+                raise AssertionError("Contended migration did not fail closed")
+        migrate(target)
+        with target.connect() as connection:
+            assert ledger_is_current(connection)
+    print("PASS: populated ledger upgrade, failed DDL rollback and contended startup recovery")
+
+
 def run():
     if engine.dialect.name != "postgresql":
         raise RuntimeError("Migration verification requires PostgreSQL")
@@ -27,6 +112,7 @@ def run():
         "migration_fresh_" + uuid.uuid4().hex,
         "migration_upgrade_" + uuid.uuid4().hex,
         "migration_concurrent_" + uuid.uuid4().hex,
+        "migration_rollback_" + uuid.uuid4().hex,
     ]
     isolated_engines = []
     migrations = sorted(MIGRATIONS.glob("*.sql"))
@@ -196,6 +282,11 @@ def run():
             assert "not a prefix" in str(exc)
         else:
             raise AssertionError("Noncontiguous migration history was accepted")
+        rollback_target = create_engine(
+            settings.database_url, connect_args={"options": f"-csearch_path={schemas[3]}"}
+        )
+        isolated_engines.append(rollback_target)
+        verify_transactional_upgrade(rollback_target, migrations)
         print(
             "PASS: newer and noncontiguous ledgers rejected before migration; exact compatibility required"
         )

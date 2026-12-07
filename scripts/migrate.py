@@ -9,8 +9,10 @@ from app.schema import pending_migrations
 def migrate(target=engine):
     if target.dialect.name != "postgresql":
         raise RuntimeError("Production migrations require PostgreSQL.")
+    applied = []
     with target.begin() as connection:
-        # Serialize competing migrators before checking or creating the ledger.
+        # Startup must fail cleanly rather than wait indefinitely for a competing migrator.
+        connection.execute(text("SET LOCAL lock_timeout = '3s'"))
         connection.execute(text("SELECT pg_advisory_xact_lock(607291042)"))
         connection.execute(
             text(
@@ -27,7 +29,10 @@ def migrate(target=engine):
                 text("INSERT INTO schema_migrations(version) VALUES (:version)"),
                 {"version": version},
             )
-            print(f"Applied {version}")
+            applied.append(version)
+    # Report success only after the transaction (including its ledger) committed.
+    for version in applied:
+        print(f"Applied {version}")
 
 
 if __name__ == "__main__":
