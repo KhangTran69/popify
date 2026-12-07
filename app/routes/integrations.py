@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import canonical_shop_domain, settings
-from app.db import get_db
+from app.db import bound_worker_lock_wait, get_db
 from app.dispatch import notify
 from app.models import Approval, Delivery, utcnow
 from app.privacy import minimized_order_payload, valid_text_fields
@@ -37,6 +37,7 @@ from app.workers import (
     process_next_support,
     run_batch,
     scan_delayed_orders,
+    worker_poll,
 )
 
 router = APIRouter()
@@ -235,7 +236,15 @@ def triage_next(
 def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)):
     if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
         raise HTTPException(401)
+    with worker_poll(db, 3):
+        return _scan_delayed(db)
+
+
+def _scan_delayed(db):
     scanned, new_exceptions, delayed_scan_has_more = scan_delayed_orders(db)
+    # The scan commits its transaction; the action selection and lifecycle locks
+    # need their own transaction-local contention bound.
+    bound_worker_lock_wait(db)
     # Select candidates without row locks: execute_approved acquires the shared
     # subject advisory lock before locking any revision, keeping the lock order
     # consistent with decision, refresh, and manual retry requests.

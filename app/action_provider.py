@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from app.config import settings
+from app.privacy import valid_text_fields
 
 ActionState = Literal["succeeded", "retryable", "exhausted", "ambiguous"]
 
@@ -73,9 +74,18 @@ def normalize_adapter_result(adapter, request):
         or result.state not in {"succeeded", "retryable", "exhausted", "ambiguous"}
         or not isinstance(result.detail, str)
         or not result.detail.strip()
+        or not valid_text_fields(result.detail)
     ):
         return ActionResult(
             "ambiguous",
             "Adapter returned an invalid result. Confirm state before resolving; automatic retry is blocked.",
+        )
+    # A provider contract may report a known transient failure. The local
+    # scheduler still owns its automatic retry budget, including after an
+    # explicitly authorized manual attempt.
+    if result.state == "retryable" and request.attempt >= settings.max_action_attempts:
+        return ActionResult(
+            "exhausted",
+            "Automatic retry budget exhausted; an authorized operator must review the outcome.",
         )
     return ActionResult(result.state, result.detail.strip()[:240])

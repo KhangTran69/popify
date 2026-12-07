@@ -15,14 +15,32 @@ document.addEventListener('submit', event => {
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
-// Refresh guided runs only while a durable item awaits an n8n worker.
+// Timed reloads interrupt virtual-cursor reading even without DOM focus.
+// Keep manual refresh as the default; remember opt-in only for this run.
 const runPage = document.querySelector('[data-auto-refresh="true"]');
-if (runPage) {
+const refreshToggle = runPage?.querySelector('[data-refresh-toggle]');
+if (refreshToggle) {
+  const key = 'popify:auto-refresh:' + location.pathname;
+  let enabled = false;
+  try { enabled = sessionStorage.getItem(key) === 'true'; } catch { /* manual default */ }
+  const update = () => {
+    refreshToggle.setAttribute('aria-pressed', String(enabled));
+    refreshToggle.querySelector('[data-refresh-state]').textContent = enabled ? 'On' : 'Off';
+  };
+  refreshToggle.hidden = false;
+  update();
+  refreshToggle.addEventListener('click', () => {
+    enabled = !enabled;
+    try { sessionStorage.setItem(key, String(enabled)); } catch { /* current page only */ }
+    update();
+  });
   window.setInterval(() => {
+    if (!enabled) return;
     const active = document.activeElement;
     const editing = active && (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(active.tagName) || active.isContentEditable);
     const submitting = document.querySelector('form[data-submitting="true"]');
-    if (!editing && !submitting && document.visibilityState === 'visible') location.reload();
+    const readingSelection = window.getSelection()?.isCollapsed === false;
+    if (!editing && !submitting && !readingSelection && document.visibilityState === 'visible') location.reload();
   }, 5000);
 }
 
