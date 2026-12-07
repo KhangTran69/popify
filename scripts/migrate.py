@@ -47,7 +47,9 @@ def migrate_for_startup(target=engine):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--startup", action="store_true", help="Validate runtime configuration first")
+    parser.add_argument(
+        "--startup", action="store_true", help="Validate runtime configuration first"
+    )
     args = parser.parse_args()
     if args.startup:
         migrate_for_startup()

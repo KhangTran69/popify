@@ -149,7 +149,9 @@ def verify_transactional_upgrade(target, migrations):
         with target.connect() as connection:
             assert ledger_is_current(connection)
     print("PASS: populated ledger upgrade, failed DDL rollback and contended startup recovery")
-    print("PASS: incompatible production configuration rejected before migration; safe startup resumed")
+    print(
+        "PASS: incompatible production configuration rejected before migration; safe startup resumed"
+    )
 
 
 def verify_identity_and_execution_upgrade(target, migrations):

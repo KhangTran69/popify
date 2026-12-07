@@ -185,6 +185,7 @@ def validate_runtime_configuration(
         if environ.get("COOKIE_SECURE", "false").lower() != "true":
             raise RuntimeError("COOKIE_SECURE=true is required in production.")
 
+
 def load_settings():
     if os.environ.get("POPIFY_PREVIEW_MODE") == "1":
         # Ignore .env and neutralize all outbound integration settings for the
