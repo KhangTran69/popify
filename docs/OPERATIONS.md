@@ -15,7 +15,7 @@ PoPify remains mock-only and single-store. No production deployment is authorize
 
 ### Metrics and alert rules
 
-Scrape `/metrics` only from the private network; never expose it through the public webhook ingress. The Prometheus scrape and alert files in `deploy/observability/` encode the 120-second p95 queue-wait objective. Counters and histograms are per process and reset when the API restarts.
+Scrape `/metrics` only from the private network; never expose it through the public webhook ingress. The Prometheus scrape and alert files in `deploy/observability/` encode the 120-second p95 queue-wait objective. Counters and histograms are per process and reset when the API restarts. The database availability gauge is zero when the aggregate snapshot cannot be collected; queue gauges are omitted in that case, never reported as an empty queue. The database metrics alert fires after one minute of unavailable snapshots. The eligible queue age and due-item gauges use the same retry eligibility rules as the Operations screen, with zero age for an empty eligible queue. The overdue alert fires when eligible work remains at or above 120 seconds for one minute, even if no worker starts work and the p95 histogram receives no new samples. Future retries are excluded until due. These rules require a private Prometheus scrape and separately authorized alert routing.
 
 ### Wake-up dispatch
 
