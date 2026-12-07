@@ -1,6 +1,7 @@
 """Shopify intake webhooks and n8n worker endpoints."""
 
 import json
+from typing import Annotated
 
 from fastapi import (
     APIRouter,
@@ -196,7 +197,7 @@ def shopify_order(
 @router.post("/api/n8n/process-delivery/{delivery_id}")
 def n8n_process(
     delivery_id: int,
-    x_n8n_secret: list[str] | None = Header(default=None),
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
     db: Session = Depends(get_db),
 ):
     if not valid_worker_header(x_n8n_secret):
@@ -206,7 +207,7 @@ def n8n_process(
 
 @router.post("/api/n8n/process-next")
 def n8n_next(
-    x_n8n_secret: list[str] | None = Header(default=None),
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
     db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
 ):
@@ -226,7 +227,7 @@ class Inquiry(BaseModel):
 def support_api(
     data: Inquiry,
     background: BackgroundTasks,
-    x_n8n_secret: list[str] | None = Header(default=None),
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
     db: Session = Depends(get_db),
 ):
     if not valid_worker_header(x_n8n_secret):
@@ -249,7 +250,7 @@ def support_api(
 
 @router.post("/api/n8n/triage-next")
 def triage_next(
-    x_n8n_secret: list[str] | None = Header(default=None),
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
     db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
     mock_only: bool = Query(False),
@@ -272,7 +273,8 @@ def triage_next(
 
 @router.post("/api/n8n/delayed-exceptions")
 def scan_delayed(
-    x_n8n_secret: list[str] | None = Header(default=None), db: Session = Depends(get_db)
+    x_n8n_secret: Annotated[list[str] | None, Header()] = None,
+    db: Session = Depends(get_db),
 ):
     if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)

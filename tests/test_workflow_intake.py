@@ -616,9 +616,7 @@ def test_persisted_delivery_retry_respects_reduced_budget(monkeypatch, direct):
         delivery_id = delivery.id
 
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
-    path = (
-        f"/api/n8n/process-delivery/{delivery_id}" if direct else "/api/n8n/process-next"
-    )
+    path = f"/api/n8n/process-delivery/{delivery_id}" if direct else "/api/n8n/process-next"
     response = client.post(path, headers=headers)
     assert response.status_code == 200 and response.json()["status"] == "exhausted"
     with TestingSession() as db:

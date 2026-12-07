@@ -63,11 +63,13 @@ class Settings(BaseSettings):
             return ""
         try:
             parsed = urlsplit(value)
+            port = parsed.port
             valid = (
                 parsed.scheme in ("http", "https")
                 and parsed.hostname
                 and parsed.username is None
                 and parsed.password is None
+                and (port is None or port > 0)
                 and parsed.path in ("", "/")
                 and not parsed.query
                 and not parsed.fragment
@@ -76,7 +78,6 @@ class Settings(BaseSettings):
                 and value
                 in (f"{parsed.scheme}://{parsed.netloc}", f"{parsed.scheme}://{parsed.netloc}/")
             )
-            parsed.port
         except ValueError:
             valid = False
         if not valid:
