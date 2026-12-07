@@ -39,6 +39,10 @@ EVENT_COPY = {
         "Operator rejected",
         "The decision is recorded and no action should execute.",
     ),
+    "action_attempt_prepared": (
+        "Action attempt checkpoint saved",
+        "The attempt was committed before invocation; this is not a completed outcome.",
+    ),
     "execution_outcome_reconciled": (
         "Execution outcome reconciled · operator assertion",
         "The operator conclusion is saved; the original execution remains recorded.",

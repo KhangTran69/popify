@@ -43,6 +43,14 @@ from app.workers import (
 router = APIRouter()
 
 
+def valid_worker_header(values: list[str] | None) -> bool:
+    return bool(
+        values
+        and len(values) == 1
+        and valid_integration_secret(values[0], settings.n8n_webhook_secret)
+    )
+
+
 async def webhook_body(request: Request):
     return await request.body()
 
@@ -188,21 +196,21 @@ def shopify_order(
 @router.post("/api/n8n/process-delivery/{delivery_id}")
 def n8n_process(
     delivery_id: int,
-    x_n8n_secret: str | None = Header(default=None),
+    x_n8n_secret: list[str] | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     return process_delivery(db, delivery_id)
 
 
 @router.post("/api/n8n/process-next")
 def n8n_next(
-    x_n8n_secret: str | None = Header(default=None),
+    x_n8n_secret: list[str] | None = Header(default=None),
     db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
 ):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     return run_batch(db, 1, process_next_delivery, batch_size, "processed")
 
@@ -218,10 +226,10 @@ class Inquiry(BaseModel):
 def support_api(
     data: Inquiry,
     background: BackgroundTasks,
-    x_n8n_secret: str | None = Header(default=None),
+    x_n8n_secret: list[str] | None = Header(default=None),
     db: Session = Depends(get_db),
 ):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     if not data.message.strip() or not valid_text_fields(
         data.message, data.order_ref, data.email, data.request_key
@@ -241,12 +249,12 @@ def support_api(
 
 @router.post("/api/n8n/triage-next")
 def triage_next(
-    x_n8n_secret: str | None = Header(default=None),
+    x_n8n_secret: list[str] | None = Header(default=None),
     db: Session = Depends(get_db),
     batch_size: int = Query(1, ge=1, le=5),
     mock_only: bool = Query(False),
 ):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     # The extra scheduled poll must never increase external AI invocation cadence.
     if mock_only and settings.llm_mode != "mock":
@@ -263,8 +271,10 @@ def triage_next(
 
 
 @router.post("/api/n8n/delayed-exceptions")
-def scan_delayed(x_n8n_secret: str | None = Header(default=None), db: Session = Depends(get_db)):
-    if not valid_integration_secret(x_n8n_secret, settings.n8n_webhook_secret):
+def scan_delayed(
+    x_n8n_secret: list[str] | None = Header(default=None), db: Session = Depends(get_db)
+):
+    if not valid_worker_header(x_n8n_secret):
         raise HTTPException(401)
     with worker_poll(db, 3):
         return _scan_delayed(db)

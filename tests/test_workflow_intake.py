@@ -495,6 +495,54 @@ def test_durable_receipt_does_not_require_post_commit_refresh(monkeypatch):
         assert db.get(Delivery, response.json()["delivery_id"]).webhook_id == "no-refresh"
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/n8n/process-delivery/1",
+        "/api/n8n/process-next",
+        "/api/n8n/triage-next",
+        "/api/n8n/delayed-exceptions",
+        "/api/support",
+    ],
+)
+def test_repeated_worker_secret_is_rejected(path):
+    secret = settings.n8n_webhook_secret
+    response = client.post(
+        path,
+        headers=[("X-N8N-Secret", secret), ("X-N8N-Secret", secret)],
+        json={"message": "Synthetic inquiry"},
+    )
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "ftp://n8n.test",
+        "http://operator:synthetic-secret@n8n.test",
+        "http://n8n.test/webhook",
+        "http://n8n.test?token=synthetic-secret",
+        "http://n8n.test/#fragment",
+        "http://n8n.test:invalid",
+        "http://n8n.test\\other",
+    ],
+)
+def test_worker_url_rejects_ambiguous_or_credential_bearing_origins(url):
+    from pydantic import ValidationError
+
+    from app.config import Settings
+
+    with pytest.raises(ValidationError) as exc:
+        Settings(n8n_base_url=url)
+    assert "synthetic-secret" not in str(exc.value)
+
+
+def test_worker_origin_accepts_internal_http_and_canonicalizes_slash():
+    from app.config import Settings
+
+    assert Settings(n8n_base_url="http://n8n:5678/").n8n_base_url == "http://n8n:5678"
+
+
 def test_synthetic_shopify_event_headers_replay_and_minimized_payload(monkeypatch):
     monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
     monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
