@@ -22,3 +22,17 @@ groups:
           severity: critical
         annotations:
           summary: Queue wait p95 exceeds the 120-second objective for 10 minutes.
+      - alert: PopifyDatabaseMetricsUnavailable
+        expr: 'popify_database_metrics_available{job="popify-api"} == 0'
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: API responds but database metrics are unavailable; inspect database connectivity.
+      - alert: PopifyEligibleQueueOverdue
+        expr: 'popify_queue_oldest_due_seconds{job="popify-api"} >= 120'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Eligible work remains overdue; inspect the queue and worker activity.
