@@ -388,9 +388,15 @@ def _commit() -> str:
     configured = os.environ.get("POPIFY_LOAD_TEST_COMMIT")
     import subprocess
 
-    result = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=False
-    )
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return configured or "unavailable"
     if result.returncode:
         return configured or "unavailable"
     commit = configured or result.stdout.strip()

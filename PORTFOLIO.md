@@ -23,7 +23,7 @@ flowchart LR
 
 ## Current verification — 8 December 2026
 
-- Pre-PR local check in a worktree based on `4e10e04`: **395 tests passed** with **90.05% statement coverage**; Ruff lint and formatting passed; all three workflow exports and the action contract validated.
+- Pre-PR local check in a worktree based on `4e10e04`: **396 tests passed** with **90.05% statement coverage**; Ruff lint and formatting passed; all three workflow exports and the action contract validated.
 - Disposable PostgreSQL 16.15 passed migrations `0001`–`0011` on fresh and populated upgrade schemas, the PostgreSQL concurrency verifier, and the managed-identity HTTP verifier. Audit update, delete and truncate attempts each failed with SQLSTATE `55000`, and the original audit row survived.
 - An eight-producer concurrent signed-intake run processed **320/320 deliveries** with complete wait timestamps across four 80-event worker-concurrency rounds. All 40 duplicate replays returned `200` with the original delivery ID, every intake returned `202`, and no unexpected worker state occurred. Intake p95 was **15.864–27.056 ms**, receipt-to-processing p95 was **0.223–0.318 s**, and throughput ranged from **262.527 to 357.844 items/s** as worker concurrency changed from one to eight.
 - These measurements used loopback HTTP against one API process and disposable PostgreSQL on Python 3.13.12 / macOS 27.2.1 ARM64. n8n was stopped and no provider was called. The current hosted CI run remains the authoritative check for real local n8n, browser, PITR, restore, `mypy`, dependency and scheduled-workload results.
@@ -207,4 +207,4 @@ No live Shopify development store, real LLM request, customer message, cancellat
 
 - Built three n8n workflows coordinating durable order ingestion, support triage, delayed-order review, and approval-gated mock execution using FastAPI and PostgreSQL.
 - Designed an authenticated operator console with searchable queues, CSRF-protected decisions, correlated timelines, event-derived metrics, and failure recovery controls.
-- Verified **395 automated tests**, PostgreSQL migrations and contention checks, and all three workflow contracts. An eight-producer loopback run processed 320/320 signed deliveries with a 1/2/4/8 worker curve, sub-28 ms intake p95, matching replay delivery IDs and 262.527–357.844 items/s measured throughput; clearly separated from real scheduled n8n capacity.
+- Verified **396 automated tests**, PostgreSQL migrations and contention checks, and all three workflow contracts. An eight-producer loopback run processed 320/320 signed deliveries with a 1/2/4/8 worker curve, sub-28 ms intake p95, matching replay delivery IDs and 262.527–357.844 items/s measured throughput; clearly separated from real scheduled n8n capacity.

@@ -107,3 +107,13 @@ def test_configured_commit_still_marks_uncommitted_or_untracked_work(monkeypatch
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     assert _commit() == "0123456 + working tree changes"
+
+
+def test_configured_commit_does_not_require_git_inside_runtime_image(monkeypatch):
+    monkeypatch.setenv("POPIFY_LOAD_TEST_COMMIT", "0123456")
+
+    def fake_run(command, **kwargs):
+        raise FileNotFoundError(command[0])
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert _commit() == "0123456"
