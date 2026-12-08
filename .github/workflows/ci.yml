@@ -168,6 +168,22 @@ jobs:
           docker compose exec -T -e POPIFY_BENCHMARK_COMMIT=${GITHUB_SHA} api
           python -m scripts.benchmark --count 100
           --use-configured-database --confirm-disposable-db
+      - name: Measure concurrent signed intake and competing workers
+        run: |
+          set -o pipefail
+          docker compose exec -T -e POPIFY_LOAD_TEST_COMMIT="${GITHUB_SHA}" api \
+            python -m scripts.concurrent_load \
+            --confirm-disposable \
+            --count 80 \
+            --producers 8 \
+            --worker-levels 1,2,4,8 \
+            --replays 10 | tee concurrent-load.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: concurrent-load
+          path: concurrent-load.log
+          if-no-files-found: ignore
       - name: Verify public webhook ingress controls
         env:
           POPIFY_CONFIRM_DISPOSABLE: "1"

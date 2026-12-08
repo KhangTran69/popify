@@ -16,12 +16,13 @@ const child = spawn(process.env.PYTHON || "python", ["-m", "scripts.preview", "-
 });
 const report = [];
 const fatal = new Set(["button-name", "label", "link-name", "aria-valid-attr", "aria-valid-attr-value",
-  "duplicate-id-aria", "html-has-lang", "document-title", "landmark-one-main", "color-contrast", "link-in-text-block"]);
+  "duplicate-id-aria", "html-has-lang", "document-title", "landmark-one-main", "color-contrast",
+  "link-in-text-block", "target-size"]);
 let browser;
 async function scan(page, name) {
   await page.addScriptTag({ path: axePath });
   const result = await page.evaluate(async () => window.axe.run({
-    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }
+    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] }
   }));
   const violations = result.violations.map(v => ({
     id: v.id, impact: v.impact, description: v.description, targets: v.nodes.map(n => n.target)

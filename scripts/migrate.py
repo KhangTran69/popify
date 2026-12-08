@@ -26,9 +26,10 @@ def migrate(target=engine):
         # Reject newer/foreign versions and noncontiguous history before any SQL.
         for migration in pending_migrations(connection):
             version = migration.name
-            for statement in migration.read_text().split(";"):
-                if statement.strip():
-                    connection.exec_driver_sql(statement)
+            # psycopg executes a parameter-free migration as one simple-query
+            # batch, preserving dollar-quoted trigger definitions and keeping
+            # the entire file in the surrounding transaction.
+            connection.exec_driver_sql(migration.read_text(encoding="utf-8"))
             connection.execute(
                 text("INSERT INTO schema_migrations(version) VALUES (:version)"),
                 {"version": version},

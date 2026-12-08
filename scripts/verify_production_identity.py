@@ -724,13 +724,24 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
                 )
             )
             assert len(events) == 2
-            db.delete(events[0])
-            db.flush()
-            damaged = summarize_synthetic_support(db, ["production-uncertain"])
-            assert damaged["case_outcomes"]["inconsistent"] == 1
-            assert damaged["case_outcomes"]["mock_success"] == 0
-            assert damaged["durations_seconds"]["queue_to_mock_success"]["samples"] == 0
-            db.rollback()
+            try:
+                # This verifier deliberately models owner-level corruption to prove
+                # that a missing audit row is detected. The runtime guard remains
+                # authoritative; this test-only change is rolled back immediately.
+                db.execute(
+                    text("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only")
+                )
+                db.delete(events[0])
+                db.flush()
+                damaged = summarize_synthetic_support(db, ["production-uncertain"])
+                assert damaged["case_outcomes"]["inconsistent"] == 1
+                assert damaged["case_outcomes"]["mock_success"] == 0
+                assert damaged["durations_seconds"]["queue_to_mock_success"]["samples"] == 0
+            finally:
+                db.rollback()
+                db.execute(
+                    text("ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only")
+                )
             restored = summarize_synthetic_support(db, ["production-uncertain"])
             assert restored["case_outcomes"]["mock_success"] == 1
         print(

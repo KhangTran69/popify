@@ -21,9 +21,12 @@ flowchart LR
   M --> H[(Execution and audit history)]
 ```
 
-## Current verification — 25 November 2026
+## Current verification — 8 December 2026
 
-- Dependency-update check: **123 tests passed** and all three workflow exports validated; `pip install -r requirements-test.lock -e '.[test]'` resolved with the updated runtime lock.
+- Pre-PR local check in a worktree based on `4e10e04`: **395 tests passed** with **90.05% statement coverage**; Ruff lint and formatting passed; all three workflow exports and the action contract validated.
+- Disposable PostgreSQL 16.15 passed migrations `0001`–`0011` on fresh and populated upgrade schemas, the PostgreSQL concurrency verifier, and the managed-identity HTTP verifier. Audit update, delete and truncate attempts each failed with SQLSTATE `55000`, and the original audit row survived.
+- An eight-producer concurrent signed-intake run processed **320/320 deliveries** with complete wait timestamps across four 80-event worker-concurrency rounds. All 40 duplicate replays returned `200` with the original delivery ID, every intake returned `202`, and no unexpected worker state occurred. Intake p95 was **15.864–27.056 ms**, receipt-to-processing p95 was **0.223–0.318 s**, and throughput ranged from **262.527 to 357.844 items/s** as worker concurrency changed from one to eight.
+- These measurements used loopback HTTP against one API process and disposable PostgreSQL on Python 3.13.12 / macOS 27.2.1 ARM64. n8n was stopped and no provider was called. The current hosted CI run remains the authoritative check for real local n8n, browser, PITR, restore, `mypy`, dependency and scheduled-workload results.
 
 ### Earlier verification — 24 November 2026
 
@@ -67,6 +70,10 @@ flowchart LR
 - Added a durable, authenticated, CSRF-protected ambiguous-outcome reconciliation flow. It records a separate immutable operator assertion, explanation, reference, actor, timestamp, synthetic flag, and correlation ID while preserving the original ambiguous execution and attempt history. Confirmed completion closes recovery; confirmed non-execution allows only a fresh pending approval; unknown outcomes remain blocked.
 - Added an interactive guided scenario detail page with linked order, inquiry, approval revisions, persisted execution, and correlated audit events. The scenario progress and next step derive from saved state; retry timing and reconciliation consequences are explicit.
 - Added a PostgreSQL migration for immutable execution reconciliations, including a verifier for fresh and populated 0001–0006 schemas. Extended concurrency coverage for repeated identical and competing reconciliation requests. Fixed a progress-card style collision that made the attention stage render horizontally.
+- Added an explicit trusted-proxy address boundary so managed login budgets use the gateway-observed client only when the direct peer is in a validated `TRUSTED_PROXY_CIDRS` allowlist. Repeated, malformed, missing or multi-hop forwarding chains fail into one fixed bucket; untrusted direct callers cannot spoof the header. The private staging profile supplies one exact gateway subnet and the gateways overwrite the header.
+- Added always-enabled PostgreSQL triggers that reject audit updates, deletes and truncation. Fresh and populated migration verification proves all three mutation paths fail while the original evidence survives.
+- Added a repeatable concurrent load verifier for eight signed-intake producers, exact duplicate replay and a competing-worker curve. It emits JSON intake, worker-call, receipt-to-processing, drain-time and throughput measurements, and fails on unexpected statuses, incomplete processing or missed latency/deadline gates.
+- Added route labels to HTTP duration summaries and corrected the summary count suffix to `_seconds_count`, making database and intake latency attributable to the bounded route template without exposing raw paths.
 
 ## Historical reviewer-path verification — 15 November 2026
 
@@ -194,10 +201,10 @@ Verification performed for this follow-up:
 
 ## Limitations
 
-No live Shopify development store, real LLM request, customer message, cancellation, or refund was used. Shopify HMAC handling is exercised with synthetic signed payloads. The optional OpenAI adapter has mocked HTTP coverage. All action execution and provider failures are simulated. Retry-After behavior is represented by a configurable mock minimum delay, not a verified live provider response. Reconciliation records an operator assertion and reference; they do not query or verify any provider. The reference/email match is an operator lookup check, not customer identity verification. Authentication is a single configured operator account with signed sessions, CSRF protection, and rate limiting; per-person identity, MFA, SSO, and roles are absent. Audit history is local, without centralized alerting or SLOs. Named volumes persist across restarts but are not a backup strategy; automated offsite backups and restore drills are absent. The measured throughput is a local sequential service baseline, not a production capacity guarantee.
+No live Shopify development store, real LLM request, customer message, cancellation, refund or provider adapter was used. Shopify HMAC handling is exercised with synthetic signed payloads. All action execution and provider failures are simulated. Reconciliation records an operator assertion and reference; it does not query or verify a provider. The reference/email match is an operator lookup check, not customer identity verification. Managed identity provides individual accounts, four roles, revocable sessions and PostgreSQL-backed login budgets, but MFA, SSO and external identity-provider assurance are absent. Audit rows are append-only for ordinary runtime and accidental SQL mutation; a table owner or superuser can still disable or replace the trigger, so protected roles, off-host immutable logs, centralized alerting and measured service objectives remain release gates. CI includes disposable encrypted logical and physical restore exercises, but actual offsite custody, independent key recovery and deployed RPO/RTO are not proven. The concurrent result measures one API process, eight loopback producers and mock order workers; it does not measure scheduled n8n capacity or production network behavior.
 
 ## Resume bullets
 
 - Built three n8n workflows coordinating durable order ingestion, support triage, delayed-order review, and approval-gated mock execution using FastAPI and PostgreSQL.
 - Designed an authenticated operator console with searchable queues, CSRF-protected decisions, correlated timelines, event-derived metrics, and failure recovery controls.
-- Verified **123 automated tests** and all three workflow exports on Python 3.12; the exact CI dependency installation completed and `pip check` found no broken requirements. A prior local PostgreSQL benchmark measured 100 signed deliveries per run at 309–346 sequential worker items per second (baseline only).
+- Verified **395 automated tests**, PostgreSQL migrations and contention checks, and all three workflow contracts. An eight-producer loopback run processed 320/320 signed deliveries with a 1/2/4/8 worker curve, sub-28 ms intake p95, matching replay delivery IDs and 262.527–357.844 items/s measured throughput; clearly separated from real scheduled n8n capacity.

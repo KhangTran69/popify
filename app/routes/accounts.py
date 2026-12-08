@@ -20,7 +20,7 @@ from app.identity import (
 )
 from app.models import OperatorAccount, OperatorSession, utcnow
 from app.routes.deps import admin_operator, csrf, operator, verify_csrf
-from app.security import secure_equal
+from app.security import secure_equal, trusted_client_address
 from app.templating import templates
 
 router = APIRouter()
@@ -34,7 +34,7 @@ _LOGIN_ATTEMPTS_LOCK = threading.Lock()
 
 
 def _login_rate_keys(request: Request, username: str) -> tuple[str, str]:
-    client_ip = request.client.host if request.client is not None else "unknown"
+    client_ip = trusted_client_address(request)
     return (f"ip:{client_ip}", f"account:{username.strip().casefold()}")
 
 
@@ -96,6 +96,7 @@ def login(
     verify_csrf(request, csrf_token)
     now = time.monotonic()
     identity_token = None
+    client_address = trusted_client_address(request)
     if settings.preview_mode:
         valid = secure_equal(username, settings.operator_username) and secure_equal(
             password, settings.operator_password
@@ -106,7 +107,7 @@ def login(
             db,
             username,
             password,
-            request.client.host if request.client else "unknown",
+            client_address,
             previous_token=request.session.get("identity_token"),
         )
         valid = account is not None

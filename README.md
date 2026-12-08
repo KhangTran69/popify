@@ -55,9 +55,13 @@ The trigger URLs use port 5678 and are local demo conveniences. They return work
 
 ## Current verification
 
-Latest local run on this branch: 289 tests passed with 87.52% statement coverage (CI gates `ruff check`, `mypy`, the coverage floor and a `pip-audit` dependency scan), and all three workflow exports validated. The runtime lock matches the exact dependencies in `pyproject.toml`; CI installs the lock and editable project together to catch future drift. Three PostgreSQL benchmark runs processed 100 signed deliveries each; the measurements and their limits are in [PORTFOLIO.md](PORTFOLIO.md). A synthetic preview is not counted as live n8n verification.
+Pre-PR local verification on December 8, 2026 in a worktree based on `4e10e04`: **395 tests passed** with **90.05% statement coverage**, Ruff lint and formatting passed, and all three workflow exports and the workflow action contract validated. On disposable PostgreSQL 16.15, the fresh and populated migration chains through `0011_audit_append_only.sql`, the PostgreSQL concurrency suite, and the managed-identity HTTP verifier all passed. All audit updates, deletes and truncations were rejected with `55000`, while the original evidence survived.
 
-The application exposes a Prometheus `/metrics` endpoint (per-route request counters, request duration totals and process uptime; aggregate only) and emits one-line JSON for every application log record in production. The operator routes live in `app/routes/` (`accounts`, `console`, `demo`, `health`, `integrations`); `app/main.py` only assembles the application. The legacy local-mode login limiter and mutation caps are in-process; run exactly one API replica as recorded in [docs/OPERATIONS.md](docs/OPERATIONS.md).
+The new concurrent load verifier used eight signed-intake producers and a `1,2,4,8` worker curve. Each 80-event round processed `80/80` deliveries with a persisted wait timestamp, all ten exact duplicate replays returned `200` with the original delivery ID, every intake request returned `202`, and no unexpected worker status occurred. Across the four rounds, intake p95 was **15.864–27.056 ms**, receipt-to-processing p95 was **0.223–0.318 s**, and measured throughput was **262.527–357.844 items/s**. These are loopback HTTP results against one API process and disposable PostgreSQL; n8n was stopped and no provider was called. They are capacity evidence, not a production SLA.
+
+The runtime lock matches the exact dependencies in `pyproject.toml`; CI installs the lock and editable project together to catch future drift. The hosted workflows remain the authoritative source for the unavailable local Docker/n8n check, `mypy`, dependency audit, browser, PITR, restore and scheduled-workflow results. A synthetic preview and this loopback benchmark are not counted as live n8n verification.
+
+The application exposes a Prometheus `/metrics` endpoint (bounded per-route request counters, route-labelled duration summaries and process uptime; aggregate only) and emits one-line JSON for every application log record in production. The operator routes live in `app/routes/` (`accounts`, `console`, `demo`, `health`, `integrations`); `app/main.py` only assembles the application. The legacy local-mode login limiter and mutation caps are in-process; managed login budgets are persisted and shared across processes. Run the local development stack with one API replica as recorded in [docs/OPERATIONS.md](docs/OPERATIONS.md).
 
 ## Setup
 
@@ -230,6 +234,7 @@ See `.env.example` and `app/config.py`. `.env` is ignored by Git and Docker buil
 | `ALLOW_EXTERNAL_AI` | Explicit authorization for external classification; defaults to false |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Optional Responses API adapter |
 | `COOKIE_SECURE` | Set to `true` when served over HTTPS so session cookies use the Secure attribute |
+| `TRUSTED_PROXY_CIDRS` | Optional 1–16 canonical proxy CIDRs. Forwarded addresses are accepted only from an exact trusted peer, one header and one valid address; malformed or multi-hop values share one fixed rejection bucket |
 | `STORE_POLICIES` | Optional JSON map with all five classification categories |
 | `MAX_ACTION_ATTEMPTS`, `MAX_DELIVERY_ATTEMPTS` | Automatic retry budgets, default 3 |
 | `RETRY_BASE_SECONDS` | Base backoff, default 30 seconds |
@@ -251,7 +256,7 @@ python -m scripts.verify local                 # behavior suite and workflow exp
 python -m scripts.verify preview --port 8002   # disposable UI; stop with Ctrl+C
 python -m scripts.verify postgres              # fresh/upgrade migrations and concurrency
 python -m scripts.verify demo                  # real local n8n workflow demonstration
-python -m scripts.benchmark --count 100         # temporary SQLite service-level benchmark
+python -m scripts.benchmark --count 100        # temporary SQLite service-level benchmark
 ```
 
 Run `postgres` and `demo` after starting the local Compose stack. The command reports an unavailable Docker daemon or missing required services with exit status 2; a failed check returns its error and stops subsequent checks. It never silently skips a requested check. PostgreSQL checks create and remove only their own disposable schemas. For a separately provisioned disposable PostgreSQL server, set `DATABASE_URL` to that server and run `python -m scripts.verify_migrations` and `python -m scripts.verify_postgres` directly.
@@ -273,7 +278,22 @@ DATABASE_URL='postgresql+psycopg://user:password@localhost:5432/popify_benchmark
 
 This appends uniquely named synthetic records and never deletes database contents. GitHub's Compose job uses its own disposable database for the PostgreSQL measurement.
 
-GitHub Actions runs the SQLite behavior suite, validates all three workflow exports, runs the six-worker PostgreSQL concurrency verifier, and starts a full disposable Compose stack to execute the real local n8n workflows and PostgreSQL benchmark. It uses mock actions and no Shopify, OpenAI, or provider credentials. `requirements.lock` and `requirements-test.lock` pin the runtime and test dependency closures used by the container and CI.
+The concurrent verifier measures signed intake and competing order workers without invoking n8n. Pause scheduled workers first so they do not consume the measured queue. Run it only against a disposable database:
+
+```sh
+set -euo pipefail
+docker compose stop n8n
+docker compose exec -T -e POPIFY_LOAD_TEST_COMMIT="$(git rev-parse HEAD)" api \
+  python -m scripts.concurrent_load \
+  --confirm-disposable \
+  --count 80 \
+  --producers 8 \
+  --worker-levels 1,2,4,8 \
+  --replays 10 \
+  --report concurrent-load.log
+```
+
+The command fails unless every delivery is persisted and processed once, every processed delivery has a wait timestamp, exact duplicate replays return `200` with the original delivery ID, intake returns only `202`, no unexpected worker status appears, intake p95 stays at or below **500 ms**, receipt-to-processing p95 stays at or below **120 s**, and the configured drain deadline is met. GitHub Actions runs the same command in its disposable stack, retains `concurrent-load.log`, validates the SQLite behavior suite and workflow contracts, and executes the real local n8n workflows, PostgreSQL contention checks, browser checks, PITR and restore drills. It uses mock actions and no Shopify, OpenAI, or provider credentials. `requirements.lock` and `requirements-test.lock` pin the runtime and test dependency closures used by the container and CI.
 
 ## Live verification still required
 
@@ -296,7 +316,7 @@ For a private, mock-only staging configuration, see the staging profile in [the 
 
 ## Production-readiness boundary
 
-PoPify is a single-store portfolio demonstration. Its operator login uses one configured username/password, a signed session cookie, CSRF protection, and login rate limiting; managed identity mode provides individual accounts, roles and revocable sessions. MFA and SSO are not implemented. Worker events and failures appear in application audit history, but the protected operations endpoint provides queue and worker summaries; a centralized metrics backend, alerts and formal service objectives are still required. Docker named volumes preserve data across restarts, but the project has no scheduled offsite backup or tested point-in-time restore process.
+PoPify is a single-store portfolio demonstration. Local mode supports one configured username/password; production requires managed identities with individual accounts, four roles, revocable sessions and PostgreSQL-backed login budgets. Signed session cookies, CSRF protection and a trusted-proxy address boundary are enforced. MFA, SSO and external identity-provider assurance are not implemented. Worker events and failures appear in application audit history, and PostgreSQL trigger guards reject audit update, delete and truncate operations; a table owner can still alter that guard, so protected database roles, centralized immutable logs, alerts and formal service objectives remain production requirements. CI includes disposable encrypted logical and point-in-time restore exercises, but scheduled offsite backup, independent key custody and measured deployed RPO/RTO are not provided.
 
 Before production, verify managed identity and per-operator authorization, managed secret storage and rotation, encrypted backups with restore drills, centralized logs/metrics/alerts, retention and privacy controls, and store isolation. Before connecting a live commerce or messaging provider, implement a least-privilege provider adapter, provider-specific idempotency and reconciliation, rate-limit handling, sandbox tests, and explicit operator authorization. Real messages, refunds, and cancellations are not implemented.
 
