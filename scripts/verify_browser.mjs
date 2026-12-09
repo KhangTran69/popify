@@ -1,6 +1,7 @@
 // Real Chromium verification against the isolated, synthetic preview.
 import assert from "node:assert/strict";
 import { checkReflow } from "./verify_reflow.mjs";
+import { checkFocusNotObscured, checkShortSidebar } from "./verify_focus.mjs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -47,6 +48,7 @@ try {
   await page.goto(base + "/login");
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement.textContent.trim()), "Skip to content");
+  await checkFocusNotObscured(page, "login-skip-link", report);
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => document.activeElement.id), "main");
   await scan(page, "login");
@@ -59,6 +61,7 @@ try {
   await Promise.all([page.waitForURL(base + "/"), page.getByRole("button", { name: "Sign in to workspace" }).click()]);
   await scan(page, "dashboard");
   await checkReflow(page, "dashboard", report, scan);
+  await checkShortSidebar(page, "preview-short-sidebar", report);
   // Exercise the real guided run and native refresh checkbox in the synthetic preview.
   const csrf = await page.locator('form[action="/logout"] input[name="csrf_token"]').inputValue();
   const started = await page.request.post(base + "/demo/start", {
@@ -124,6 +127,7 @@ try {
   const queue = page.getByRole("region", { name: "Queue health" });
   await queue.focus();
   assert(await queue.evaluate(el => document.activeElement === el));
+  await checkFocusNotObscured(page, "mobile-queue-keyboard-focus", report);
   assert(await queue.evaluate(el => el.scrollWidth > el.clientWidth), "Expected scrollable mobile queue table");
   await page.keyboard.press("ArrowRight");
   await page.waitForFunction(() => document.activeElement.scrollLeft > 0);

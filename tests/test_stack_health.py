@@ -398,3 +398,39 @@ def test_measured_rehearsal_required_does_not_accept_legacy_or_synthetic(tmp_pat
     )
     assert not disposable["alerts"]
     assert digest not in path.read_text()
+
+
+@pytest.mark.parametrize("destination", ["witness", "rehearsal", "copy", "keyring", "alias"])
+def test_stack_health_refuses_output_over_inputs_or_custody(tmp_path, monkeypatch, destination):
+    primary, second, directory, keyring, digest, rehearsal = make_env(tmp_path)
+    witness = directory / "point.json"
+    store(witness, {"synthetic": "preserve"})
+    alias = directory / "alias.json"
+    alias.symlink_to(witness)
+    candidates = {
+        "witness": witness,
+        "rehearsal": rehearsal,
+        "copy": second / "status.json",
+        "keyring": keyring / "status.json",
+        "alias": alias,
+    }
+    before = (witness.read_bytes(), rehearsal.read_bytes())
+    monkeypatch.setattr(
+        stack_health,
+        "verify_stack",
+        lambda *args: pytest.fail("unsafe output reached verification"),
+    )
+    with pytest.raises(ValueError, match="Health output"):
+        stack_health.publish(
+            candidates[destination],
+            primary,
+            second,
+            digest,
+            rehearsal,
+            maximum_rehearsal_age=60,
+            keyring=keyring,
+            point_witness=witness,
+        )
+    assert (witness.read_bytes(), rehearsal.read_bytes()) == before
+    assert alias.is_symlink()
+    assert not list(second.iterdir()) and not list(keyring.iterdir())

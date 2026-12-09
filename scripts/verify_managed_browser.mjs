@@ -2,6 +2,7 @@
 // by verify_staging.py. Keep CSP enabled for all application interactions.
 import assert from "node:assert/strict";
 import { checkReflow } from "./verify_reflow.mjs";
+import { checkFocusNotObscured, checkShortSidebar } from "./verify_focus.mjs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { writeFileSync, readFileSync } from "node:fs";
@@ -61,12 +62,14 @@ try {
   const admin = await signIn("admin");
   await admin.page.goto(base + "/operators");
   await scan(admin.page,"admin-operator-accounts");
+  await checkShortSidebar(admin.page, "managed-short-sidebar", report);
   await admin.page.setViewportSize({width:390,height:844});
   await scan(admin.page,"mobile-admin-operator-accounts");
   await checkReflow(admin.page, "managed-admin-accounts", report, scan);
   const accounts = admin.page.getByRole("region",{name:"Managed operator accounts"});
   await accounts.focus();
   assert(await accounts.evaluate(el => document.activeElement === el));
+  await checkFocusNotObscured(admin.page, "mobile-account-table-focus", report);
   assert(await accounts.evaluate(el => el.scrollWidth > el.clientWidth), "Expected scrollable mobile account table");
   await admin.page.keyboard.press("ArrowRight");
   // Poll from the test runner: waitForFunction uses eval under this CSP.
@@ -88,6 +91,7 @@ try {
   await auditor.page.keyboard.press("Tab");
   assert.equal(await auditor.page.evaluate(() => document.activeElement.textContent.trim()),
     "Back to overview");
+  await checkFocusNotObscured(auditor.page, "managed-denial-return-focus", report);
   await scan(auditor.page,"auditor-denied");
   await checkReflow(auditor.page, "managed-auditor-denied", report, scan);
   await admin.page.setViewportSize({width:1280,height:900});
@@ -131,6 +135,7 @@ try {
   await support.page.getByRole("link",{name:/Customer message: Enter a customer message/}).focus();
   await support.page.keyboard.press("Enter");
   assert.equal(await support.page.evaluate(()=>document.activeElement.id),"message");
+  await checkFocusNotObscured(support.page, "managed-support-correction-focus", report);
   await scan(support.page,"mobile-managed-support-validation");
   await checkReflow(support.page,"managed-support-validation", report, scan);
   await support.page.getByLabel("Customer message").fill("Synthetic staging inquiry approved");

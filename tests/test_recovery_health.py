@@ -461,3 +461,38 @@ def test_required_postgres_measured_monitor_rejects_legacy_pass(tmp_path):
     observed = snapshot()
     check_operations.add_recovery_health(observed, path, 60, 1000, require_measured_rehearsal=True)
     assert [item["code"] for item in observed["alerts"]] == ["recovery_rehearsal_failed"]
+
+
+@pytest.mark.parametrize("destination", ["primary", "secondary", "keyring", "rehearsal", "lock"])
+def test_health_output_cannot_overlap_recovery_evidence(tmp_path, monkeypatch, destination):
+    primary, secondary, keyring = [tmp_path / name for name in ("primary", "secondary", "keyring")]
+    for directory in (primary, secondary, keyring):
+        directory.mkdir(mode=0o700)
+    rehearsal = tmp_path / "rehearsal.json"
+    receipt(rehearsal, {"synthetic": "preserve"})
+    original = rehearsal.read_bytes()
+    candidates = {
+        "primary": primary / "status.json",
+        "secondary": secondary / "status.json",
+        "keyring": keyring / "status.json",
+        "rehearsal": rehearsal,
+        "lock": tmp_path / ".lifecycle.lock",
+    }
+    monkeypatch.setattr(
+        recovery_health,
+        "verify_set",
+        lambda *args: pytest.fail("unsafe output reached verification"),
+    )
+    with pytest.raises(ValueError, match="Health output"):
+        recovery_health.publish(
+            candidates[destination],
+            primary,
+            secondary,
+            "a" * 64,
+            rehearsal,
+            maximum_rehearsal_age=60,
+            keyring=keyring,
+        )
+    assert rehearsal.read_bytes() == original
+    assert not list(primary.iterdir()) and not list(secondary.iterdir())
+    assert not list(keyring.iterdir())
