@@ -89,16 +89,19 @@ def test_manual_ack_and_listing_cannot_refresh_monitor(tmp_path, capsys):
             monitor.main(["--outbox-file", str(path), "--record-heartbeat", *command])
         assert exc.value.code == 2
     assert not (tmp_path / "outbox.json.monitor.heartbeat.json").exists()
-    assert main(
-        [
-            "--outbox-file",
-            str(path),
-            "--max-monitor-age-seconds",
-            "60",
-            "--max-relay-age-seconds",
-            "60",
-            "--max-pending-age-seconds",
-            "90",
-        ]
-    ) == 2
+    assert (
+        main(
+            [
+                "--outbox-file",
+                str(path),
+                "--max-monitor-age-seconds",
+                "60",
+                "--max-relay-age-seconds",
+                "60",
+                "--max-pending-age-seconds",
+                "90",
+            ]
+        )
+        == 2
+    )
     assert json.loads(capsys.readouterr().out)["status"] == "unavailable"
