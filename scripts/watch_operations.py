@@ -9,7 +9,12 @@ import json
 import time
 from pathlib import Path
 
-from scripts.check_operations import handoff_summary, locked_state, validate_heartbeat, validate_outbox
+from scripts.check_operations import (
+    handoff_summary,
+    locked_state,
+    validate_heartbeat,
+    validate_outbox,
+)
 
 
 def heartbeat_status(path, component, now, maximum_age):
