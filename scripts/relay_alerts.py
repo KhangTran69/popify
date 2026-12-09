@@ -78,6 +78,8 @@ REMOTE_SEVERITIES = {
     "retention_inventory_failed": "critical",
     "retention_redundancy_failed": "critical",
     "retention_key_referenced": "critical",
+    "audit_health_stale": "critical",
+    "audit_integrity_failed": "critical",
 }
 
 

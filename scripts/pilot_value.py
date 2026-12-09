@@ -95,6 +95,18 @@ def suppress_small_cohort(cohort, minimum):
             "privacy_suppressed": True,
             "error_metrics_suppressed": True,
         }
+    # A small unmeasured or unassessed remainder is also a disclosure cell.
+    # Suppress the entire cohort rather than exposing it through subtraction.
+    if any(
+        0 < cohort[name] < minimum
+        for name in ("cases_missing_time", "cases_missing_error_assessment")
+    ):
+        return {
+            **dict.fromkeys(cohort),
+            "complete": cohort["complete"],
+            "privacy_suppressed": True,
+            "error_metrics_suppressed": True,
+        }
     result = {**cohort, "privacy_suppressed": False, "error_metrics_suppressed": False}
     errors = cohort["cases_with_errors"]
     assessed = cohort["cases_assessed_for_errors"]
