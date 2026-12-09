@@ -359,8 +359,7 @@ def main(argv=None):
     )
     return (
         0
-        if healthy
-        and (args.recovery_keyring is None or result.get("key_usability") == "verified")
+        if healthy and (args.recovery_keyring is None or result.get("key_usability") == "verified")
         else 2
     )
 
