@@ -360,6 +360,38 @@ def handoff_summary(pending, now, max_unacknowledged_seconds):
     }
 
 
+def record_heartbeat(outbox, component, status, *, now=None):
+    """Publish bounded scheduler completion evidence, independently of alert state."""
+    if component not in ("monitor", "relay") or status not in (0, 1, 2):
+        raise ValueError("Invalid heartbeat component or status")
+    now = int(time.time()) if now is None else now
+    path = Path(outbox).with_name(Path(outbox).name + "." + component + ".heartbeat.json")
+    receipt = {"version": 1, "component": component, "completed_at_epoch": now, "exit_code": status}
+    validate_heartbeat(receipt, component)
+    with locked_state(path) as (target, previous):
+        if previous is not None:
+            validate_heartbeat(previous, component)
+            if now < previous["completed_at_epoch"]:
+                raise ValueError("Heartbeat clock rollback")
+        atomic_write(target, receipt)
+
+
+def validate_heartbeat(data, component):
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"version", "component", "completed_at_epoch", "exit_code"}
+        or type(data["version"]) is not int
+        or data["version"] != 1
+        or data["component"] != component
+        or type(data["completed_at_epoch"]) is not int
+        or not 0 <= data["completed_at_epoch"] <= 2**53 - 1
+        or type(data["exit_code"]) is not int
+        or data["exit_code"] not in (0, 1, 2)
+    ):
+        raise ValueError("Invalid scheduler heartbeat")
+    return data
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -390,6 +422,9 @@ def main(argv=None):
     parser.add_argument("--max-wal-archive-age-seconds", type=int, default=900)
     parser.add_argument("--repeat-seconds", type=int, default=900)
     parser.add_argument(
+        "--record-heartbeat", action="store_true", help="record completed scheduled outbox polls"
+    )
+    parser.add_argument(
         "--max-unacknowledged-seconds",
         type=int,
         default=900,
@@ -405,6 +440,8 @@ def main(argv=None):
         parser.error("repeat-seconds must be between 60 and 86400")
     if not 60 <= args.max_unacknowledged_seconds <= 86400:
         parser.error("max-unacknowledged-seconds must be between 60 and 86400")
+    if args.record_heartbeat and (not args.outbox_file or args.list_pending or args.ack_event):
+        parser.error("Heartbeat recording requires a scheduled outbox poll.")
     if args.list_pending:
         if not args.outbox_file:
             parser.error("--list-pending requires --outbox-file")
@@ -454,7 +491,10 @@ def main(argv=None):
     path = Path(state_file)
     try:
         with exclusive_file_lock(path.with_name(path.name + ".poll.lock"), wait_seconds=0):
-            return collect_and_publish(args)
+            result = collect_and_publish(args)
+            if args.record_heartbeat:
+                record_heartbeat(args.outbox_file, "monitor", result)
+            return result
     except (OSError, ValueError):
         print(
             json.dumps(

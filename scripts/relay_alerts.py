@@ -26,6 +26,7 @@ from scripts.check_operations import (
     locked_state,
     private_directory,
     private_regular,
+    record_heartbeat,
     strict_json_loads,
     update_outbox,
 )
@@ -326,7 +327,14 @@ def retry_record(previous):
 
 
 def relay_with_retry(
-    outbox, sink, *, limit=10, retry_blocked=False, now=None, max_unacknowledged_seconds=900
+    outbox,
+    sink,
+    *,
+    limit=10,
+    retry_blocked=False,
+    now=None,
+    max_unacknowledged_seconds=900,
+    record_completion=False,
 ):
     """Persist the retry before attempting delivery; never advance past a failed head.
 
@@ -405,7 +413,7 @@ def relay_with_retry(
             status = "pending" if remaining else "clear"
         elif status == "clear":
             status = "pending"
-        return {
+        result = {
             "status": status,
             "delivered": delivered,
             "pending_count": len(remaining),
@@ -413,6 +421,18 @@ def relay_with_retry(
             "next_attempt_epoch": retry.get("next_attempt_epoch"),
             "handoff": handoff_summary(remaining, int(clock()), max_unacknowledged_seconds),
         }
+        if record_completion:
+            record_heartbeat(path, "relay", relay_exit_code(result), now=int(clock()))
+        return result
+
+
+def relay_exit_code(result):
+    if (
+        result["status"] in ("blocked", "temporary_failure")
+        or result["handoff"]["status"] == "overdue"
+    ):
+        return 2
+    return 1 if result["pending_count"] else 0
 
 
 def main(argv=None):
@@ -428,6 +448,7 @@ def main(argv=None):
         "--retry-blocked", action="store_true", help="resume after correcting a blocked receiver"
     )
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--record-heartbeat", action="store_true")
     parser.add_argument("--max-unacknowledged-seconds", type=int, default=900)
     args = parser.parse_args(argv)
     limit = args.limit if args.limit is not None else (10 if args.https_url else 100)
@@ -456,6 +477,7 @@ def main(argv=None):
             limit=limit,
             retry_blocked=args.retry_blocked,
             max_unacknowledged_seconds=args.max_unacknowledged_seconds,
+            record_completion=args.record_heartbeat,
         )
     except (OSError, ValueError):
         print(
@@ -468,12 +490,7 @@ def main(argv=None):
         )
         return 2
     print(json.dumps(result))
-    if (
-        result["status"] in ("blocked", "temporary_failure")
-        or result["handoff"]["status"] == "overdue"
-    ):
-        return 2
-    return 1 if result["pending_count"] else 0
+    return relay_exit_code(result)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,94 @@
+"""Independent local watchdog for completed monitor and relay schedules.
+
+No database query, provider call, alert acknowledgement or state repair.
+Route exit 2 through an independently owned scheduler escalation path.
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from scripts.check_operations import handoff_summary, locked_state, validate_heartbeat, validate_outbox
+
+
+def heartbeat_status(path, component, now, maximum_age):
+    try:
+        with locked_state(path) as (_, data):
+            validate_heartbeat(data, component)
+        age = now - data["completed_at_epoch"]
+        if age < 0:
+            raise ValueError("Future heartbeat")
+    except (OSError, ValueError):
+        return {"status": "unavailable", "age_seconds": None, "exit_code": None}
+    return {
+        "status": "stale" if age > maximum_age else "failed" if data["exit_code"] == 2 else "fresh",
+        "age_seconds": age,
+        "exit_code": data["exit_code"],
+    }
+
+
+def inspect(outbox, *, max_monitor_age, max_relay_age, max_pending_age, now=None):
+    if any(
+        type(age) is not int or not 60 <= age <= 86400
+        for age in (max_monitor_age, max_relay_age, max_pending_age)
+    ):
+        raise ValueError("Watchdog ages must be between 60 and 86400 seconds")
+    now = int(time.time()) if now is None else now
+    if type(now) is not int or not 0 <= now <= 2**53 - 1:
+        raise ValueError("Invalid watchdog clock")
+    outbox = Path(outbox)
+    monitor = heartbeat_status(
+        outbox.with_name(outbox.name + ".monitor.heartbeat.json"),
+        "monitor",
+        now,
+        max_monitor_age,
+    )
+    relay = heartbeat_status(
+        outbox.with_name(outbox.name + ".relay.heartbeat.json"), "relay", now, max_relay_age
+    )
+    try:
+        with locked_state(outbox) as (_, data):
+            validate_outbox(data)
+        if any(event["observed_at_epoch"] > now for event in data["pending"]):
+            raise ValueError("Future alert event")
+        handoff = handoff_summary(data["pending"], now, max_pending_age)
+    except (OSError, ValueError):
+        handoff = {"status": "unavailable", "pending_count": None, "oldest_pending_seconds": None}
+    failed = (
+        monitor["status"] != "fresh"
+        or relay["status"] != "fresh"
+        or handoff["status"] in ("overdue", "unavailable")
+    )
+    attention = monitor["exit_code"] == 1 or relay["exit_code"] == 1 or handoff["pending_count"]
+    return {
+        "status": "unavailable" if failed else "attention" if attention else "healthy",
+        "monitor": monitor,
+        "relay": relay,
+        "handoff": handoff,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--outbox-file", required=True)
+    parser.add_argument("--max-monitor-age-seconds", type=int, required=True)
+    parser.add_argument("--max-relay-age-seconds", type=int, required=True)
+    parser.add_argument("--max-pending-age-seconds", type=int, required=True)
+    args = parser.parse_args(argv)
+    try:
+        result = inspect(
+            args.outbox_file,
+            max_monitor_age=args.max_monitor_age_seconds,
+            max_relay_age=args.max_relay_age_seconds,
+            max_pending_age=args.max_pending_age_seconds,
+        )
+    except (OSError, ValueError):
+        print(json.dumps({"status": "unavailable"}))
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return {"healthy": 0, "attention": 1, "unavailable": 2}[result["status"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -140,6 +140,9 @@ actual=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/n
 [[ "$actual" == "$volume" ]]
 docker compose exec -T api python -m scripts.verify_outage recovered --key ci-n8n-restored-volume --confirm-disposable
 docker compose exec -T api python -m scripts.verify_restored_workflows --attempt-stage recovered --confirm-disposable
+# Only publish after the restored marker, exact LSN, authentication and real scheduled
+# processing have all been checked. Use source loss, not restore-start, as origin.
+echo "SYNTHETIC RECOVERY OBJECTIVES $(python3 -m scripts.recovery_objectives --scope synthetic --last-verified-epoch "$stack_target_epoch" --loss-epoch "$stack_loss_epoch" --restored-epoch "$(date +%s)")"
 # Record this actual isolated recovery's matching stack digest. A copy on
 # this CI runner is only a same-device simulation, not verified offsite custody.
 mkdir -m 700 "$work/stack-survivor" "$work/stack-health"
