@@ -1,6 +1,7 @@
 // Actual private staging browser role checks. CI-only test certificate is verified
 // by verify_staging.py. Keep CSP enabled for all application interactions.
 import assert from "node:assert/strict";
+import { checkReflow } from "./verify_reflow.mjs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { writeFileSync, readFileSync } from "node:fs";
@@ -111,6 +112,7 @@ try {
   await scan(support.page,"managed-support-form");
   await support.page.setViewportSize({width:390,height:844});
   await scan(support.page,"mobile-managed-support-form");
+  await checkReflow(support.page,"managed-support-form",report);
   assert(await support.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),"Mobile support form overflows");
   // A real browser submission that passes native required validation but fails
   // server validation must keep the form, key, and useful input for correction.
@@ -128,6 +130,7 @@ try {
   await support.page.keyboard.press("Enter");
   assert.equal(await support.page.evaluate(()=>document.activeElement.id),"message");
   await scan(support.page,"mobile-managed-support-validation");
+  await checkReflow(support.page,"managed-support-validation",report);
   await support.page.getByLabel("Customer message").fill("Synthetic staging inquiry approved");
   const csrf = await form.locator('input[name="csrf_token"]').inputValue();
   await Promise.all([support.page.waitForURL(/\/cases\/\d+/),support.page.getByRole("button",{name:"Queue inquiry"}).click()]);
@@ -166,6 +169,7 @@ try {
   await scan(reviewer.page,"managed-reviewer-pending");
   await reviewer.page.setViewportSize({width:390,height:844});
   await scan(reviewer.page,"mobile-managed-reviewer-pending");
+  await checkReflow(reviewer.page,"managed-reviewer-pending",report);
   const staleDecision = await reviewer.context.newPage();
   await staleDecision.goto(rejectUrl);
   const rejectButton = reviewer.page.getByRole("button",{name:"Reject",exact:true});

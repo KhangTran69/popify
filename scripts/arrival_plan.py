@@ -1,0 +1,59 @@
+"""Bounded, identifier-free synthetic arrival offsets for disposable workload tests."""
+
+import json
+from pathlib import Path
+
+MAX_BYTES = 16384
+MAX_ARRIVALS = 100
+
+
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate arrival-plan field")
+        result[key] = value
+    return result
+
+
+def offsets(values, *, required):
+    if (
+        not isinstance(values, list)
+        or len(values) > MAX_ARRIVALS
+        or (required and not values)
+        or any(type(value) is not int or not 0 <= value <= 600 for value in values)
+        or values != sorted(values)
+    ):
+        raise ValueError("Arrival offsets must be bounded ordered integer seconds")
+    return tuple(values)
+
+
+def validate_plan(data):
+    if not isinstance(data, dict) or set(data) != {
+        "order_offsets_seconds",
+        "independent_support_offsets_seconds",
+        "deadline_seconds",
+    }:
+        raise ValueError("Only synthetic arrival offsets and deadline are accepted")
+    orders = offsets(data["order_offsets_seconds"], required=True)
+    support = offsets(data["independent_support_offsets_seconds"], required=False)
+    deadline = data["deadline_seconds"]
+    if (
+        type(deadline) is not int
+        or not 120 <= deadline <= 900
+        or max((*orders, *support)) + 120 > deadline
+    ):
+        raise ValueError("Arrival plan requires bounded drainage time")
+    return orders, support, deadline
+
+
+def load_plan(path):
+    with Path(path).open("rb") as source:
+        raw = source.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("Arrival plan exceeds input size bound")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError("Arrival plan must be bounded UTF-8 JSON") from None
+    return validate_plan(data)
