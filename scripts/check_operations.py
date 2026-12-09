@@ -28,6 +28,7 @@ from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.recovery_retention import read_health as read_retention_health
 from scripts.runtime_role import verify_current_runtime_role
 from scripts.stack_health import read_status as read_stack_health
+from scripts.wal_health import WAL_STATUS_SQL, archive_conditions
 
 
 def strict_json_loads(raw):
@@ -332,7 +333,9 @@ def validate_outbox(data):
         ids.add(event_id)
 
 
-def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None, expected_event=None):
+def update_outbox(
+    path, snapshot=None, repeat_seconds=900, *, acknowledge=None, expected_event=None
+):
     """Atomically persist alert transitions before exposing them to a relay.
 
     Pending events survive a failed relay or process restart; acknowledgement
@@ -589,17 +592,9 @@ def check_wal_archiver(db, snapshot, maximum_age):
             "Inspect approved database and archive configuration.",
         )
         return
-    row = db.execute(
-        text("""
-        SELECT current_setting('archive_mode') IN ('on', 'always'),
-               last_failed_time IS NOT NULL AND
-                   (last_archived_time IS NULL OR last_failed_time > last_archived_time),
-               EXTRACT(EPOCH FROM (now() - last_archived_time))
-        FROM pg_stat_archiver
-    """)
-    ).one()
-    enabled, failed, age = row
-    if not enabled:
+    row = db.execute(text(WAL_STATUS_SQL)).one()
+    codes = archive_conditions(*row, maximum_age)
+    if "wal_archive_unavailable" in codes:
         preserve_alerts(snapshot, WAL_CODES[1:])
         add_operational_alert(
             snapshot,
@@ -608,7 +603,7 @@ def check_wal_archiver(db, snapshot, maximum_age):
             "Required WAL archiving is disabled.",
             "Inspect approved archive configuration; do not delete retained WAL.",
         )
-    elif failed:
+    if "wal_archive_failed" in codes:
         add_operational_alert(
             snapshot,
             "wal_archive_failed",
@@ -616,7 +611,7 @@ def check_wal_archiver(db, snapshot, maximum_age):
             "PostgreSQL reports an archive failure newer than its last success.",
             "Check private storage, keyring, archive retries and disk pressure.",
         )
-    elif age is None or age < 0 or age > maximum_age:
+    if "wal_archive_stale" in codes:
         add_operational_alert(
             snapshot,
             "wal_archive_stale",

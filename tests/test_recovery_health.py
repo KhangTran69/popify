@@ -496,3 +496,38 @@ def test_health_output_cannot_overlap_recovery_evidence(tmp_path, monkeypatch, d
     assert rehearsal.read_bytes() == original
     assert not list(primary.iterdir()) and not list(secondary.iterdir())
     assert not list(keyring.iterdir())
+
+
+def test_wal_failure_cannot_resolve_stale_custody_without_fresh_success(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    outbox = tmp_path / "outbox.json"
+    rows = [(True, False, 901)]
+    db = SimpleNamespace(
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
+        execute=lambda statement: SimpleNamespace(one=lambda: rows[0]),
+    )
+    sink = []
+    for row, expected in (
+        ((True, False, 901), [("wal_archive_stale", "opened")]),
+        ((True, True, 902), [("wal_archive_failed", "opened")]),
+        ((False, False, 10), [("wal_archive_unavailable", "opened")]),
+        (
+            (True, True, None),
+            [("wal_archive_unavailable", "resolved")],
+        ),
+        (
+            (True, False, 1),
+            [("wal_archive_failed", "resolved"), ("wal_archive_stale", "resolved")],
+        ),
+    ):
+        rows[0] = row
+        observed = snapshot()
+        check_operations.check_wal_archiver(db, observed, 900)
+        events = check_operations.update_outbox(outbox, observed)
+        assert {(e["code"], e["transition"]) for e in events} == set(expected)
+        result = relay_alerts.relay_with_retry(outbox, sink.append, now=lambda: 1000)
+        assert result["delivered"] == len(expected)
+    assert check_operations.update_outbox(outbox) == []
+    assert all(relay_alerts.remote_event_bytes(event) for event in sink)
