@@ -413,3 +413,51 @@ def test_measured_rehearsal_refuses_invalid_or_unapproved_scope(tmp_path, change
         "unavailable",
         "unavailable",
     )
+
+
+def test_postgres_required_measured_rehearsal_preserves_scope_and_failure(tmp_path, monkeypatch):
+    primary, secondary = tmp_path / "primary", tmp_path / "secondary"
+    for directory in (primary, secondary):
+        directory.mkdir(mode=0o700)
+    path, rehearsal = tmp_path / "health.json", tmp_path / "rehearsal.json"
+    monkeypatch.setattr(recovery_health, "verify_set", lambda *args: {"synthetic": True})
+    digest = "a" * 64
+    data = {
+        "version": 2,
+        "catalog_sha256": digest,
+        "scope": "synthetic",
+        "last_verified_epoch": 1000,
+        "loss_epoch": 1001,
+        "restored_epoch": 1002,
+        "status": "passed",
+    }
+    receipt(rehearsal, data)
+    args = (path, primary, secondary, digest, rehearsal)
+    options = {
+        "maximum_rehearsal_age": 60,
+        "require_distinct_device": False,
+        "require_measured_rehearsal": True,
+        "now": 1002,
+    }
+    missing = recovery_health.publish(*args, **options)
+    assert missing["rehearsal_scope"] == "unavailable"
+    synthetic = recovery_health.publish(*args, **options, allow_synthetic=True)
+    assert synthetic["rehearsal_scope"] == "synthetic" and synthetic["rehearsal"] == "passed"
+    ordinary = snapshot()
+    check_operations.add_recovery_health(ordinary, path, 60, 1002, require_measured_rehearsal=True)
+    assert [item["code"] for item in ordinary["alerts"]] == ["recovery_rehearsal_failed"]
+    receipt(rehearsal, {**data, "scope": "operator_supplied"})
+    verified = recovery_health.publish(*args, **options)
+    assert verified["version"] == 3 and verified["rehearsal"] == "passed"
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, path, 60, 1002, require_measured_rehearsal=True)
+    assert not recovered["alerts"]
+    assert digest not in path.read_text()
+
+
+def test_required_postgres_measured_monitor_rejects_legacy_pass(tmp_path):
+    path = tmp_path / "health.json"
+    receipt(path, health_data())
+    observed = snapshot()
+    check_operations.add_recovery_health(observed, path, 60, 1000, require_measured_rehearsal=True)
+    assert [item["code"] for item in observed["alerts"]] == ["recovery_rehearsal_failed"]
