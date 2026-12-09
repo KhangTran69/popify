@@ -1,0 +1,40 @@
+from threading import Barrier
+
+import pytest
+
+from scripts.arrival_dispatch import execute_arrivals
+
+
+def test_concurrent_tasks_overlap_without_reordering_result_identity():
+    barrier = Barrier(3, timeout=3)
+
+    def task(value):
+        barrier.wait()
+        return value
+
+    results, peak = execute_arrivals(
+        [lambda value=i: task(value) for i in range(3)], parallelism=3
+    )
+    assert peak == 3
+    assert [result for _, _, result in results] == [0, 1, 2]
+    assert all(started <= ended for started, ended, _ in results)
+
+
+@pytest.mark.parametrize("parallelism", [0, 5, True, 1.5])
+def test_invalid_parallelism_is_refused(parallelism):
+    with pytest.raises(ValueError):
+        execute_arrivals([], parallelism=parallelism)
+
+
+def test_sequential_and_empty_work_preserve_order():
+    assert execute_arrivals([], parallelism=1) == ([], 0)
+    results, peak = execute_arrivals([lambda: 1, lambda: 2], parallelism=1)
+    assert peak == 1 and [result for _, _, result in results] == [1, 2]
+
+
+def test_failed_arrival_never_returns_successful_evidence():
+    def failed():
+        raise RuntimeError("synthetic failure")
+
+    with pytest.raises(RuntimeError, match="synthetic failure"):
+        execute_arrivals([lambda: 1, failed], parallelism=2)

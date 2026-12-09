@@ -232,7 +232,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [steady, overload, mixed, sustained, sustained-dispatch, bursty]
+        profile: [steady, overload, mixed, sustained, sustained-dispatch, bursty, concurrent-bursty]
     steps:
       - uses: actions/checkout@v7
       - name: Configure disposable mock stack
@@ -248,9 +248,11 @@ jobs:
           set -o pipefail
           if [ "${{ matrix.profile }}" = sustained-dispatch ]; then
             docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile sustained --expect-dispatch | tee scheduled-workload.log
-          elif [ "${{ matrix.profile }}" = bursty ]; then
+          elif [ "${{ matrix.profile }}" = bursty ] || [ "${{ matrix.profile }}" = concurrent-bursty ]; then
             docker compose cp tests/fixtures/bursty-arrivals.json api:/tmp/bursty-arrivals.json
-            docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --arrival-plan /tmp/bursty-arrivals.json | tee scheduled-workload.log
+            parallelism=1
+            if [ "${{ matrix.profile }}" = concurrent-bursty ]; then parallelism=4; fi
+            docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --arrival-plan /tmp/bursty-arrivals.json --arrival-parallelism "$parallelism" | tee scheduled-workload.log
           else
             docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile ${{ matrix.profile }} | tee scheduled-workload.log
           fi

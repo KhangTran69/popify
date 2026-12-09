@@ -134,14 +134,14 @@ def checked_timings(values):
     return samples
 
 
-def arrival_summary(planned, actual):
+def arrival_summary(planned, actual, *, require_ordered=True):
     """Compare synthetic scheduled offsets with observed request-start offsets."""
     if len(planned) != len(actual):
         raise ValueError("Incomplete arrival timing evidence")
     if not planned:
         return None
     expected, observed = checked_timings(planned), checked_timings(actual)
-    if expected != sorted(expected) or observed != sorted(observed):
+    if expected != sorted(expected) or (require_ordered and observed != sorted(observed)):
         raise ValueError("Arrival timing evidence is not ordered")
     delay = checked_timings(
         observed_time - expected_time
@@ -151,8 +151,8 @@ def arrival_summary(planned, actual):
         "samples": len(delay),
         "planned_first_seconds": expected[0],
         "planned_last_seconds": expected[-1],
-        "observed_first_seconds": round(observed[0], 3),
-        "observed_last_seconds": round(observed[-1], 3),
+        "observed_first_seconds": round(min(observed), 3),
+        "observed_last_seconds": round(max(observed), 3),
         "start_delay_p95_seconds": percentile_ms(delay, 0.95),
         "start_delay_max_seconds": round(max(delay), 3),
     }
