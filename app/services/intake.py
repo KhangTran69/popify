@@ -51,12 +51,25 @@ def process_delivery(db: Session, delivery_id: int):
         return {"status": "exhausted"}
     if delivery.next_attempt_at and as_utc(delivery.next_attempt_at) > utcnow():
         return {"status": "deferred"}
-    attempts_before = delivery.attempts
-    if attempts_before == 0 and delivery.received_at is not None:
-        record_queue_wait(
-            "orders",
-            max(0.0, (utcnow() - as_utc(delivery.received_at)).total_seconds()),
+    if delivery.status == "failed" and delivery.attempts >= settings.max_delivery_attempts:
+        delivery.status = "exhausted"
+        delivery.next_attempt_at = None
+        audit(
+            db,
+            "delivery",
+            delivery.id,
+            "delivery_retry_budget_exhausted",
+            details={"attempt": delivery.attempts},
+            correlation_id=delivery.webhook_id,
         )
+        db.commit()
+        return {"status": "exhausted"}
+    attempts_before = delivery.attempts
+    first_wait = (
+        (utcnow() - as_utc(delivery.received_at)).total_seconds()
+        if attempts_before == 0 and delivery.received_at is not None
+        else None
+    )
     delivery.attempts += 1
     try:
         data = normalize_order(delivery.payload, delivery.shop_domain)
@@ -126,7 +139,7 @@ def process_delivery(db: Session, delivery_id: int):
             correlation_id=delivery.webhook_id,
         )
         db.commit()
-        return {"status": "processed", "order_id": order.id}
+        result = {"status": "processed", "order_id": order.id}
     except (OperationalError, DatabaseTimeout):
         # Infrastructure failures (including lock timeout) are retried by the
         # scheduler; they are not evidence of a malformed business record.
@@ -165,6 +178,8 @@ def process_delivery(db: Session, delivery_id: int):
             correlation_id=delivery.webhook_id,
         )
         db.commit()
+        if first_wait is not None:
+            record_queue_wait("orders", first_wait)
         log.error(
             json.dumps(
                 {
@@ -175,3 +190,6 @@ def process_delivery(db: Session, delivery_id: int):
             )
         )
         return {"status": "failed"}
+    if first_wait is not None:
+        record_queue_wait("orders", first_wait)
+    return result

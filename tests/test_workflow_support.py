@@ -1,12 +1,14 @@
 """Workflows: support triage, inquiry intake and LLM behaviour tests."""
 
 import json
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
 from app.config import settings
 from app.models import (
+    ActionExecution,
     Approval,
     Audit,
     Case,
@@ -93,6 +95,7 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
 
         def json(self):
             return {
+                "status": "completed",
                 "output": [
                     {
                         "type": "message",
@@ -110,7 +113,7 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
                             }
                         ],
                     }
-                ]
+                ],
             }
 
     calls = []
@@ -120,6 +123,7 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
         return FakeResponse()
 
     monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
     monkeypatch.setattr(settings, "openai_api_key", "test-key")
     monkeypatch.setattr(settings, "mock_action_ambiguous", False)
     monkeypatch.setattr("app.integrations.httpx.post", fake_post)
@@ -141,6 +145,11 @@ def test_configured_openai_response_uses_structured_triage_and_is_still_approval
         db.commit()
         case = create_support_case(db, "Please refund me", "#9", "buyer@example.test")
         assert calls and calls[0][0] == "https://api.openai.com/v1/responses"
+        assert calls[0][1]["trust_env"] is False
+        assert calls[0][1]["follow_redirects"] is False
+        assert calls[0][1]["json"]["store"] is False
+        assert "buyer@example.test" not in calls[0][1]["json"]["input"]
+        assert "20.00" not in calls[0][1]["json"]["input"]
         assert (
             case.category == "refund"
             and "Refund requests are reviewed by an operator" in case.draft
@@ -271,6 +280,7 @@ def test_support_request_key_conflict_in_service():
 
 def test_llm_cannot_erase_required_missing_information(monkeypatch):
     monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
     monkeypatch.setattr(settings, "openai_api_key", "test")
     monkeypatch.setattr(
         "app.services.support.generate_support_content",
@@ -291,3 +301,267 @@ def test_llm_cannot_erase_required_missing_information(monkeypatch):
 def test_no_public_support_facts_or_demo_mutations():
     assert client.post("/api/support", json={"message": "Where is my order?"}).status_code == 401
     assert client.post("/api/demo/order", data={"csrf_token": "x"}).status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("status", "output"),
+    [
+        ("incomplete", {}),
+        ("completed", {"confidence": True}),
+        ("completed", {"confidence": "90"}),
+        ("completed", {"confidence": 101}),
+        ("completed", {"missing_info": ["private synthetic fragment"]}),
+        ("completed", {"missing_info": "invalid\x00text"}),
+        ("completed", {"unexpected": "private synthetic fragment"}),
+        ("completed", {"draft": "Refund already sent"}),
+    ],
+)
+def test_invalid_provider_classification_falls_back_to_local_pending_review(
+    monkeypatch, status, output
+):
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            result = {
+                "category": "refund",
+                "confidence": 90,
+                "draft": "Thanks for reaching out.",
+                "missing_info": "",
+                **output,
+            }
+            return {
+                "status": status,
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(result)}],
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
+    monkeypatch.setattr("app.integrations.httpx.post", lambda *args, **kwargs: FakeResponse())
+    headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    queued = client.post(
+        "/api/support",
+        headers=headers,
+        json={"message": "Where is my order?", "request_key": "synthetic-invalid-provider"},
+    )
+    assert queued.status_code == 202
+    assert client.post("/api/n8n/triage-next", headers=headers).json()["status"] == "needs_review"
+    with TestingSession() as db:
+        case = db.get(Case, queued.json()["case_id"])
+        assert case.category == "order_status" and case.attempts == 1
+        assert case.missing_info == "Verified order reference"
+        approvals = list(db.scalars(select(Approval)))
+        assert len(approvals) == 1
+        assert approvals[0].proposed_action == "send_reply"
+        assert approvals[0].status == "pending"
+
+
+def test_preview_support_never_invokes_optional_classifier(monkeypatch):
+    monkeypatch.setattr(settings, "preview_mode", True)
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
+    calls = []
+
+    def forbidden(*args):
+        calls.append(args)
+        raise AssertionError("Preview attempted optional classification")
+
+    monkeypatch.setattr("app.services.support.generate_support_content", forbidden)
+    with TestingSession() as db:
+        case = create_support_case(db, "Where is my order?", None, None)
+        assert case.category == "order_status" and case.status == "needs_review"
+        assert not calls
+
+
+def test_unapproved_external_classifier_uses_local_policy_and_refuses_direct_call(monkeypatch):
+    from app.integrations import generate_support_content
+
+    monkeypatch.setattr(settings, "preview_mode", False)
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", False)
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
+    calls = []
+
+    def forbidden(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("Unapproved external classification")
+
+    monkeypatch.setattr("app.integrations.httpx.post", forbidden)
+    with pytest.raises(PermissionError, match="not authorized"):
+        generate_support_content("Synthetic inquiry", "Synthetic facts", settings.store_policies)
+    with TestingSession() as db:
+        case = create_support_case(db, "Where is my order?", None, None)
+        assert case.category == "order_status" and case.status == "needs_review"
+        assert db.scalar(select(Approval)).status == "pending"
+    assert calls == []
+
+
+def test_browser_inquiry_validation_preserves_safe_fields_and_request_identity():
+    token = sign_in()
+    headers = {"Accept": "text/html"}
+    fields = {
+        "csrf_token": token,
+        "request_key": "synthetic-form-correction",
+        "message": "   ",
+        "order_ref": "#SYNTH-42",
+        "email": "buyer@example.test",
+    }
+    error = client.post("/support", data=fields, headers=headers, follow_redirects=False)
+    assert error.status_code == 422
+    assert 'id="inquiry-errors" tabindex="-1" data-focus-on-load' in error.text
+    assert 'href="#message"' in error.text
+    assert 'aria-invalid="true" aria-describedby="message-error"' in error.text
+    assert 'value="#SYNTH-42"' in error.text
+    assert 'value="buyer@example.test"' in error.text
+    assert 'value="synthetic-form-correction"' in error.text
+    with TestingSession() as db:
+        assert db.scalar(select(Case)) is None
+    fields["message"] = "Where is my synthetic order?"
+    first = client.post("/support", data=fields, headers=headers, follow_redirects=False)
+    replay = client.post("/support", data=fields, headers=headers, follow_redirects=False)
+    assert first.status_code == replay.status_code == 303
+    assert first.headers["location"] == replay.headers["location"]
+    conflict = client.post(
+        "/support",
+        data={**fields, "message": "Different synthetic inquiry <script>alert(1)</script>"},
+        headers=headers,
+        follow_redirects=False,
+    )
+    assert conflict.status_code == 409
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in conflict.text
+    assert 'value="synthetic-form-correction"' in conflict.text
+    assert "Open a blank inquiry" in conflict.text
+    with TestingSession() as db:
+        assert len(list(db.scalars(select(Case)))) == 1
+    worker = client.post(
+        "/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+    )
+    assert worker.json()["status"] == "needs_review"
+    with TestingSession() as db:
+        approval = db.scalar(select(Approval))
+        assert approval.status == "pending" and approval.execution_status == "not_started"
+
+
+def test_signed_order_identity_change_requires_redacted_fresh_support_review(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    token = sign_in()
+    worker = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    now = utcnow()
+    original = {
+        "id": "support-identity-order",
+        "name": "#IDENTITY",
+        "email": "original@example.test",
+        "total_price": "12.34",
+        "created_at": now.isoformat(),
+        "updated_at": now.isoformat(),
+    }
+
+    def send(payload, key, topic):
+        raw = json.dumps(payload).encode()
+        result = client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": sig(raw),
+                "X-Shopify-Webhook-Id": key,
+                "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                "X-Shopify-Topic": topic,
+            },
+        )
+        assert result.status_code == 202
+        assert (
+            client.post(
+                f"/api/n8n/process-delivery/{result.json()['delivery_id']}", headers=worker
+            ).json()["status"]
+            == "processed"
+        )
+
+    send(original, "support-identity-create", "orders/create")
+    response = client.post(
+        "/support",
+        data={
+            "csrf_token": token,
+            "request_key": "support-identity-case",
+            "message": "Where is my order?",
+            "order_ref": "#IDENTITY",
+            "email": "original@example.test",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert client.post("/api/n8n/triage-next", headers=worker).json()["status"] == "needs_review"
+    with TestingSession() as db:
+        approval = db.scalar(select(Approval))
+        approval_id = approval.id
+        assert "12.34" in approval.supporting_facts["draft"]
+    decision = {"csrf_token": token, "decision": "approved"}
+    assert (
+        client.post(
+            f"/approvals/{approval_id}/decision", data=decision, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    send(
+        {
+            **original,
+            "email": "changed@example.test",
+            "total_price": "98.76",
+            "updated_at": (now + timedelta(seconds=1)).isoformat(),
+        },
+        "support-identity-update",
+        "orders/updated",
+    )
+    assert client.post("/api/n8n/delayed-exceptions", headers=worker).status_code == 200
+    with TestingSession() as db:
+        assert db.get(Approval, approval_id).execution_status == "evidence_changed"
+        assert db.scalar(select(ActionExecution)) is None
+        case_id = db.scalar(select(Case.id))
+        linked_order_id = db.scalar(select(Case.order_id))
+    case_page = client.get(f"/cases/{case_id}").text
+    approval_page = client.get(f"/approvals/{approval_id}").text
+    queue_page = client.get("/queues/cases").text
+    assert "Order match is no longer verified" in case_page and "Historical draft" in case_page
+    assert "Order match is no longer verified" in approval_page
+    assert "No longer verified" in queue_page
+    for page in (case_page, approval_page):
+        assert f'href="/orders/{linked_order_id}' not in page
+        assert "98.76" not in page
+    assert "12.34" in approval_page  # Preserve the reviewed historical snapshot.
+    assert (
+        client.post(
+            f"/approvals/{approval_id}/refresh",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    with TestingSession() as db:
+        replacement = db.get(Approval, db.get(Approval, approval_id).replacement_approval_id)
+        assert replacement.status == "pending"
+        assert replacement.supporting_facts["order_id"] is None
+        assert replacement.supporting_facts["order_email"] is None
+        assert "No matching order" in replacement.supporting_facts["draft"]
+        assert "98.76" not in replacement.supporting_facts["draft"]
+        assert db.scalar(select(Case)).order_id is None
+        assert db.scalar(select(Audit).where(Audit.event == "support_order_link_invalidated"))
+        replacement_id = replacement.id
+    assert (
+        client.post(
+            f"/approvals/{replacement_id}/decision", data=decision, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    assert client.post("/api/n8n/delayed-exceptions", headers=worker).status_code == 200
+    with TestingSession() as db:
+        execution = db.scalar(select(ActionExecution))
+        assert execution.idempotency_key == f"approval:{replacement_id}"
+        assert execution.state == "succeeded" and execution.attempts == 1

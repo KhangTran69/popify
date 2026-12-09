@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from app import schema
@@ -52,3 +54,17 @@ def test_pending_migrations_requires_a_prefix(tmp_path, monkeypatch):
     assert schema.ledger_is_current(Ledger(names))
     assert not schema.ledger_is_current(Ledger(names[:2]))
     assert not schema.ledger_is_current(Ledger([names[1], names[0], names[2]]))
+
+
+def test_audit_append_only_migration_guards_all_mutation_paths():
+    migration = (
+        Path(__file__).resolve().parents[1]
+        / "migrations"
+        / "versions"
+        / "0011_audit_append_only.sql"
+    )
+    sql = migration.read_text(encoding="utf-8")
+    assert "BEFORE UPDATE OR DELETE ON audit_events" in sql
+    assert "BEFORE TRUNCATE ON audit_events" in sql
+    assert "ENABLE ALWAYS TRIGGER audit_events_append_only" in sql
+    assert "ENABLE ALWAYS TRIGGER audit_events_no_truncate" in sql

@@ -11,10 +11,16 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
-from app.identity import ROLES, manage_account, managed_login, revoke_session
+from app.identity import (
+    ROLES,
+    account_change_version,
+    manage_account,
+    managed_login,
+    revoke_session,
+)
 from app.models import OperatorAccount, OperatorSession, utcnow
 from app.routes.deps import admin_operator, csrf, operator, verify_csrf
-from app.security import secure_equal
+from app.security import secure_equal, trusted_client_address
 from app.templating import templates
 
 router = APIRouter()
@@ -28,7 +34,7 @@ _LOGIN_ATTEMPTS_LOCK = threading.Lock()
 
 
 def _login_rate_keys(request: Request, username: str) -> tuple[str, str]:
-    client_ip = request.client.host if request.client is not None else "unknown"
+    client_ip = trusted_client_address(request)
     return (f"ip:{client_ip}", f"account:{username.strip().casefold()}")
 
 
@@ -90,6 +96,7 @@ def login(
     verify_csrf(request, csrf_token)
     now = time.monotonic()
     identity_token = None
+    client_address = trusted_client_address(request)
     if settings.preview_mode:
         valid = secure_equal(username, settings.operator_username) and secure_equal(
             password, settings.operator_password
@@ -100,7 +107,7 @@ def login(
             db,
             username,
             password,
-            request.client.host if request.client else "unknown",
+            client_address,
             previous_token=request.session.get("identity_token"),
         )
         valid = account is not None
@@ -159,6 +166,10 @@ def operators_page(
     actor=Depends(admin_operator),
     db: Session = Depends(get_db),
 ):
+    return render_operators(request, page, actor, db)
+
+
+def render_operators(request, page, actor, db, *, error=None):
     if not settings.managed_identity or settings.preview_mode:
         raise HTTPException(404)
     size = 30
@@ -169,6 +180,7 @@ def operators_page(
             OperatorAccount.role,
             OperatorAccount.active,
             func.count(OperatorSession.token_hash).label("active_sessions"),
+            account_change_version(OperatorAccount.id).label("change_version"),
         )
         .outerjoin(
             OperatorSession,
@@ -197,7 +209,9 @@ def operators_page(
             "page": page,
             "has_next": len(rows) > size,
             "roles": ROLES,
+            "error": error,
         },
+        status_code=409 if error else 200,
     )
 
 
@@ -207,6 +221,8 @@ def operator_update(
     request: Request,
     action: str = Form(...),
     role: str = Form(""),
+    observed_version: int | None = Form(None, ge=0),
+    page: int = Form(1, ge=1, le=1000),
     csrf_token: str = Form(...),
     actor=Depends(admin_operator),
     db: Session = Depends(get_db),
@@ -221,6 +237,11 @@ def operator_update(
             409,
             "Use sign out for your own session; another administrator must change your account.",
         )
+    browser = "text/html" in request.headers.get("accept", "")
+    if browser and observed_version is None:
+        return render_operators(
+            request, page, actor, db, error="Open the current account list before making changes."
+        )
     try:
         manage_account(
             db,
@@ -230,6 +251,7 @@ def operator_update(
             actor=actor,
             protect_last_admin=True,
             administrator_token=request.session.get("identity_token"),
+            observed_version=observed_version,
         )
     except PermissionError:
         db.rollback()
@@ -237,5 +259,9 @@ def operator_update(
         raise HTTPException(403, "Administrator authorization changed. Sign in again.") from None
     except ValueError as exc:
         db.rollback()
+        if browser:
+            return render_operators(request, page, actor, db, error=str(exc))
         raise HTTPException(409, str(exc)) from None
-    return RedirectResponse("/operators", status_code=303)
+    return RedirectResponse(
+        "/operators" if page == 1 else f"/operators?page={page}", status_code=303
+    )

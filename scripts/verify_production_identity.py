@@ -4,6 +4,10 @@ The HTTPS TestClient models secure cookies, not a real TLS network connection.
 Run only on an explicitly disposable database; each run owns a unique schema.
 """
 
+import base64
+import hashlib
+import hmac
+import json
 import os
 import re
 import time
@@ -28,11 +32,15 @@ from app.models import (
     Case,
     Delivery,
     ExecutionReconciliation,
+    LoginBucket,
+    OperatorAccount,
+    OperatorSession,
     Order,
     utcnow,
 )
 from app.schema import migration_paths
 from scripts.migrate import migrate
+from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
 
 PASSWORD = "synthetic-production-test-password"
 
@@ -323,6 +331,200 @@ def verify_delayed_scan_contention(sessions):
     )
 
 
+def verify_signed_event_contention(sessions):
+    """Two different signed bodies racing for one scoped event cannot both enter."""
+    identity = "ci-event-contention"
+    shop = settings.shopify_store_domain or "demo.myshopify.com"
+    timestamp = utcnow().isoformat()
+
+    def send(index):
+        raw = json.dumps({"id": f"{identity}-{index}", "updated_at": timestamp}).encode()
+        signature = base64.b64encode(
+            hmac.new(settings.shopify_webhook_secret.encode(), raw, hashlib.sha256).digest()
+        ).decode()
+        with TestClient(main.app, base_url="https://testserver") as client:
+            return client.post(
+                "/webhooks/shopify/orders",
+                content=raw,
+                headers={
+                    "X-Shopify-Hmac-SHA256": signature,
+                    "X-Shopify-Webhook-Id": f"{identity}-{index}",
+                    "X-Shopify-Event-Id": identity,
+                    "X-Shopify-Shop-Domain": shop,
+                    "X-Shopify-Topic": "orders/create",
+                },
+            ).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(send, range(2)))
+    assert sorted(results) == [202, 409], results
+    with sessions() as db:
+        rows = list(db.scalars(select(Delivery).where(Delivery.event_id == identity)))
+        assert len(rows) == 1 and rows[0].status == "received"
+        conflicts = list(
+            db.scalars(
+                select(Audit).where(
+                    Audit.entity_type == "delivery",
+                    Audit.entity_id == rows[0].id,
+                    Audit.event == "event_id_conflict",
+                )
+            )
+        )
+        assert len(conflicts) == 1
+        delivery_id = rows[0].id
+    with TestClient(main.app, base_url="https://testserver") as client:
+        response = client.post(
+            f"/api/n8n/process-delivery/{delivery_id}",
+            headers={"X-N8N-Secret": settings.n8n_webhook_secret},
+        )
+        assert response.json()["status"] == "processed"
+    print("PASS: competing signed event bodies preserve one accepted delivery and conflict audit")
+
+
+def verify_order_pilot(sessions, worker, reviewer, reviewer_token):
+    """Signed initial receipts, stale decision, fresh review and completed mock action."""
+    key = "ci-order-pilot"
+    shop = settings.shopify_store_domain or "demo.myshopify.com"
+    created = utcnow() - timedelta(hours=settings.order_delay_hours + 2)
+    timestamp = utcnow()
+    body = {
+        "id": key,
+        "name": "#CI-ORDER-PILOT",
+        "created_at": created.isoformat(),
+        "updated_at": timestamp.isoformat(),
+        "fulfillment_status": "unfulfilled",
+        "financial_status": "paid",
+        "total_price": "12.00",
+    }
+    worker_headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+
+    def send(payload, receipt, topic):
+        raw = json.dumps(payload).encode()
+        signature = base64.b64encode(
+            hmac.new(settings.shopify_webhook_secret.encode(), raw, hashlib.sha256).digest()
+        ).decode()
+        return worker.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": signature,
+                "X-Shopify-Webhook-Id": receipt,
+                "X-Shopify-Event-Id": receipt,
+                "X-Shopify-Shop-Domain": shop,
+                "X-Shopify-Topic": topic,
+            },
+        )
+
+    def process(response):
+        assert response.status_code == 202
+        assert (
+            worker.post(
+                f"/api/n8n/process-delivery/{response.json()['delivery_id']}",
+                headers=worker_headers,
+            ).json()["status"]
+            == "processed"
+        )
+
+    def scan():
+        assert worker.post("/api/n8n/delayed-exceptions", headers=worker_headers).status_code == 200
+
+    process(send(body, key, "orders/create"))
+    assert send(body, key, "orders/create").status_code == 200
+    scan()
+    with sessions() as db:
+        order = db.scalar(select(Order).where(Order.external_id == key))
+        original = db.scalar(
+            select(Approval).where(
+                Approval.subject_type == "order", Approval.subject_id == order.id
+            )
+        )
+        original_id = original.id
+    changed = {
+        **body,
+        "total_price": "14.00",
+        "updated_at": (timestamp + timedelta(seconds=1)).isoformat(),
+    }
+    process(send(changed, key + "-update", "orders/updated"))
+    process(send(body, key + "-late", "orders/updated"))
+    form = {"csrf_token": reviewer_token, "decision": "approved"}
+    assert reviewer.post(f"/approvals/{original_id}/decision", data=form).status_code == 409
+    assert (
+        reviewer.post(
+            f"/approvals/{original_id}/refresh", data={"csrf_token": reviewer_token}
+        ).status_code
+        == 303
+    )
+    with sessions() as db:
+        replacement = db.get(Approval, original_id).replacement_approval_id
+        assert replacement
+        assert db.get(Approval, replacement).status == "pending"
+        assert not db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{original_id}"
+            )
+        )
+    assert reviewer.post(f"/approvals/{replacement}/decision", data=form).status_code == 303
+    scan()
+    scan()
+    with sessions() as db:
+        order = db.scalar(select(Order).where(Order.external_id == key))
+        assert order.total == "14.00" and order.fulfillment_status == "unfulfilled"
+        report = summarize_synthetic_orders(db, [key])
+        assert report["receipt_outcomes"]["processed"] == 1
+        assert report["case_outcomes"]["mock_success"] == 1
+        assert report["approval_revisions"] == 2
+        assert report["persisted_execution_attempts"] == 1
+    print("SYNTHETIC ORDER PILOT EVIDENCE " + json.dumps(report, sort_keys=True))
+
+    cohort_keys = [key, key + "-rejected", key + "-uncertain", key + "-pending"]
+    for extra in cohort_keys[1:]:
+        process(send({**body, "id": extra, "name": extra}, extra, "orders/create"))
+    scan()
+    with sessions() as db:
+        reviews = dict(
+            db.execute(
+                select(Order.external_id, Approval.id)
+                .join(Approval, Approval.subject_id == Order.id)
+                .where(
+                    Order.external_id.in_(cohort_keys[1:]),
+                    Approval.subject_type == "order",
+                )
+            ).all()
+        )
+    assert (
+        reviewer.post(
+            f"/approvals/{reviews[cohort_keys[1]]}/decision",
+            data={**form, "decision": "rejected"},
+        ).status_code
+        == 303
+    )
+    assert (
+        reviewer.post(f"/approvals/{reviews[cohort_keys[2]]}/decision", data=form).status_code
+        == 303
+    )
+    old_ambiguous = settings.mock_action_ambiguous
+    try:
+        settings.mock_action_ambiguous = True
+        scan()
+        scan()
+    finally:
+        settings.mock_action_ambiguous = old_ambiguous
+    with sessions() as db:
+        mixed = summarize_synthetic_orders(db, cohort_keys)
+        assert mixed["receipt_outcomes"] == {"processed": 4, "incomplete": 0, "inconsistent": 0}
+        assert mixed["case_outcomes"] == {
+            "mock_success": 1,
+            "rejected": 1,
+            "uncertain": 1,
+            "incomplete": 1,
+            "inconsistent": 0,
+        }
+        assert mixed["approval_revisions"] == 5
+        assert mixed["persisted_execution_attempts"] == 2
+        assert mixed["durations_seconds"]["intake_to_mock_success"]["samples"] == 1
+    print("SYNTHETIC MIXED ORDER EVIDENCE " + json.dumps(mixed, sort_keys=True))
+
+
 def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer_token):
     """Exercise actual HTTP contracts and PostgreSQL state, all provider outcomes synthetic."""
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
@@ -477,6 +679,74 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
                 execution(db, started).state == "ambiguous" and execution(db, started).attempts == 1
             )
             assert db.get(Approval, started).execution_status == "ambiguous"
+        rejected = queue_case("production-rejected")
+        assert (
+            reviewer.post(
+                f"/approvals/{rejected}/decision",
+                data={"decision": "rejected", "csrf_token": reviewer_token},
+            ).status_code
+            == 303
+        )
+        scan()
+        with sessions() as db:
+            assert execution(db, rejected) is None
+            report = summarize_synthetic_support(
+                db,
+                [
+                    "production-identity-test",
+                    "production-uncertain",
+                    "production-transient",
+                    "production-started",
+                    "production-rejected",
+                ],
+            )
+        assert report["case_outcomes"] == {
+            "mock_success": 3,
+            "rejected": 1,
+            "uncertain": 1,
+            "incomplete": 0,
+            "inconsistent": 0,
+        }
+        assert report["durations_seconds"]["queue_to_draft"]["samples"] == 5
+        assert report["durations_seconds"]["request_to_decision"]["samples"] == 6
+        assert report["durations_seconds"]["queue_to_mock_success"]["samples"] == 3
+        print("SYNTHETIC PILOT EVIDENCE " + json.dumps(report, sort_keys=True))
+        # A replacement success cannot hide missing predecessor reconciliation evidence.
+        # Corrupt only the disposable transaction, then roll it back.
+        with sessions() as db:
+            events = list(
+                db.scalars(
+                    select(Audit).where(
+                        Audit.entity_type == "approval",
+                        Audit.entity_id == ambiguous,
+                        Audit.event == "execution_outcome_reconciled",
+                    )
+                )
+            )
+            assert len(events) == 2
+            try:
+                # This verifier deliberately models owner-level corruption to prove
+                # that a missing audit row is detected. The runtime guard remains
+                # authoritative; this test-only change is rolled back immediately.
+                db.execute(
+                    text("ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only")
+                )
+                db.delete(events[0])
+                db.flush()
+                damaged = summarize_synthetic_support(db, ["production-uncertain"])
+                assert damaged["case_outcomes"]["inconsistent"] == 1
+                assert damaged["case_outcomes"]["mock_success"] == 0
+                assert damaged["durations_seconds"]["queue_to_mock_success"]["samples"] == 0
+            finally:
+                db.rollback()
+                db.execute(
+                    text("ALTER TABLE audit_events ENABLE ALWAYS TRIGGER audit_events_append_only")
+                )
+            restored = summarize_synthetic_support(db, ["production-uncertain"])
+            assert restored["case_outcomes"]["mock_success"] == 1
+        print(
+            "PASS: missing reconciliation audit excludes replacement success from cohort evidence"
+        )
         print(
             "PASS: PostgreSQL HTTP recovery: uncertainty blocked, reconciliation idempotent, fresh approval required, due retry only, persisted started attempt fails closed"
         )
@@ -578,8 +848,6 @@ def verify_admin_logout_order(sessions):
 
     with sessions() as db:
         assert original_lookup(db, admin_token) is None
-        from app.models import OperatorAccount
-
         target = db.scalar(
             select(OperatorAccount).where(OperatorAccount.username == "ci-race-target")
         )
@@ -605,10 +873,51 @@ def verify_admin_logout_order(sessions):
     )
 
 
+def verify_account_version_contention(sessions, admin, admin_token):
+    """Two competing browser forms cannot both mutate a reviewed account version."""
+    username = "ci-stale-account"
+    with sessions() as db:
+        manage_account(db, username, "create", role="support", password=PASSWORD)
+        account = db.scalar(select(OperatorAccount).where(OperatorAccount.username == username))
+        observed = db.scalar(select(identity.account_change_version(account.id)))
+        account_id = account.id
+
+    def change(role):
+        with TestClient(main.app, base_url="https://testserver", follow_redirects=False) as client:
+            client.cookies.set("session", admin.cookies.get("session"))
+            response = client.post(
+                f"/operators/{username}",
+                headers={"Accept": "text/html"},
+                data={
+                    "action": "role",
+                    "role": role,
+                    "csrf_token": admin_token,
+                    "observed_version": observed,
+                },
+            )
+            return role, response.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(change, ("reviewer", "auditor")))
+    assert sorted(status for _, status in results) == [303, 409], results
+    winner = next(role for role, status in results if status == 303)
+    with sessions() as db:
+        assert db.get(OperatorAccount, account_id).role == winner
+        events = list(
+            db.scalars(
+                select(Audit).where(
+                    Audit.entity_type == "operator",
+                    Audit.entity_id == account_id,
+                    Audit.event == "operator_account_role",
+                )
+            )
+        )
+        assert len(events) == 1 and events[0].actor == "ci-admin"
+    print("PASS: concurrent stale account forms preserve one authorized role change")
+
+
 def verify_session_expiry_during_lock(sessions):
     """An expiry predicate bound before waiting on a row lock is not sufficient."""
-    from app.models import OperatorSession
-
     with sessions() as db:
         manage_account(db, "ci-expiry-race", "create", role="support", password=PASSWORD)
         _, token, wait = managed_login(db, "ci-expiry-race", PASSWORD, "synthetic-expiry")
@@ -659,15 +968,89 @@ def verify_session_expiry_during_lock(sessions):
     print("PASS: session expiration rechecked after waiting for PostgreSQL session lock")
 
 
+def verify_identity_lock_contention(sessions):
+    """Contention is a retryable outage, not a failed login or authorized mutation."""
+    username = "ci-identity-lock"
+    key = "ci-identity-lock-inquiry"
+    with sessions() as db:
+        manage_account(db, username, "create", role="support", password=PASSWORD)
+        account_id = db.scalar(
+            select(OperatorAccount.id).where(OperatorAccount.username == username)
+        )
+        buckets_before = list(db.scalars(select(LoginBucket.key)))
+    with TestClient(main.app, base_url="https://testserver", follow_redirects=False) as client:
+        login_form = {"username": username, "password": PASSWORD, "csrf_token": token(client)}
+        with sessions() as blocker:
+            blocker.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
+            response = client.post("/login", data=login_form)
+            assert response.status_code == 503 and response.headers["Retry-After"] == "5"
+            with sessions() as db:
+                assert set(db.scalars(select(LoginBucket.key))) == set(buckets_before)
+                assert not db.scalar(
+                    select(OperatorSession).where(OperatorSession.account_id == account_id)
+                )
+            blocker.rollback()
+
+        csrf_token = sign_in(client, username)
+        inquiry = {
+            "csrf_token": csrf_token,
+            "request_key": key,
+            "message": "Synthetic identity contention inquiry",
+        }
+        with sessions() as blocker:
+            blocker.scalar(
+                select(OperatorAccount).where(OperatorAccount.id == account_id).with_for_update()
+            )
+            response = client.post("/support", data=inquiry)
+            assert response.status_code == 503
+            with sessions() as db:
+                assert not db.scalar(select(Case).where(Case.request_key == key))
+            blocker.rollback()
+        assert client.post("/support", data=inquiry).status_code == 303
+        with sessions() as db:
+            assert db.scalar(select(Case).where(Case.request_key == key)).status == "queued"
+        worker = client.post(
+            "/api/n8n/triage-next", headers={"X-N8N-Secret": settings.n8n_webhook_secret}
+        )
+        assert worker.status_code == 200 and worker.json()["status"] == "needs_review"
+        with sessions() as blocker:
+            blocker.scalar(
+                select(OperatorSession)
+                .where(OperatorSession.account_id == account_id)
+                .with_for_update()
+            )
+            assert client.post("/logout", data={"csrf_token": csrf_token}).status_code == 503
+            with sessions() as db:
+                assert db.scalar(
+                    select(OperatorSession).where(OperatorSession.account_id == account_id)
+                )
+            blocker.rollback()
+        assert client.post("/logout", data={"csrf_token": csrf_token}).status_code == 303
+        assert client.get("/").status_code == 401
+        with sessions() as db:
+            assert not db.scalar(
+                select(OperatorSession).where(OperatorSession.account_id == account_id)
+            )
+    print(
+        "PASS: bounded managed identity contention, no failed-login charge or unauthorized mutation"
+    )
+
+
 def run():
     if (
         os.environ.get("POPIFY_CONFIRM_DISPOSABLE") != "1"
         or not settings.managed_identity
         or engine.dialect.name != "postgresql"
         or os.environ.get("POPIFY_ENV") != "production"
+        or settings.shopify_webhook_secret != "synthetic-ci-only-shopify-signature-secret"
+        or settings.shopify_store_domain != "demo.myshopify.com"
+        or settings.llm_mode != "mock"
+        or settings.openai_api_key
+        or settings.shopify_admin_token
+        or settings.allow_external_ai
     ):
         raise RuntimeError(
-            "Requires explicit disposable PostgreSQL and production managed-identity configuration."
+            "Requires disposable PostgreSQL, synthetic signing configuration and mock-only managed identity."
         )
     schema = "production_identity_" + uuid.uuid4().hex
     with engine.begin() as connection:
@@ -787,11 +1170,15 @@ def run():
                 assert execution and execution.state == "succeeded"
             verify_mutation_revocation_order(sessions)
             verify_admin_logout_order(sessions)
+            verify_account_version_contention(sessions, admin, admin_token)
             verify_session_expiry_during_lock(sessions)
+            verify_identity_lock_contention(sessions)
             verify_delivery_batches(sessions)
             verify_support_batches(sessions)
             verify_worker_lock_contention(sessions)
             verify_delayed_scan_contention(sessions)
+            verify_signed_event_contention(sessions)
+            verify_order_pilot(sessions, admin, reviewer, reviewer_token)
             verify_recovery(sessions, admin, support, support_token, reviewer, reviewer_token)
             cookie = reviewer.cookies.get("session")
             assert (

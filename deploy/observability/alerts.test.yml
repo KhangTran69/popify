@@ -1,0 +1,90 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 1m
+
+tests:
+  - name: Missing scrape targets and failed scrapes have separate alerts
+    interval: 1m
+    input_series:
+      - series: 'up{job="unrelated",instance="unrelated:8000"}'
+        values: '1+0x6'
+      - series: 'up{job="popify-api",instance="api:8000"}'
+        values: '_ _ _ 0 0 0 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PopifyApiScrapeMissing
+        exp_alerts:
+          - exp_labels: {job: popify-api, severity: critical}
+            exp_annotations:
+              summary: Prometheus has no scrape target for the PoPify API.
+      - eval_time: 2m
+        alertname: PopifyApiDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PopifyApiScrapeMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PopifyApiDown
+        exp_alerts:
+          - exp_labels: {job: popify-api, instance: 'api:8000', severity: critical}
+            exp_annotations:
+              summary: popify-api has been unreachable for 2 minutes.
+      - eval_time: 6m
+        alertname: PopifyApiDown
+        exp_alerts: []
+
+  - name: A sparse slow acknowledgment fires and an idle window resolves
+    interval: 1m
+    input_series:
+      - series: 'popify_shopify_webhook_acknowledgment_seconds_bucket{job="popify-api",le="0.5"}'
+        values: '0+0x13'
+      - series: 'popify_shopify_webhook_acknowledgment_seconds_count{job="popify-api"}'
+        values: '0 1+0x12'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: PopifyWebhookAcknowledgmentP95High
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PopifyWebhookAcknowledgmentP95High
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: Fewer than 95% of new signed order acknowledgments met the 500 ms API objective in the last 10 minutes.
+      - eval_time: 13m
+        alertname: PopifyWebhookAcknowledgmentP95High
+        exp_alerts: []
+
+  - name: An exact 95 percent success rate meets the objective
+    interval: 1m
+    input_series:
+      - series: 'popify_shopify_webhook_acknowledgment_seconds_bucket{job="popify-api",le="0.5"}'
+        values: '0+19x12'
+      - series: 'popify_shopify_webhook_acknowledgment_seconds_count{job="popify-api"}'
+        values: '0+20x12'
+      - series: 'popify_shopify_webhook_acknowledgment_seconds_bucket{job="unrelated",le="0.5"}'
+        values: '0+0x12'
+      - series: 'popify_shopify_webhook_acknowledgment_seconds_count{job="unrelated"}'
+        values: '0+100x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PopifyWebhookAcknowledgmentP95High
+        exp_alerts: []
+
+  - name: Overdue eligible work alerts without any worker samples
+    interval: 1m
+    input_series:
+      - series: 'popify_queue_oldest_due_seconds{job="popify-api",kind="orders"}'
+        values: '119 120 180 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PopifyEligibleQueueOverdue
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PopifyEligibleQueueOverdue
+        exp_alerts:
+          - exp_labels: {job: popify-api, kind: orders, severity: warning}
+            exp_annotations:
+              summary: Eligible work remains overdue; inspect the queue and worker activity.
+      - eval_time: 3m
+        alertname: PopifyEligibleQueueOverdue
+        exp_alerts: []

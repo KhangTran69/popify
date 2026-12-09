@@ -14,44 +14,40 @@ WORKER_STALE_SECONDS = 180
 
 
 def workflow_activity(db):
+    """Read the latest poll, completion and failure from one database snapshot."""
+    workflows = [(1, "Order intake"), (2, "Support triage"), (3, "Exceptions & actions")]
+    events = ("work_completed", "work_failed", "poll_completed")
+    # Keep the existing latest-by-ID ordering and indexed LIMIT probes, but
+    # collect them in one statement so concurrent polls cannot split the view.
+    latest_ids = [
+        select(Audit.id)
+        .where(
+            Audit.entity_type == "workflow",
+            Audit.entity_id == number,
+            Audit.event == event,
+        )
+        .order_by(Audit.id.desc())
+        .limit(1)
+        .correlate(None)
+        .scalar_subquery()
+        for number, _label in workflows
+        for event in events
+    ]
+    rows = db.scalars(select(Audit).where(or_(*(Audit.id == item for item in latest_ids)))).all()
+    by_event = {(row.entity_id, row.event): row for row in rows}
+    now = utcnow()
     result = []
-    for number, label in [
-        (1, "Order intake"),
-        (2, "Support triage"),
-        (3, "Exceptions & actions"),
-    ]:
-        last = db.scalar(
-            select(Audit)
-            .where(
-                Audit.entity_type == "workflow",
-                Audit.entity_id == number,
-                Audit.event.in_(["work_completed", "work_failed", "poll_completed"]),
-            )
-            .order_by(Audit.id.desc())
-            .limit(1)
-        )
-        success = db.scalar(
-            select(Audit)
-            .where(
-                Audit.entity_type == "workflow",
-                Audit.entity_id == number,
-                Audit.event == "work_completed",
-            )
-            .order_by(Audit.id.desc())
-            .limit(1)
-        )
-        failure = db.scalar(
-            select(Audit)
-            .where(
-                Audit.entity_type == "workflow",
-                Audit.entity_id == number,
-                Audit.event == "work_failed",
-            )
-            .order_by(Audit.id.desc())
-            .limit(1)
+    for number, label in workflows:
+        success = by_event.get((number, "work_completed"))
+        failure = by_event.get((number, "work_failed"))
+        poll = by_event.get((number, "poll_completed"))
+        last = max(
+            (row for row in (success, failure, poll) if row is not None),
+            key=lambda row: row.id,
+            default=None,
         )
         recent = bool(
-            last and (utcnow() - as_utc(last.created_at)).total_seconds() < WORKER_STALE_SECONDS
+            last and 0 <= (now - as_utc(last.created_at)).total_seconds() < WORKER_STALE_SECONDS
         )
         result.append(
             {
@@ -73,10 +69,7 @@ def queue_summary(db):
         (
             "orders",
             Delivery,
-            (Delivery.status == "received")
-            | (
-                (Delivery.status == "failed") & (Delivery.attempts < settings.max_delivery_attempts)
-            ),
+            Delivery.status.in_(["received", "failed"]),
             Delivery.received_at,
             Delivery.status == "exhausted",
         ),

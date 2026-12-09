@@ -10,7 +10,19 @@ QUEUE_WAIT_BUCKETS = (1, 5, 15, 30, 60, 120, 300, 600)
 _queue_wait_buckets: dict[tuple[str, float], int] = {}
 _queue_wait_sums: dict[str, float] = {}
 _queue_wait_counts: dict[str, int] = {}
+WEBHOOK_ACK_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
+_webhook_ack_buckets = dict.fromkeys(WEBHOOK_ACK_BUCKETS, 0)
+_webhook_ack_sum = 0.0
+_webhook_ack_count = 0
 _started_at = time.time()
+_HTTP_METHODS = frozenset(
+    {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
+)
+
+
+def normalized_method(method: str) -> str:
+    """Do not create metric series or log fields from arbitrary request tokens."""
+    return method if method in _HTTP_METHODS else "OTHER"
 
 
 def inc_counter(name: str, value: float = 1.0, **labels: str) -> None:
@@ -29,7 +41,7 @@ def set_gauge(name: str, value: float, **labels: str) -> None:
 def observe_duration(name: str, seconds: float, **labels: str) -> None:
     """Track a summed duration plus its sample count (Prometheus summary style)."""
     inc_counter(name + "_seconds_total", seconds, **labels)
-    inc_counter(name + "_count", 1.0, **labels)
+    inc_counter(name + "_seconds_count", 1.0, **labels)
 
 
 def record_queue_wait(kind: str, seconds: float) -> None:
@@ -42,6 +54,16 @@ def record_queue_wait(kind: str, seconds: float) -> None:
                 _queue_wait_buckets[key] = _queue_wait_buckets.get(key, 0) + 1
         _queue_wait_sums[kind] = _queue_wait_sums.get(kind, 0.0) + seconds
         _queue_wait_counts[kind] = _queue_wait_counts.get(kind, 0) + 1
+
+
+def _record_webhook_acknowledgment(seconds: float) -> None:
+    global _webhook_ack_count, _webhook_ack_sum
+    with _lock:
+        for bound in WEBHOOK_ACK_BUCKETS:
+            if seconds <= bound:
+                _webhook_ack_buckets[bound] += 1
+        _webhook_ack_count += 1
+        _webhook_ack_sum += seconds
 
 
 def _format_labels(label_key: tuple[tuple[str, str], ...]) -> str:
@@ -59,6 +81,9 @@ def render() -> str:
         queue_wait_buckets = dict(_queue_wait_buckets)
         queue_wait_sums = dict(_queue_wait_sums)
         queue_wait_counts = dict(_queue_wait_counts)
+        webhook_ack_buckets = dict(_webhook_ack_buckets)
+        webhook_ack_count = _webhook_ack_count
+        webhook_ack_sum = _webhook_ack_sum
     lines = []
     typed: set[str] = set()
     for kind, series in (("counter", counters), ("gauge", gauges)):
@@ -85,6 +110,13 @@ def render() -> str:
                 f"{queue_wait_sums.get(kind, 0.0):g}"
             )
             lines.append(f'commerceops_queue_wait_seconds_count{{kind="{kind}"}} {count:g}')
+    ack_metric = "popify_shopify_webhook_acknowledgment_seconds"
+    lines.append(f"# TYPE {ack_metric} histogram")
+    for upper_bound, cumulative_count in webhook_ack_buckets.items():
+        lines.append(f'{ack_metric}_bucket{{le="{upper_bound:g}"}} {cumulative_count}')
+    lines.append(f'{ack_metric}_bucket{{le="+Inf"}} {webhook_ack_count}')
+    lines.append(f"{ack_metric}_sum {webhook_ack_sum:.9f}")
+    lines.append(f"{ack_metric}_count {webhook_ack_count}")
     lines.append("# TYPE commerceops_process_uptime_seconds gauge")
     lines.append(f"commerceops_process_uptime_seconds {time.time() - _started_at:.3f}")
     return "\n".join(lines) + "\n"
@@ -92,10 +124,19 @@ def render() -> str:
 
 def record_request(method: str, route: str, status: int, duration_ms: float) -> None:
     """Record one handled HTTP request for the /metrics endpoint."""
+    method = normalized_method(method)
     inc_counter(
         "commerceops_http_requests_total",
         method=method,
         route=route,
         status=str(status),
     )
-    observe_duration("commerceops_http_request_duration", duration_ms / 1000.0, method=method)
+    observe_duration(
+        "commerceops_http_request_duration",
+        duration_ms / 1000.0,
+        method=method,
+        route=route,
+    )
+    if method == "POST" and route == "/webhooks/shopify/orders" and status == 202:
+        # This route returns 202 only after a new signed delivery is committed.
+        _record_webhook_acknowledgment(duration_ms / 1000.0)

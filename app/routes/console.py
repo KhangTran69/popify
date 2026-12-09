@@ -17,7 +17,7 @@ from fastapi import (
 )
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy import String, cast, func, literal, or_, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
@@ -41,7 +41,7 @@ from app.preview_scenarios import (
 )
 from app.privacy import valid_text_fields
 from app.record_journey import load_record_journey, record_guidance
-from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page
+from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page, recovery_union
 from app.routes.deps import (
     admin_operator,
     csrf,
@@ -66,6 +66,7 @@ from app.services import (
     reconcile_approval_execution,
     refresh_approval,
 )
+from app.services.approvals import verified_linked_order
 from app.templating import templates
 
 router = APIRouter()
@@ -302,10 +303,17 @@ def queue_page(
                 "ambiguous",
                 "evidence_changed",
                 "invalid_action",
+                "queued",
+                "started",
+                "disputed",
+                "blocked_prior_outcome",
+                "reconciled_not_executed",
+                "superseded",
                 "scheduled",
                 "eligible",
                 "stale",
                 "uncertain",
+                "blocked",
             ],
         ),
         "deliveries": (
@@ -321,20 +329,15 @@ def queue_page(
     # Dynamic model/state pairs defeat static typing; the section whitelist
     # above guarantees each access below matches the configured model.
     conditions: list[Any] = []
+    now = utcnow()
+    recovery_view = None
     if section == "failures":
+        recovery_view = recovery_union(now)
         conditions.extend(
             [
-                state.in_(
-                    [
-                        "failed",
-                        "retryable",
-                        "exhausted",
-                        "ambiguous",
-                        "evidence_changed",
-                        "invalid_action",
-                    ]
-                ),
-                Approval.replacement_approval_id.is_(None),
+                recovery_view.c.source == "approval",
+                recovery_view.c.record_id == Approval.id,
+                recovery_view.c.category != "pending",
             ]
         )
     if q:
@@ -350,27 +353,27 @@ def queue_page(
                 ]
             )
         )
-    now = utcnow()
-    if section == "failures" and status:
-        if status == "scheduled":
-            conditions.extend([state.in_(["retryable", "queued"]), Approval.next_attempt_at > now])
-        elif status == "eligible":
-            conditions.extend(
-                [
-                    state.in_(["retryable", "queued"]),
-                    or_(Approval.next_attempt_at.is_(None), Approval.next_attempt_at <= now),
-                ]
+    if recovery_view is not None and status:
+        if status in ("scheduled", "eligible", "stale", "uncertain", "blocked"):
+            conditions.append(
+                recovery_view.c.category == ("waiting" if status == "scheduled" else status)
             )
-        elif status == "stale":
-            conditions.append(state == "evidence_changed")
-        elif status == "uncertain":
-            conditions.append(state == "ambiguous")
         else:
-            conditions.append(state == status)
+            conditions.append(recovery_view.c.raw_state == status)
     elif status == "recovery" and section in ("cases", "deliveries"):
-        conditions.append(state.in_(["failed", "exhausted"]))
+        conditions.append(
+            or_(
+                state.in_(["failed", "exhausted"]),
+                state.in_(["queued", "received"]) & (type_cast(Any, model).attempts > 0),
+            )
+        )
     elif status == "scheduled" and section in ("cases", "deliveries"):
-        conditions.extend([state == "failed", type_cast(Any, model).next_attempt_at > now])
+        conditions.extend(
+            [
+                state.in_(["failed", "queued", "received"]),
+                type_cast(Any, model).next_attempt_at > now,
+            ]
+        )
     elif status == "eligible" and section in ("cases", "deliveries"):
         conditions.extend(
             [
@@ -387,14 +390,26 @@ def queue_page(
     pages = max(1, ceil(total / 12))
     page = min(page, pages)
     query = select(model)
-    if section == "cases":
-        query = query.options(selectinload(Case.order))
-    rows = db.scalars(
+    query = (
         query.where(*conditions)
         .order_by(model.id.desc())  # type: ignore[attr-defined]
         .offset((page - 1) * 12)
         .limit(12)
-    ).all()
+    )
+    recovery_states: dict[int, str] = {}
+    if recovery_view is not None:
+        recovered = db.execute(query.add_columns(recovery_view.c.raw_state)).all()
+        rows = [row[0] for row in recovered]
+        recovery_states = {row[0].id: row[1] for row in recovered}
+    else:
+        rows = list(db.scalars(query))
+    # The queue is bounded to twelve records. Use the same identity rule as
+    # approval freshness, rather than treating a historical FK as a match.
+    current_orders = (
+        {row.id: verified_linked_order(db, row) for row in rows if row.order_id}
+        if section == "cases"
+        else {}
+    )
     return templates.TemplateResponse(
         request,
         "queue.html",
@@ -409,6 +424,8 @@ def queue_page(
                 "deliveries": "Delivery queue",
             }.get(section, section.title()),
             "rows": rows,
+            "recovery_states": recovery_states,
+            "current_orders": current_orders,
             "q": q,
             "status": status,
             "options": options,
@@ -424,7 +441,7 @@ def queue_page(
     )
 
 
-def detail_response(kind, record_id, request, actor, db, status_code=200):
+def detail_response(kind, record_id, request, actor, db, status_code=200, decision_error=None):
     model = {"order": Order, "case": Case, "approval": Approval, "delivery": Delivery}[kind]
     entity = db.get(model, record_id)
     if not entity:
@@ -463,7 +480,8 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
     )
     related = journey["related"]
     subject = None
-    current_order = None
+    current_order = verified_linked_order(db, entity) if kind == "case" else None
+    case_order_invalid = bool(kind == "case" and entity.order_id and current_order is None)
     freshness_differences = []
     approval_history = []
     approval_history_total = 0
@@ -487,7 +505,14 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
     if kind == "approval":
         subject = db.get(Order if entity.subject_type == "order" else Case, entity.subject_id)
         current_order = (
-            subject if entity.subject_type == "order" else subject.order if subject else None
+            subject
+            if entity.subject_type == "order"
+            else verified_linked_order(db, subject)
+            if subject
+            else None
+        )
+        case_order_invalid = bool(
+            entity.subject_type == "case" and subject and subject.order_id and current_order is None
         )
         freshness_differences = approval_freshness_differences(db, entity)
         prior_execution = db.scalar(
@@ -628,6 +653,7 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
     preview_run_due = bool(
         kind == "approval"
         and entity.execution_status in ("queued", "retryable")
+        and not (own_action_execution and own_action_execution.state == "started")
         and (not entity.next_attempt_at or as_utc(entity.next_attempt_at) <= utcnow())
     )
     guidance = record_guidance(
@@ -671,6 +697,7 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "preview_run_due": preview_run_due,
             "subject": subject,
             "current_order": current_order,
+            "case_order_invalid": case_order_invalid,
             "freshness_differences": freshness_differences,
             "freshness_comparison": approval_freshness_comparison(db, entity)
             if kind == "approval"
@@ -703,6 +730,7 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
             "ambiguous_execution": ambiguous_execution,
             "own_action_execution": own_action_execution,
             "record_guidance": guidance,
+            "decision_error": decision_error,
             "scenario_id": scenario_id,
             "refresh_supported": refresh_supported,
             "preview_can_demonstrate_blocked": settings.preview_mode
@@ -809,9 +837,31 @@ def approval_decision(
     except LookupError:
         raise HTTPException(404) from None
     except ApprovalEvidenceStale:
-        return detail_response("approval", approval_id, request, actor, db, status_code=409)
+        return detail_response(
+            "approval",
+            approval_id,
+            request,
+            actor,
+            db,
+            status_code=409,
+            decision_error="The evidence changed. Review the current facts before deciding.",
+        )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
+    if decision != approval.status and "text/html" in request.headers.get("accept", ""):
+        db.rollback()
+        return detail_response(
+            "approval",
+            approval_id,
+            request,
+            actor,
+            db,
+            status_code=409,
+            decision_error=(
+                "Your decision was not saved because this approval changed. "
+                "Review the recorded decision and current recovery options."
+            ),
+        )
     if decision == "approved" and approval.status == "approved":
         notify(background, "approvals")
     scenario_id = request.query_params.get("from_scenario")
@@ -861,6 +911,7 @@ def reconcile_approval_route(
     explanation: str = Form(...),
     reference: str = Form(""),
     scenario_id: int | None = Form(None),
+    observed_revision: int = Form(0, ge=0),
     csrf_token: str = Form(...),
     actor=Depends(review_operator),
     db: Session = Depends(get_db),
@@ -877,10 +928,28 @@ def reconcile_approval_route(
             reference,
             actor,
             synthetic=settings.preview_mode,
+            observed_revision=observed_revision,
         )
     except LookupError:
         raise HTTPException(404) from None
     except ValueError as exc:
+        db.rollback()
+        if "text/html" in request.headers.get("accept", ""):
+            suffix, _ = record_navigation(request.query_params, "approval")
+            return templates.TemplateResponse(
+                request,
+                "error.html",
+                {
+                    "request": request,
+                    "actor": actor,
+                    "csrf": csrf(request),
+                    "title": "Review the reconciliation",
+                    "message": str(exc),
+                    "return_href": f"/approvals/{approval_id}{suffix}#approval-actions",
+                    "return_label": "Review current approval",
+                },
+                status_code=409,
+            )
         raise HTTPException(409, str(exc)) from None
     candidate = request.query_params.get("from_scenario") or scenario_id
     if (
@@ -973,8 +1042,7 @@ def retry_case(
     return RedirectResponse(f"/cases/{case.id}{suffix}", 303)
 
 
-@router.get("/support", response_class=HTMLResponse)
-def support_form(request: Request, actor=Depends(support_operator)):
+def support_form_response(request, actor, request_key, *, values=None, errors=None, status=200):
     return templates.TemplateResponse(
         request,
         "support.html",
@@ -984,10 +1052,18 @@ def support_form(request: Request, actor=Depends(support_operator)):
             "csrf": csrf(request),
             "mock": True,
             "llm": settings.llm_mode,
-            "request_key": uuid.uuid4().hex,
+            "request_key": request_key,
+            "values": values or {},
+            "errors": errors or {},
             "title": "New inquiry",
         },
+        status_code=status,
     )
+
+
+@router.get("/support", response_class=HTMLResponse)
+def support_form(request: Request, actor=Depends(support_operator)):
+    return support_form_response(request, actor, uuid.uuid4().hex)
 
 
 @router.post("/support")
@@ -1002,21 +1078,47 @@ def support_submit(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    if (
-        not message.strip()
-        or not valid_text_fields(message, order_ref, email, request_key)
-        or len(message) > 5000
-        or len(order_ref) > 100
-        or len(email) > 320
-        or len(request_key) > 150
+    errors = {}
+    values = {}
+    for name, value, maximum in (
+        ("message", message, 5000),
+        ("order_ref", order_ref, 100),
+        ("email", email, 320),
     ):
+        if len(value) > maximum or not valid_text_fields(value):
+            errors[name] = f"Enter valid text of at most {maximum} characters."
+        else:
+            values[name] = value
+    if not message.strip():
+        errors["message"] = "Enter a customer message."
+    if not request_key.strip() or len(request_key) > 150 or not valid_text_fields(request_key):
+        errors["request_key"] = "This form has an invalid request key. Open a new inquiry."
+    if errors:
+        if "text/html" in request.headers.get("accept", ""):
+            return support_form_response(
+                request,
+                actor,
+                request_key if "request_key" not in errors else "",
+                values=values,
+                errors=errors,
+                status=422,
+            )
         raise HTTPException(422, "Check the inquiry fields")
     try:
         case = queue_support(
             db, message, order_ref or None, email or None, request_key=request_key, actor=actor
         )
     except SupportRequestKeyConflict:
-        raise HTTPException(
-            409, "This request key is already associated with different inquiry details."
-        ) from None
+        db.rollback()
+        detail = "This request key is already associated with different inquiry details."
+        if "text/html" in request.headers.get("accept", ""):
+            return support_form_response(
+                request,
+                actor,
+                request_key,
+                values=values,
+                errors={"request_key": detail},
+                status=409,
+            )
+        raise HTTPException(409, detail) from None
     return RedirectResponse(f"/cases/{case.id}", status_code=303)

@@ -1,6 +1,8 @@
 import os
 import re
 import secrets
+from collections.abc import Mapping
+from ipaddress import ip_network
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -25,7 +27,7 @@ def canonical_shop_domain(value: str) -> str:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
     database_url: str = "sqlite:///./commerceops.db"
     preview_mode: bool = False
     app_secret: str = "local-development-secret-change-me"
@@ -37,6 +39,7 @@ class Settings(BaseSettings):
     operator_session_minutes: int = Field(default=480, ge=15, le=480)
     operator_max_sessions: int = Field(default=5, ge=1, le=5)
     operator_origin: str = ""
+    trusted_proxy_cidrs: str = ""
     allow_external_ai: bool = False
     operator_username: str = "operator"
     operator_password: str = "demo-change-me"
@@ -56,6 +59,34 @@ class Settings(BaseSettings):
     mock_retry_after_seconds: int = Field(default=0, ge=0, le=86400)
     store_policies: dict[str, str] = DEFAULT_STORE_POLICIES.copy()
 
+    @field_validator("n8n_base_url")
+    @classmethod
+    def validate_worker_origin(cls, value):
+        if not value:
+            return ""
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+            valid = (
+                parsed.scheme in ("http", "https")
+                and parsed.hostname
+                and parsed.username is None
+                and parsed.password is None
+                and (port is None or port > 0)
+                and parsed.path in ("", "/")
+                and not parsed.query
+                and not parsed.fragment
+                and not any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+                and "\\" not in value
+                and value
+                in (f"{parsed.scheme}://{parsed.netloc}", f"{parsed.scheme}://{parsed.netloc}/")
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("N8N_BASE_URL must be an HTTP(S) origin without credentials")
+        return value.rstrip("/")
+
     @field_validator("operator_origin")
     @classmethod
     def validate_operator_origin(cls, value):
@@ -70,16 +101,48 @@ class Settings(BaseSettings):
             or parsed.path
             or parsed.query
             or parsed.fragment
-            or any(ch.isspace() for ch in value)
+            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+            or "\\" in value
             or value != "https://" + parsed.netloc
         ):
             raise ValueError("OPERATOR_ORIGIN must be an HTTPS origin without a path")
         # Accessing port also rejects malformed or out-of-range port numbers.
         port = parsed.port
+        if port == 0:
+            raise ValueError("OPERATOR_ORIGIN must use a nonzero HTTPS port")
         host = parsed.hostname
         if ":" in host:
             host = "[" + host + "]"
         return "https://" + host + (f":{port}" if port and port != 443 else "")
+
+    @field_validator("trusted_proxy_cidrs")
+    @classmethod
+    def validate_trusted_proxy_cidrs(cls, value):
+        if not value.strip():
+            return ""
+        parts = [part.strip() for part in value.split(",")]
+        if not 1 <= len(parts) <= 16 or any(not part for part in parts):
+            raise ValueError("TRUSTED_PROXY_CIDRS must contain 1 to 16 CIDR networks")
+        try:
+            networks = [ip_network(part, strict=True) for part in parts]
+        except ValueError:
+            raise ValueError(
+                "TRUSTED_PROXY_CIDRS entries must be canonical CIDR networks"
+            ) from None
+        for version, maximum in ((4, 2**32 - 1), (6, 2**128 - 1)):
+            ranges = sorted(
+                (int(network.network_address), int(network.broadcast_address))
+                for network in networks
+                if network.version == version
+            )
+            covered_through = -1
+            for start, end in ranges:
+                if start > covered_through + 1:
+                    break
+                covered_through = max(covered_through, end)
+            if ranges and ranges[0][0] == 0 and covered_through == maximum:
+                raise ValueError("TRUSTED_PROXY_CIDRS cannot trust every address")
+        return ",".join(str(network) for network in networks)
 
     @field_validator("shopify_store_domain")
     @classmethod
@@ -96,6 +159,62 @@ class Settings(BaseSettings):
         if any(not value.strip() or len(value) > 2000 for value in self.store_policies.values()):
             raise ValueError("Each STORE_POLICIES entry must contain 1 to 2000 characters")
         return self
+
+
+def validate_runtime_configuration(
+    config: Settings, database_dialect: str, environ: Mapping[str, str]
+) -> None:
+    """Check deployment compatibility without opening a database or exposing secrets."""
+    environment = environ.get("POPIFY_ENV", "production").lower()
+    if not config.preview_mode and environment not in {"development", "production"}:
+        raise RuntimeError("POPIFY_ENV must be development or production.")
+    if not config.preview_mode and environment == "production":
+        if not config.managed_identity or database_dialect != "postgresql":
+            raise RuntimeError("Production requires managed operator identity and PostgreSQL.")
+        if config.shopify_webhook_secret and not config.shopify_store_domain:
+            raise RuntimeError("Production Shopify intake requires a store allowlist.")
+        if config.llm_mode == "openai" and not config.allow_external_ai:
+            raise RuntimeError("External AI processing requires explicit configuration approval.")
+        required = {
+            "APP_SECRET": config.app_secret,
+            "N8N_WEBHOOK_SECRET": config.n8n_webhook_secret,
+            "N8N_ENCRYPTION_KEY": environ.get("N8N_ENCRYPTION_KEY", ""),
+        }
+        placeholders = {
+            "local-development-secret-change-me",
+            "change-me-in-real-use",
+            "replace-with-a-random-url-safe-password",
+            "demo-change-me",
+            "local-demo-secret",
+            "replace-with-random-key-before-sharing",
+        }
+        missing = [name for name, value in required.items() if not value or value in placeholders]
+        if missing:
+            raise RuntimeError(
+                "Production requires non-placeholder values for: " + ", ".join(missing)
+            )
+        minimum_lengths = {
+            "APP_SECRET": (config.app_secret, 32),
+            "N8N_WEBHOOK_SECRET": (config.n8n_webhook_secret, 32),
+            "N8N_ENCRYPTION_KEY": (environ.get("N8N_ENCRYPTION_KEY", ""), 32),
+        }
+        weak = [name for name, (value, minimum) in minimum_lengths.items() if len(value) < minimum]
+        if weak:
+            raise RuntimeError("Production values are too short for: " + ", ".join(weak))
+        # Optional integration credentials must not grant access to another trust boundary.
+        credentials = {
+            **required,
+            "SHOPIFY_WEBHOOK_SECRET": config.shopify_webhook_secret,
+            "SHOPIFY_ADMIN_TOKEN": config.shopify_admin_token,
+            "OPENAI_API_KEY": config.openai_api_key,
+        }
+        configured = [value for value in credentials.values() if value]
+        if len(set(configured)) != len(configured):
+            raise RuntimeError(
+                "Production application, worker, encryption and integration credentials must be distinct."
+            )
+        if environ.get("COOKIE_SECURE", "false").lower() != "true":
+            raise RuntimeError("COOKIE_SECURE=true is required in production.")
 
 
 def load_settings():
@@ -117,6 +236,7 @@ def load_settings():
             llm_mode="mock",
             openai_api_key="",
             n8n_base_url="",
+            n8n_dispatch_enabled=False,
             n8n_webhook_secret=secrets.token_urlsafe(32),
             order_delay_hours=48,
             mock_action_failures=0,

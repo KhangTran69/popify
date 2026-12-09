@@ -3,8 +3,11 @@
 import asyncio
 import secrets
 import threading
+from ipaddress import ip_address, ip_network
 
 from starlette.responses import JSONResponse
+
+from app.config import settings
 
 WEBHOOK_BODY_LIMIT = 1_000_000
 FORM_API_BODY_LIMIT = 128 * 1024
@@ -25,6 +28,36 @@ def secure_equal(left: str, right: str) -> bool:
 
 def valid_integration_secret(candidate: str | None, configured: str) -> bool:
     return bool(configured and candidate and secure_equal(candidate, configured))
+
+
+def trusted_client_address(request) -> str:
+    """Return one gateway-observed address, trusting forwarding only from configured proxies."""
+    direct = request.client.host if request.client is not None else "unknown"
+    if not settings.trusted_proxy_cidrs:
+        return direct
+    try:
+        peer = ip_address(direct)
+        trusted = any(
+            peer in ip_network(value, strict=True)
+            for value in settings.trusted_proxy_cidrs.split(",")
+        )
+    except ValueError:
+        return "invalid-client-address"
+    if not trusted:
+        return str(peer)
+    values = request.headers.getlist("x-forwarded-for")
+    if len(values) != 1:
+        return "invalid-forwarded-client"
+    chain = [value.strip() for value in values[0].split(",")]
+    if len(chain) != 1 or not chain[0]:
+        return "invalid-forwarded-client"
+    try:
+        forwarded = ip_address(chain[0])
+    except ValueError:
+        return "invalid-forwarded-client"
+    if forwarded.is_unspecified or forwarded.is_multicast:
+        return "invalid-forwarded-client"
+    return str(forwarded)
 
 
 class RequestBodyLimitMiddleware:

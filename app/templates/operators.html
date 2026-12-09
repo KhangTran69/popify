@@ -3,8 +3,9 @@
 <main id="main" tabindex="-1" class="wrap">
   <div class="headline"><div><div class="eyebrow">ADMINISTRATION / IDENTITY</div><h1>Operator accounts</h1>
     <p class="sub">Review access and revoke sessions. New accounts and password resets are provisioned through the trusted deployment terminal.</p></div></div>
+  {% if error %}<section class="notice error" aria-labelledby="account-error"><h2 id="account-error" tabindex="-1" data-focus-on-load>Account change not saved</h2><p>{{ error }}</p><a href="#account-list">Review current accounts</a></section>{% endif %}
   <section class="panel">
-    <div class="table-scroll"><table><caption class="field-help">Managed single-store operators</caption>
+    <div id="account-list" class="table-scroll" role="region" aria-label="Managed operator accounts" tabindex="0"><table><caption class="field-help">Managed single-store operators</caption>
       <thead><tr><th scope="col">Operator</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col">Active sessions</th><th scope="col">Actions</th></tr></thead>
       <tbody>{% for row in operators %}<tr>
         <td>{{ row.username }}{% if row.username == actor %} (you){% endif %}</td>
@@ -12,6 +13,8 @@
         <td>{% if row.username != actor %}
           <form method="post" action="/operators/{{ row.username }}">
             <input type="hidden" name="csrf_token" value="{{ csrf }}">
+            <input type="hidden" name="observed_version" value="{{ row.change_version }}">
+            <input type="hidden" name="page" value="{{ page }}">
             <label for="role-{{ row.id }}">Role for {{ row.username }}</label>
             <select id="role-{{ row.id }}" name="role">{% for role in roles %}<option value="{{ role }}" {% if role == row.role %}selected{% endif %}>{{ role }}</option>{% endfor %}</select>
             <button class="secondary" name="action" value="role">Change role</button>

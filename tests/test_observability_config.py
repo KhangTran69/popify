@@ -11,8 +11,10 @@ OBS = pathlib.Path(__file__).resolve().parents[1] / "deploy" / "observability"
 
 ALERT_NAMES = [
     "PopifyApiDown",
+    "PopifyApiScrapeMissing",
     "PopifyHttp5xxRatioHigh",
     "PopifyQueueWaitP95High",
+    "PopifyWebhookAcknowledgmentP95High",
     "PopifyDatabaseMetricsUnavailable",
     "PopifyEligibleQueueOverdue",
     "PopifyWorkerAttention",
@@ -27,6 +29,11 @@ EXPECTED_RULES = {
         "for": "2m",
         "severity": "critical",
     },
+    "PopifyApiScrapeMissing": {
+        "expr": 'absent(up{job="popify-api"})',
+        "for": "2m",
+        "severity": "critical",
+    },
     "PopifyHttp5xxRatioHigh": {
         "expr": 'sum(rate(commerceops_http_requests_total{status=~"5.."}[5m])) / sum(rate(commerceops_http_requests_total[5m])) > 0.05',
         "for": "10m",
@@ -36,6 +43,14 @@ EXPECTED_RULES = {
         "expr": "histogram_quantile(0.95, sum(rate(commerceops_queue_wait_seconds_bucket[10m])) by (le, kind)) > 120",
         "for": "10m",
         "severity": "critical",
+    },
+    "PopifyWebhookAcknowledgmentP95High": {
+        "expr": (
+            'round(sum(rate(popify_shopify_webhook_acknowledgment_seconds_bucket{job="popify-api",le="0.5"}[10m])) '
+            '/ sum(rate(popify_shopify_webhook_acknowledgment_seconds_count{job="popify-api"}[10m])), 1e-9) < 0.95'
+        ),
+        "for": "1m",
+        "severity": "warning",
     },
     "PopifyDatabaseMetricsUnavailable": {
         "expr": 'popify_database_metrics_available{job="popify-api"} == 0',

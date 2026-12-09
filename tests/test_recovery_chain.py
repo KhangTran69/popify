@@ -426,6 +426,33 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
         "components": 3,
     }
     assert seen == ["postgres", "n8n", "configuration"]
+
+    # Simulate replacement after the generation check but before decryption.
+    from contextlib import contextmanager
+
+    reader = stack_recovery.private_reader
+    component = stack / "n8n" / "rotated.gpg"
+
+    @contextmanager
+    def substituted(path):
+        if path != component:
+            with reader(path) as opened:
+                yield opened
+            return
+        original = path.read_bytes()
+        private_write(path, b"x" * len(original))
+        try:
+            with reader(path) as opened:
+                yield opened
+        finally:
+            private_write(path, original)
+
+    seen.clear()
+    monkeypatch.setattr(stack_recovery, "private_reader", substituted)
+    with pytest.raises(ValueError, match="verified receipt"):
+        stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=30)
+    assert seen == ["postgres"]
+    monkeypatch.setattr(stack_recovery, "private_reader", reader)
     with pytest.raises(ValueError, match="budget"):
         stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=0)
 
@@ -506,3 +533,106 @@ def test_seal_requires_complete_base_and_wal_receipts_before_publication(tmp_pat
     with pytest.raises(ValueError, match="Required encrypted WAL or custody receipt missing"):
         recovery_chain.seal(root, manifest, **kwargs)
     assert not (root / "catalog.json").exists()
+
+
+def test_recovery_catalog_checks_digest_of_parsed_snapshot(tmp_path, monkeypatch):
+    from scripts import recovery_chain
+
+    root, manifest, _, _ = sample(tmp_path)
+    digest = seal_sample(root, manifest)
+    path = root / "catalog.json"
+    original = path.read_bytes()
+    changed = json.loads(original)
+    changed["target"] = "different_restore_point"
+    loader = recovery_chain.load_private
+
+    def replace_during_read(candidate, limit, **kwargs):
+        if candidate != path:
+            return loader(candidate, limit, **kwargs)
+        private_write(path, json.dumps(changed).encode())
+        try:
+            return loader(candidate, limit, **kwargs)
+        finally:
+            private_write(path, original)
+
+    monkeypatch.setattr(recovery_chain, "load_private", replace_during_read)
+    with pytest.raises(ValueError, match="independent digest"):
+        verify_set(root, digest)
+    assert path.read_bytes() == original
+    monkeypatch.setattr(recovery_chain, "load_private", loader)
+    assert verify_set(root, digest)["target"] == "restore_here"
+
+
+def test_stack_catalog_checks_digest_of_parsed_snapshot(tmp_path, monkeypatch):
+    from scripts import stack_recovery
+
+    root, manifest, destination, _ = sample(tmp_path)
+    for receipt in (root / "wal").glob("*/receipt.json"):
+        data = json.loads(receipt.read_bytes())
+        data["recipient"] = "B" * 40
+        private_write(receipt, json.dumps(data).encode())
+    pg_digest = seal_sample(root, manifest)
+    stack = destination.parent / "stack"
+    stack.mkdir(mode=0o700)
+    replicate(root, stack / "postgres", pg_digest, require_distinct_device=False)
+    digests = {}
+    for name in ("n8n", "configuration"):
+        source = tmp_path / "original" / "rotated.gpg"
+        private_write(source, name.encode())
+        folder = stack / name
+        folder.mkdir(mode=0o700)
+        digests[name] = copy_archive(source, folder, require_distinct_device=False)["sha256"]
+    digest = stack_recovery.seal(
+        stack, pg_digest, digests["n8n"], digests["configuration"], "B" * 40
+    )
+    path = stack / "stack.json"
+    original = path.read_bytes()
+    # Even a semantically equivalent snapshot must match the independently held bytes.
+    changed = json.dumps(json.loads(original), indent=2).encode()
+    loader = stack_recovery.load_private
+
+    def replace_during_read(candidate, limit, **kwargs):
+        if candidate != path:
+            return loader(candidate, limit, **kwargs)
+        private_write(path, changed)
+        try:
+            return loader(candidate, limit, **kwargs)
+        finally:
+            private_write(path, original)
+
+    monkeypatch.setattr(stack_recovery, "load_private", replace_during_read)
+    with pytest.raises(ValueError, match="independent digest"):
+        stack_recovery.verify_stack(stack, digest)
+    monkeypatch.setattr(stack_recovery, "load_private", loader)
+    assert stack_recovery.verify_stack(stack, digest)["postgres_sha256"] == pg_digest
+
+
+def test_postgres_key_check_rejects_transient_ciphertext_replacement(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from scripts import recovery_health
+
+    root, manifest, _, _ = sample(tmp_path)
+    digest = seal_sample(root, manifest)
+    catalog = verify_set(root, digest)
+    keyring = tmp_path / "keyring"
+    keyring.mkdir(mode=0o700)
+    reader = recovery_health.private_reader
+    calls = []
+
+    @contextmanager
+    def substituted(path):
+        original = path.read_bytes()
+        private_write(path, b"x" * len(original))
+        try:
+            with reader(path) as opened:
+                yield opened
+        finally:
+            private_write(path, original)
+
+    monkeypatch.setattr(recovery_health, "private_reader", substituted)
+    monkeypatch.setattr(recovery_health.subprocess, "run", lambda *a, **k: calls.append(a))
+    with pytest.raises(ValueError, match="verified receipt"):
+        recovery_health.check_key_usability(root, catalog, digest, keyring)
+    assert not calls
+    assert verify_set(root, digest) == catalog

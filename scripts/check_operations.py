@@ -19,7 +19,7 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.db import SessionLocal
+from app.db import SessionLocal, configure_monitor_transaction
 from app.operations import operational_snapshot
 from scripts.archive_custody import validate_json_depth
 from scripts.recovery_health import read_status
@@ -465,14 +465,6 @@ def main(argv=None):
             )
         )
         return 2
-
-
-def configure_monitor_transaction(db):
-    """Take one read-only snapshot and bound individual database operations."""
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
-        db.execute(text("SET LOCAL statement_timeout = '5s'"))
-        db.execute(text("SET LOCAL lock_timeout = '2s'"))
 
 
 def add_operational_alert(snapshot, code, severity, message, action):

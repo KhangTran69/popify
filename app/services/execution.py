@@ -1,3 +1,4 @@
+from copy import deepcopy
 from datetime import timedelta
 
 from sqlalchemy import String, cast, exists, func, literal, select
@@ -10,6 +11,7 @@ from app.action_provider import (
     normalize_adapter_result,
 )
 from app.config import settings
+from app.db import bound_worker_lock_wait
 from app.models import (
     ActionExecution,
     Approval,
@@ -66,29 +68,6 @@ def prior_terminal_execution(db, approval):
         )
         .order_by(ActionExecution.id.desc())
     )
-
-
-def execution_reconciliation_history(db, execution_id, page=1):
-    """Return a bounded history page and its total for one execution."""
-    total = (
-        db.scalar(
-            select(func.count())
-            .select_from(ExecutionReconciliation)
-            .where(ExecutionReconciliation.action_execution_id == execution_id)
-        )
-        or 0
-    )
-    pages = max(1, (total + 19) // 20)
-    page = min(max(1, int(page or 1)), pages)
-    rows = db.scalars(
-        select(ExecutionReconciliation)
-        .where(ExecutionReconciliation.action_execution_id == execution_id)
-        .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
-        .offset((page - 1) * 20)
-        .limit(20)
-    ).all()
-    rows.reverse()
-    return rows, total, page, pages
 
 
 def refresh_approval(db, approval_id, actor):
@@ -250,134 +229,38 @@ def queue_approval_retry(db, approval_id, actor):
     return approval
 
 
-def reconcile_approval_execution(
-    db, approval_id, outcome, explanation, reference, actor, synthetic=False
-):
-    """Append an operator assertion without changing the original execution."""
-    outcomes = {"confirmed_completed", "confirmed_not_executed", "still_unknown"}
-    if outcome not in outcomes:
-        raise ValueError("Choose a valid reconciliation outcome")
-    explanation = (explanation or "").strip()
-    reference = (reference or "").strip() or None
-    if len(explanation) < 10 or len(explanation) > 2000:
-        raise ValueError("Provide an explanation between 10 and 2000 characters")
-    if reference and len(reference) > 240:
-        raise ValueError("Supporting reference must be 240 characters or fewer")
-    if outcome in ("confirmed_completed", "confirmed_not_executed") and not reference:
-        raise ValueError("A supporting reference is required for a confirmed outcome")
+ATTEMPT_CHECKPOINT = "Durable mock attempt prepared; terminal result not recorded."
+ATTEMPT_GRACE_SECONDS = 30
 
-    approval = lock_approval_lifecycle(db, approval_id)
-    execution = db.scalar(
-        select(ActionExecution)
-        .where(ActionExecution.idempotency_key == f"approval:{approval.id}")
-        .with_for_update()
-    )
-    if not execution:
-        raise ValueError("No persisted execution is available to reconcile")
-    latest = db.scalar(
-        select(ExecutionReconciliation)
-        .where(ExecutionReconciliation.action_execution_id == execution.id)
-        .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
-        .limit(1)
-    )
-    asserted_outcome = outcome
-    if latest:
-        same_request = (
-            (latest.asserted_outcome or latest.outcome) == outcome
-            and latest.explanation == explanation
-            and latest.reference == reference
-            and latest.actor == actor
-            and latest.synthetic == bool(synthetic)
-        )
-        if same_request:
-            return latest
-    if approval.status != "approved" or execution.state != "ambiguous":
-        raise ValueError("Only an approved ambiguous execution can be reconciled")
-    if approval.execution_status not in (
-        "ambiguous",
-        "disputed",
-        "reconciled_completed",
-        "reconciled_not_executed",
-    ):
-        raise ValueError("This approval is not in a state that supports reconciliation")
 
-    prior_definitive = db.scalar(
-        select(ExecutionReconciliation)
-        .where(
-            ExecutionReconciliation.action_execution_id == execution.id,
-            ExecutionReconciliation.outcome.in_(("confirmed_completed", "confirmed_not_executed")),
-        )
-        .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
-        .limit(1)
+def quarantine_started(db, approval, execution, reason):
+    execution.state = "ambiguous"
+    execution.detail = (
+        "A prior attempt was recorded without a terminal result. Reconcile before any new action."
     )
-    conflict = bool(
-        latest
-        and latest.outcome != "conflicting_evidence"
-        and prior_definitive
-        and prior_definitive.outcome != outcome
-    )
-    if conflict:
-        asserted_outcome = outcome
-        outcome = "conflicting_evidence"
-    revision = (latest.revision + 1) if latest else 1
-
-    correlation_id = (approval.supporting_facts or {}).get(
-        "correlation_id"
-    ) or f"approval:{approval.id}"
-    reconciliation = ExecutionReconciliation(
-        action_execution_id=execution.id,
-        approval_id=approval.id,
-        revision=revision,
-        previous_reconciliation_id=latest.id if latest else None,
-        outcome=outcome,
-        asserted_outcome=asserted_outcome if conflict else None,
-        explanation=explanation,
-        reference=reference,
-        actor=actor,
-        correlation_id=correlation_id,
-        synthetic=bool(synthetic),
-    )
-    db.add(reconciliation)
-    approval.execution_status = {
-        "confirmed_completed": "reconciled_completed",
-        "confirmed_not_executed": "reconciled_not_executed",
-        "still_unknown": "ambiguous",
-        "conflicting_evidence": "disputed",
-    }[outcome]
-    approval.failure_detail = (
-        "Operator recorded the outcome as completed; the original execution remains ambiguous and no provider was queried."
-        if outcome == "confirmed_completed"
-        else "Operator recorded that no execution occurred; a new human approval is required before another mock action."
-        if outcome == "confirmed_not_executed"
-        else f"Conflicting evidence: previous conclusion was {prior_definitive.outcome}; the new assertion is {asserted_outcome}. Keep action recovery blocked until a new supported conclusion is recorded."
-        if outcome == "conflicting_evidence"
-        else "The outcome remains unknown; retries and replacement approvals remain blocked."
-    )
+    execution.updated_at = utcnow()
+    approval.execution_status = "ambiguous"
+    approval.failure_detail = execution.detail
+    approval.next_attempt_at = None
     audit(
         db,
         "approval",
         approval.id,
-        "execution_outcome_reconciled",
-        actor,
-        details={
-            "execution_id": execution.id,
-            "outcome": outcome,
-            "asserted_outcome": asserted_outcome if conflict else None,
-            "revision": revision,
-            "previous_reconciliation_id": latest.id if latest else None,
-            "explanation": explanation,
-            "reference": reference,
-            "original_execution_state": execution.state,
-            "synthetic": bool(synthetic),
-        },
-        correlation_id=correlation_id,
+        "action_execution_ambiguous",
+        details={"reason": reason, "attempt": execution.attempts},
+        correlation_id=(approval.supporting_facts or {}).get("correlation_id"),
     )
-    db.commit()
-    return reconciliation
+    db.flush()
 
 
-def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
-    """Run an approved mock action; ``mock_outcome`` is preview-only injection."""
+def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=False):
+    """Run a mock action; scheduled workers persist a checkpoint before invocation.
+
+    The preview callback intentionally remains atomic with its local decision.
+    No production provider implementation is registered by this protocol.
+    """
+    if durable:
+        bound_worker_lock_wait(db)
     approval = lock_approval_lifecycle(db, approval.id)
     if approval.status != "approved":
         raise PermissionError("operator approval is required")
@@ -407,8 +290,22 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
     lock_approval_sources(db, approval)
     key = f"approval:{approval.id}"
     execution = db.scalar(
-        select(ActionExecution).where(ActionExecution.idempotency_key == key).with_for_update()
+        select(ActionExecution)
+        .where(ActionExecution.idempotency_key == key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
+    if execution and execution.state == "started":
+        if (
+            durable
+            and execution.detail == ATTEMPT_CHECKPOINT
+            and approval.next_attempt_at
+            and as_utc(approval.next_attempt_at) > utcnow()
+        ):
+            # Never take over another worker's prepared attempt.
+            return
+        quarantine_started(db, approval, execution, "persisted_started_attempt")
+        return
     if execution and (
         execution.proposed_action not in (None, approval.proposed_action)
         or execution.evidence_hash not in (None, approval.evidence_hash)
@@ -422,23 +319,6 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
             "action_execution_contract_mismatch",
             details={"action": approval.proposed_action},
             correlation_id=approval.supporting_facts.get("correlation_id"),
-        )
-        db.flush()
-        return
-    if execution and execution.state == "started":
-        execution.state = "ambiguous"
-        execution.detail = "A prior attempt was recorded without a terminal result. Reconcile before any new action."
-        execution.updated_at = utcnow()
-        approval.execution_status = "ambiguous"
-        approval.failure_detail = execution.detail
-        approval.next_attempt_at = None
-        audit(
-            db,
-            "approval",
-            approval.id,
-            "action_execution_ambiguous",
-            details={"reason": "persisted_started_attempt"},
-            correlation_id=(approval.supporting_facts or {}).get("correlation_id"),
         )
         db.flush()
         return
@@ -519,6 +399,29 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         return
     if approval.next_attempt_at and as_utc(approval.next_attempt_at) > utcnow():
         return
+    if (
+        approval.execution_status == "retryable"
+        and execution
+        and execution.state == "retryable"
+        and execution.attempts >= settings.max_action_attempts
+    ):
+        # A reduced automatic retry budget must also apply to persisted retries.
+        # An explicit operator requeue uses "queued" and permits one new attempt.
+        execution.state = "exhausted"
+        execution.updated_at = utcnow()
+        approval.execution_status = "exhausted"
+        approval.failure_detail = execution.detail
+        approval.next_attempt_at = None
+        audit(
+            db,
+            "approval",
+            approval.id,
+            "action_execution_exhausted",
+            details={"attempt": execution.attempts, "reason": "retry_budget_reached"},
+            correlation_id=approval.supporting_facts.get("correlation_id"),
+        )
+        db.flush()
+        return
     if not execution:
         execution = ActionExecution(
             idempotency_key=key,
@@ -529,9 +432,10 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         )
         db.add(execution)
         db.flush()
-    elif execution:
+    else:
         execution.proposed_action = approval.proposed_action
         execution.evidence_hash = approval.evidence_hash
+    execution.state = "started"
     execution.attempts += 1
     approval.attempts = execution.attempts
     request = ActionRequest(
@@ -539,11 +443,63 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None):
         subject_type=approval.subject_type,
         subject_id=approval.subject_id,
         action_name=approval.proposed_action,
-        reviewed_evidence=dict(approval.supporting_facts or {}),
+        reviewed_evidence=deepcopy(approval.supporting_facts or {}),
         evidence_hash=approval.evidence_hash,
         idempotency_key=key,
         attempt=execution.attempts,
     )
+    if durable:
+        approval_id = approval.id
+        execution.detail = ATTEMPT_CHECKPOINT
+        execution.updated_at = utcnow()
+        approval.next_attempt_at = utcnow() + timedelta(seconds=ATTEMPT_GRACE_SECONDS)
+        audit(
+            db,
+            "approval",
+            approval_id,
+            "action_attempt_prepared",
+            details={
+                "attempt": request.attempt,
+                "action": request.action_name,
+                "evidence_hash": request.evidence_hash,
+            },
+            correlation_id=approval.supporting_facts.get("correlation_id"),
+        )
+        # A lost process or failed result commit must not erase the attempt.
+        db.commit()
+        bound_worker_lock_wait(db)
+        approval = lock_approval_lifecycle(db, approval_id)
+        lock_approval_sources(db, approval)
+        execution = db.scalar(
+            select(ActionExecution)
+            .where(ActionExecution.idempotency_key == key)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if (
+            not execution
+            or execution.state != "started"
+            or execution.attempts != request.attempt
+            or execution.detail != ATTEMPT_CHECKPOINT
+        ):
+            return
+        if (
+            approval.status != "approved"
+            or approval.execution_status not in ("queued", "retryable")
+            or approval.replacement_approval_id
+            or approval.attempts != request.attempt
+            or (approval.kind, approval.subject_type, approval.proposed_action) != request.action
+            or approval.subject_id != request.subject_id
+            or execution.proposed_action != request.action_name
+            or execution.evidence_hash != request.evidence_hash
+            or approval.evidence_hash != request.evidence_hash
+            or not approval.next_attempt_at
+            or as_utc(approval.next_attempt_at) <= utcnow()
+            or services_api.approval_freshness_differences(db, approval)
+            or prior_terminal_execution(db, approval)
+        ):
+            quarantine_started(db, approval, execution, "prepared_attempt_no_longer_eligible")
+            return
     outcome_adapter = adapter if adapter is not None else MockActionAdapter(outcome=mock_outcome)
     result = normalize_adapter_result(outcome_adapter, request)
     execution.state = result.state

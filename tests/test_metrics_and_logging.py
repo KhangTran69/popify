@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.db import get_db
-from app.metrics import render, set_gauge
+from app.metrics import record_request, render, set_gauge
 
 
 def override_no_db():
@@ -68,3 +68,51 @@ def test_queue_wait_clamps_clock_skew_to_zero():
     body = render()
     assert 'commerceops_queue_wait_seconds_bucket{kind="clock-skew-test",le="1"} 1' in body
     assert 'commerceops_queue_wait_seconds_sum{kind="clock-skew-test"} 0' in body
+
+
+def test_http_method_labels_are_bounded_and_do_not_leak_request_tokens():
+    client = TestClient(main.app, raise_server_exceptions=False)
+    for method in ("SYNTHETIC-UNRECOGNIZED-ONE", "SYNTHETIC-UNRECOGNIZED-TWO"):
+        assert client.request(method, "/live").status_code == 405
+    body = client.get("/metrics").text
+    assert 'method="OTHER"' in body
+    assert "SYNTHETIC-UNRECOGNIZED" not in body
+
+
+def test_request_duration_samples_retain_the_bounded_route_label():
+    duration_prefix = (
+        "commerceops_http_request_duration_seconds_count"
+        '{method="POST",route="/api/n8n/process-next"} '
+    )
+    request_prefix = (
+        'commerceops_http_requests_total{method="POST",route="/api/n8n/process-next",status="200"} '
+    )
+
+    def sample_value(body, prefix):
+        line = next(
+            (line for line in body.splitlines() if line.startswith(prefix)),
+            None,
+        )
+        if line is None:
+            return 0.0
+        return float(line.removeprefix(prefix))
+
+    before = render()
+    record_request("POST", "/api/n8n/process-next", 200, 12)
+    after = render()
+    assert sample_value(after, duration_prefix) == (sample_value(before, duration_prefix) + 1)
+    assert sample_value(after, request_prefix) == sample_value(before, request_prefix) + 1
+
+
+def test_webhook_histogram_separates_the_500_millisecond_boundary():
+    def bucket(limit):
+        prefix = f'popify_shopify_webhook_acknowledgment_seconds_bucket{{le="{limit}"}} '
+        line = next(line for line in render().splitlines() if line.startswith(prefix))
+        return int(line.removeprefix(prefix))
+
+    on_time, one_second = bucket("0.5"), bucket("1")
+    record_request("POST", "/webhooks/shopify/orders", 202, 500)
+    record_request("POST", "/webhooks/shopify/orders", 202, 500.01)
+    record_request("POST", "/api/support", 202, 1)
+    assert bucket("0.5") == on_time + 1
+    assert bucket("1") == one_second + 2

@@ -6,6 +6,7 @@
     <div><div class="eyebrow">{{ kind|upper }} RECORD · MOCK MODE</div><h1>{{ title }}</h1><p class="sub">Recorded facts, human decisions, and a traceable outcome.</p></div>
     <button class="secondary" type="button" data-refresh-page>Refresh status ↻</button>
   </div>
+  {% if decision_error %}<section class="notice error" aria-labelledby="decision-error"><h2 id="decision-error" tabindex="-1" data-focus-on-load>Decision not saved</h2><p>{{ decision_error }}</p><a href="#approval-actions">Review current decision and recovery</a></section>{% endif %}
   <section class="notice {{ record_guidance.tone }} record-guidance" aria-labelledby="record-guidance-title">
     <span class="eyebrow">CURRENT STATE · PERSISTED RECORD</span>
     <h2 id="record-guidance-title">{{ record_guidance.state }}</h2>
@@ -13,7 +14,7 @@
   </section>
   {% if kind == 'approval' %}<nav aria-label="Approval page shortcuts" class="record-shortcuts"><a href="#record-details">Review facts</a><a href="#approval-actions">Decision and recovery</a><a href="#operational-journey">Saved history</a></nav>{% endif %}
   <div class="detailgrid">
-    <section class="box" id="record-details" aria-label="Record details">
+    <section class="box" id="record-details" tabindex="-1" aria-label="Record details">
       <h2>Record details</h2>
       {% if kind == 'order' %}
         <dl class="facts">
@@ -29,10 +30,11 @@
         <dl class="facts">
           <dt>Status</dt><dd><span class="pill">{{ entity.status.replace('_', ' ') }}</span></dd>
           <dt>Category</dt><dd>{{ 'Awaiting classification' if entity.status == 'queued' else entity.category.replace('_', ' ') ~ ' · ' ~ entity.confidence ~ '% confidence' }}</dd>
-          <dt>Matched order</dt><dd>{% if entity.order %}<a href="/orders/{{ entity.order_id }}{{ detail_query }}">{{ entity.order.order_number }} ↗</a>{% else %}{{ 'Pending verification' if entity.status == 'queued' else 'No matching order' }}{% endif %}</dd>
+          <dt>Matched order</dt><dd>{% if current_order %}<a href="/orders/{{ current_order.id }}{{ detail_query }}">{{ current_order.order_number }} ↗</a>{% elif case_order_invalid %}No longer verified{% else %}{{ 'Pending verification' if entity.status == 'queued' else 'No matching order' }}{% endif %}</dd>
         </dl>
         <h3>Customer message</h3><div class="message">{{ entity.message }}</div>
-        <h3>Draft response</h3><div class="draft">{{ entity.draft or 'Queued for triage. Refresh after the next n8n run.' }}</div>
+        {% if case_order_invalid %}<div class="notice warn" role="status"><strong>Order match is no longer verified.</strong><p>The saved draft is historical. Review current inquiry facts before using it.</p></div>{% endif %}
+        <h3>{{ 'Historical draft response' if case_order_invalid else 'Draft response' }}</h3><div class="draft">{{ entity.draft or 'Queued for triage. Refresh after the next n8n run.' }}</div>
         <p class="field-help">Draft only. Any completed response is a mock action.</p>
         {% if entity.missing_info %}<div class="notice warn"><strong>Review needed</strong><p>{{ entity.missing_info }}</p></div>{% endif %}
         {% if entity.failure_detail and entity.execution_status not in ['evidence_changed', 'invalid_action'] %}<div class="notice error">{{ entity.failure_detail }}</div>{% endif %}
@@ -105,7 +107,7 @@
               {% if facts.get('hours_threshold') is not none %}<dt>Delay threshold</dt><dd>{{ facts.hours_threshold }} hours</dd>{% endif %}
             {% endif %}
           </dl>
-          {% if current_order %}<p class="field-help">Current order state: {{ current_order.fulfillment_status }} · {{ current_order.currency }} {{ current_order.total }}. <a href="/orders/{{ current_order.id }}{{ detail_query }}">Open current order ↗</a></p>{% endif %}
+          {% if current_order %}<p class="field-help">Current order state: {{ current_order.fulfillment_status }} · {{ current_order.currency }} {{ current_order.total }}. <a href="/orders/{{ current_order.id }}{{ detail_query }}">Open current order ↗</a></p>{% elif case_order_invalid %}<p class="notice warn" role="status">Order match is no longer verified. The recorded order context above is historical.</p>{% endif %}
           {% if not facts.get('order_fulfillment_status') %}<p class="field-help">Full order state was not captured in this older approval. Check the current order separately.</p>{% endif %}
         </div>
         {% if entity.kind == 'support' or entity.subject_type == 'case' %}
@@ -122,7 +124,7 @@
         {% if entity.subject_type == 'order' %}{% set known = known + ['created_at', 'hours_threshold'] %}{% endif %}
         {% for key, value in facts.items() if key not in known %}<div class="fact"><strong>{{ key.replace('_', ' ').capitalize() }}</strong><div>{{ value }}</div></div>{% endfor %}
         {% if entity.failure_detail and entity.execution_status == 'ambiguous' and reconciliation %}<div class="notice warn">{{ entity.failure_detail }}</div>{% elif entity.failure_detail and not (reconciliation or entity.execution_status in ['reconciled_completed', 'reconciled_not_executed', 'blocked_prior_outcome']) %}<div class="notice error">{{ entity.failure_detail }}</div>{% endif %}
-        <div id="approval-actions">
+        <div id="approval-actions" tabindex="-1">
         {% if entity.status == 'pending' %}
           <div class="decision"><p>{% if preview_can_demonstrate_blocked %}This synthetic action has no registered adapter. Approving records the decision and demonstrates the execution block; no action will run. Rejecting closes the request.{% elif preview_mode %}Approve to run the local mock adapter and save its result in the disposable database. Reject to close this request without running it. Workflow execution is disabled in preview.{% else %}Approving queues this mock action for n8n. Rejecting closes this request without executing it.{% endif %}</p>
             {% if request.state.operator_role in ["admin", "reviewer"] %}<form method="post" action="/approvals/{{ entity.id }}/decision{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}">{% if (refresh_supported or preview_can_demonstrate_blocked) and not freshness_differences %}<button name="decision" value="approved">{{ 'Approve to demonstrate block' if preview_can_demonstrate_blocked else 'Approve mock action' }}</button>{% else %}<span class="field-help">Approval is disabled until the evidence and action can be verified.</span>{% endif %} <button class="secondary" name="decision" value="rejected">Reject</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}
@@ -131,6 +133,8 @@
           <div class="notice">No decision was recorded for this revision. Use the linked replacement to review current facts.</div>
         {% elif entity.status == 'rejected' %}
           {% if own_action_execution %}<div class="notice error">Rejected by {{ entity.actor or 'operator' }}, but execution #{{ own_action_execution.id }} is also recorded as {{ own_action_execution.state }}. Investigate this inconsistent outcome.</div>{% else %}<div class="notice">Rejected by {{ entity.actor or 'operator' }}. No mock action will run for this approval.</div>{% endif %}
+        {% elif own_action_execution and own_action_execution.state == 'started' %}
+          <div class="notice warn" role="status"><strong>Execution outcome not recorded</strong><p>An attempt is recorded, but no terminal outcome is available. Wait for the worker to finish or quarantine the attempt. Retrying is blocked.</p></div>
         {% elif entity.status == 'approved' and entity.execution_status in ['failed', 'retryable', 'exhausted', 'queued'] %}
           <div class="notice warn"><strong>{% if entity.execution_status == 'exhausted' %}Automatic retry budget used{% elif entity.execution_status == 'queued' %}Recovery attempt queued{% else %}Action needs another attempt{% endif %}</strong><p>{{ retry_guidance(entity.next_attempt_at) }} {% if entity.next_attempt_at %}Next eligible: {{ entity.next_attempt_at|utc }}.{% endif %}</p></div>
           {% if preview_mode and preview_run_due %}{% if request.state.operator_role == "admin" and demo_enabled %}<form method="post" action="/approvals/{{ entity.id }}/preview-run{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Run due local mock attempt</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}{% elif preview_mode and entity.execution_status == 'queued' %}<p class="field-help">The attempt remains queued until its recorded retry deadline.</p>{% elif entity.execution_status in ['failed', 'exhausted'] %}{% if request.state.operator_role in ["admin", "reviewer"] %}<form method="post" action="/approvals/{{ entity.id }}/retry{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Queue action retry</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}{% endif %}
@@ -154,11 +158,12 @@
               {% if request.state.operator_role in ["admin", "reviewer"] %}<form class="reconciliation-form" method="post" action="/approvals/{{ entity.id }}/reconcile{{ detail_query }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf }}">
                 {% if scenario_id %}<input type="hidden" name="scenario_id" value="{{ scenario_id }}">{% endif %}
+                <input type="hidden" name="observed_revision" value="{{ reconciliation.revision if reconciliation else 0 }}">
                 <label for="reconcile-outcome">New operator conclusion</label>
                 <select id="reconcile-outcome" name="outcome" required><option value="still_unknown">Still unknown · keep recovery blocked</option><option value="confirmed_completed">Confirmed completed · close recovery</option><option value="confirmed_not_executed">Confirmed not executed · require a fresh approval</option></select>
                 <label for="reconcile-explanation">Evidence and explanation</label><textarea id="reconcile-explanation" name="explanation" minlength="10" maxlength="2000" required aria-describedby="reconcile-help"></textarea>
                 <label for="reconcile-reference">Supporting reference</label><input id="reconcile-reference" name="reference" maxlength="240" aria-describedby="reconcile-help">
-                <p id="reconcile-help" class="field-help">A definite conclusion requires a reference. New assertions are appended to history; the reference is stored as supplied and is not externally verified.</p>
+                <p id="reconcile-help" class="field-help">A definite conclusion requires a reference. Review the current assertion before resolving conflicting evidence. Repeated old assertions cannot change the current conclusion. New assertions are appended to history; the reference is stored as supplied and is not externally verified.</p>
                 <button>Append reconciliation</button>
               </form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}
           {% else %}<div class="notice error"><strong>Outcome uncertain · retry blocked</strong><p>No ambiguous execution record exists to reconcile. A maintainer must inspect the audit history; do not create a replacement or retry.</p></div>{% endif %}
@@ -185,7 +190,7 @@
       {% if approval_revision_rows|length > 1 %}<div id="approval-revisions" class="related revision-history"><h3>Approval revision history · {{ approval_history_total + 1 }} total</h3>{% for row in approval_revision_rows %}{% set a = row.approval %}<article><a href="/approvals/{{ a.id }}{{ detail_query }}">Revision {{ a.revision }} · {{ a.proposed_action.replace('_', ' ') }} ↗</a><span>{{ a.status }} · {{ a.execution_status }} · {{ a.attempts }} attempts</span><small>Decision: {{ a.actor or 'Not decided' }} · {{ a.decision_at|utc }}</small>{% if row.replaced_from %}<small>Replaces revision of approval #{{ row.replaced_from }}</small>{% endif %}{% if row.replacement_event %}<small>Replacement reason: {{ row.replacement_event.details.get('differences', [])|join('; ') or 'Evidence was refreshed' }} · {{ row.replacement_event.actor }} · {{ row.replacement_event.created_at|utc }}</small>{% endif %}{% if a.replacement_approval_id %}<small>Replaced by approval #{{ a.replacement_approval_id }}</small>{% endif %}</article>{% endfor %}{% if approval_history_pages > 1 %}<nav class="pagination" aria-label="Approval revision history pages">{% if approval_history_page > 1 %}<a href="{{ detail_query }}{% if detail_query %}&amp;{% else %}?{% endif %}revision_page={{ approval_history_page - 1 }}">More recent revisions</a>{% endif %}<span>Page {{ approval_history_page }} of {{ approval_history_pages }}{% if latest_approval %} · Current revision #{{ latest_approval.revision }} is linked above{% endif %}</span>{% if approval_history_page < approval_history_pages %}<a href="{{ detail_query }}{% if detail_query %}&amp;{% else %}?{% endif %}revision_page={{ approval_history_page + 1 }}">Older revisions</a>{% endif %}</nav>{% endif %}</div>{% endif %}
       {% if related_total %}<div id="related-approvals" class="related"><h3>Related approvals · {{ related_total }} total</h3>{% for a in related %}<a href="/approvals/{{ a.id }}{{ detail_query }}">#{{ a.id }} · {{ a.proposed_action.replace('_', ' ') }} <span>{{ a.status }} →</span></a>{% endfor %}{% if related_pages > 1 %}<nav class="pagination" aria-label="Related approval pages">{% if related_page > 1 %}<a href="{{ detail_query }}{% if detail_query %}&amp;{% else %}?{% endif %}related_page={{ related_page - 1 }}">Newer approvals</a>{% endif %}<span>Page {{ related_page }} of {{ related_pages }}</span>{% if related_page < related_pages %}<a href="{{ detail_query }}{% if detail_query %}&amp;{% else %}?{% endif %}related_page={{ related_page + 1 }}">Older approvals</a>{% endif %}</nav>{% endif %}</div>{% endif %}
     </section>
-    <section class="box" id="operational-journey"><div class="panelhead timeline-heading"><div><h2>Operational journey</h2><p>Readable history across this record, related decisions, and persisted mock outcomes. Latest events first.</p></div><span class="count">{{ journey_total }}</span></div>
+    <section class="box" id="operational-journey" tabindex="-1"><div class="panelhead timeline-heading"><div><h2>Operational journey</h2><p>Readable history across this record, related decisions, and persisted mock outcomes. Latest events first.</p></div><span class="count">{{ journey_total }}</span></div>
       {% include '_journey_entries.html' %}
       {% if journey_pages > 1 %}<nav class="pagination" aria-label="Operational journey pages">{% if journey_page > 1 %}<a href="{{ detail_query }}{% if detail_query %}&amp;{% else %}?{% endif %}journey_page={{ journey_page - 1 }}">Newer events</a>{% endif %}<span>Page {{ journey_page }} of {{ journey_pages }}</span>{% if journey_page < journey_pages %}<a href="{{ detail_query }}{% if detail_query %}&amp;{% else %}?{% endif %}journey_page={{ journey_page + 1 }}">Older events</a>{% endif %}</nav>{% endif %}
     </section>

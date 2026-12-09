@@ -1,9 +1,11 @@
 import re
 
 from app import main
+from app.config import settings
 from app.db import get_db
 from app.observability import _line
 from tests.conftest import client, override_db
+from tests.workflows_common import sig
 
 
 def test_ready_reports_database_readiness():
@@ -22,6 +24,37 @@ def test_metrics_is_content_free_and_parseable():
             name, _, value = line.rpartition(" ")
             assert re.fullmatch(r"[-+]?\d+(\.\d+)?", value), line
     assert "@" not in response.text and "example.test" not in response.text
+
+
+def test_webhook_acknowledgment_histogram_counts_only_new_durable_intake(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    raw = b'{"id":42,"name":"#ACK","email":"ack@example.test"}'
+    headers = {
+        "X-Shopify-Hmac-SHA256": sig(raw),
+        "X-Shopify-Webhook-Id": "synthetic-ack-histogram",
+        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+    }
+
+    def histogram():
+        prefix = "popify_shopify_webhook_acknowledgment_seconds_"
+        samples = {}
+        for line in client.get("/metrics").text.splitlines():
+            if line.startswith(prefix):
+                key, value = line.removeprefix(prefix).rsplit(" ", 1)
+                samples[key] = float(value)
+        return samples
+
+    before = histogram()
+    assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 202
+    accepted = histogram()
+    assert accepted['bucket{le="+Inf"}'] == before['bucket{le="+Inf"}'] + 1
+    assert accepted["count"] == before["count"] + 1
+    assert accepted["sum"] > before["sum"]
+
+    assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 200
+    invalid = {**headers, "X-Shopify-Hmac-SHA256": "invalid-signature"}
+    assert client.post("/webhooks/shopify/orders", content=raw, headers=invalid).status_code == 401
+    assert histogram() == accepted
 
 
 def test_ready_reports_503_when_database_unavailable():

@@ -26,4 +26,20 @@ Use the existing `python -m scripts.verify local`, `postgres`, `reviewer` and `d
 
 Managed identities and authorization, readiness and operational status, a logical backup/restore drill, payload minimization, retention inventory, browser checks and measured indexing are implemented in this branch. Remaining gates include external alerting and deployed ingress verification, approved retention/deletion policy, encrypted offsite backups with an agreed RPO/RTO, manual accessibility review and representative end-to-end queue measurements. See OPERATIONS.md. Preserve current n8n orchestration, PostgreSQL state and evidence-bound human approval. The measured one-minute single-item order schedule exceeded the proposed queue p95 in a low-rate synthetic workload. The order and mock support schedules initially requested three items with independent transactions. The measured 36-item overload exposed order queue growth; both schedules now request up to five, retaining existing API limits and per-item transactions. External AI remains single-item. The 2895765 run verified both 120-second queue gates in the 12-pair synthetic workload; overload and merchant workload evidence are separate. In-process API latency does not establish end-to-end capacity.
 
-Keep a monthly maintenance/risk review and quarterly restore/accessibility/capacity checkpoint. A read-only or mock-action pilot can precede a live provider integration. External credentials, infrastructure expenditure, actual customer records and production deployment are separate prerequisites; no live actions are enabled by this change.
+Keep a monthly maintenance/risk review and quarterly restore/accessibility/capacity checkpoint. The [roadmap risk register](ROADMAP_RISKS.md) records the current evidence, open risks and prioritized backlog. A read-only or mock-action pilot can precede a live provider integration. External credentials, infrastructure expenditure, actual customer records and production deployment are separate prerequisites; no live actions are enabled by this change.
+
+## Original program decision gates (recovered project record)
+
+The November 2026–May 2028 program keeps the FastAPI/PostgreSQL/n8n modular monolith, the original seven continue/defer/cancel decision gates, and the original evidence and authorization requirements. This summary records their dependencies; it is not a replacement for any more detailed original criteria.
+
+| Decision gate | Evidence required before advancing |
+| --- | --- |
+| M1 — December 2026 | Baseline, risk register and prioritized backlog |
+| M3 — February 2027 | Security and identity, backend authorization and negative tests, reproducible regression and verified restore objectives |
+| M6 — May 2027 | Secure HTTPS staging and rollback, zero critical security findings, Shopify development-store replay and stale-event checks, accessible operator workflows, failure recovery and representative measured workloads |
+| M9 — August 2027 | Authorized controlled merchant pilot, approved privacy and retention, measured reliability and feedback |
+| M12 — November 2027 | Measured business value and commercialization decision |
+| M15 — February 2028 | Stabilization and evidence-based expansion reassessment |
+| M18 — May 2028 | Sustainable operation, ownership and maintenance |
+
+The current repository gates include an 85% coverage floor (stricter than the earlier 84% floor), 500 ms p95 acknowledgment, and 120-second normal queue p95; the pre-existing synthetic overload and mixed regression criteria also remain unchanged. Synthetic CI evidence does not replace independently reviewed security, manual accessibility, real offsite custody, deployed recovery objectives, authorized sandbox credentials or merchant-pilot evidence. Keep mock-only execution and durable polling while completing independently actionable technical prerequisites.

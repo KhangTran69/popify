@@ -3,17 +3,17 @@ import logging
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import bound_worker_lock_wait
-from app.integrations import generate_support_content
+from app.db import bound_transaction_lock_wait, bound_worker_lock_wait
+from app.integrations import external_classifier_allowed, generate_support_content
 from app.metrics import record_queue_wait
-from app.models import Case, Order, utcnow
-from app.services.approvals import create_approval
+from app.models import Case, utcnow
+from app.services.approvals import create_approval, find_matching_order
 from app.services.common import as_utc, audit
 from app.services.execution import retry_delay
 
@@ -27,22 +27,9 @@ class SupportRequestKeyConflict(ValueError):
 def create_support_case(
     db: Session, message: str, order_ref: str | None, email: str | None, case=None
 ):
-    order = None
-    if order_ref and email:
-        matches = list(
-            db.scalars(
-                select(Order)
-                .where(
-                    (Order.order_number == order_ref) | (Order.external_id == order_ref),
-                    func.lower(Order.email) == email.strip().lower(),
-                    Order.shop_domain == (settings.shopify_store_domain or "demo.myshopify.com"),
-                )
-                .limit(2)
-            )
-        )
-        # A reference can match one external ID and another display number.
-        # Never disclose facts or bind an approval to an arbitrary match.
-        order = matches[0] if len(matches) == 1 else None
+    order = find_matching_order(
+        db, order_ref, email, shop=settings.shopify_store_domain or "demo.myshopify.com"
+    )
     category, confidence = classify(message)
     facts_text = (
         f"Order {order.order_number} is {order.fulfillment_status}; total {order.currency} {order.total}."
@@ -52,7 +39,7 @@ def create_support_case(
     policies = settings.store_policies
     draft = f"Thanks for contacting us. {facts_text} {policies[category]}"
     missing = ""
-    if settings.llm_mode == "openai" and settings.openai_api_key:
+    if external_classifier_allowed():
         try:
             category, confidence, draft, missing = generate_support_content(
                 message, facts_text, policies
@@ -139,6 +126,7 @@ def classify(text):
 
 
 def queue_support(db, message, order_ref, email, request_key=None, *, actor="system"):
+    bound_transaction_lock_wait(db)
     key = request_key or str(uuid.uuid4())
     existing = db.scalar(select(Case).where(Case.request_key == key))
     if existing:
@@ -182,15 +170,15 @@ def _same_support_request(case, message, order_ref, email):
 def process_support(db, case):
     case_id = case.id
     attempts_before = case.attempts
-    if attempts_before == 0 and case.created_at is not None:
-        record_queue_wait(
-            "support",
-            max(0.0, (utcnow() - as_utc(case.created_at)).total_seconds()),
-        )
+    first_wait = (
+        (utcnow() - as_utc(case.created_at)).total_seconds()
+        if attempts_before == 0 and case.created_at is not None
+        else None
+    )
     case.attempts += 1
     try:
         bound_worker_lock_wait(db)
-        return create_support_case(db, case.message, case.order_ref, case.customer_email, case=case)
+        case = create_support_case(db, case.message, case.order_ref, case.customer_email, case=case)
     except (OperationalError, DatabaseTimeout):
         db.rollback()
         raise
@@ -217,4 +205,6 @@ def process_support(db, case):
             correlation_id=case.correlation_id,
         )
         db.commit()
-        return case
+    if first_wait is not None:
+        record_queue_wait("support", first_wait)
+    return case

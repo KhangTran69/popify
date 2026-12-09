@@ -27,9 +27,10 @@ RECOVERY_PRIORITY = {
 }
 
 
-def _approval_category(now, prior_terminal, inconsistent):
+def _approval_category(now, prior_terminal, inconsistent, started):
     return case(
         (inconsistent, "blocked"),
+        (started, "uncertain"),
         (Approval.execution_status.in_(["ambiguous", "disputed"]), "uncertain"),
         (
             Approval.execution_status.in_(
@@ -58,6 +59,7 @@ def recovery_union(now=None):
     now = now or utcnow()
     prior_revision = aliased(Approval)
     own_execution = aliased(ActionExecution)
+    started = own_execution.state == "started"
     inconsistent = or_(
         (Approval.status == "rejected") & own_execution.id.is_not(None),
         (Approval.execution_status == "succeeded")
@@ -116,6 +118,10 @@ def recovery_union(now=None):
                     ),
                 ),
                 (
+                    started,
+                    literal("An attempt checkpoint has no terminal outcome; do not retry."),
+                ),
+                (
                     Approval.execution_status.in_(["ambiguous", "disputed"]),
                     func.coalesce(
                         Approval.failure_detail, literal("The execution outcome needs review")
@@ -131,11 +137,11 @@ def recovery_union(now=None):
                     Approval.failure_detail, literal("Human decision or action recovery required")
                 ),
             ).label("reason"),
-            Approval.execution_status.label("raw_state"),
+            case((started, "started"), else_=Approval.execution_status).label("raw_state"),
             Approval.attempts.label("attempts"),
             Approval.next_attempt_at.label("next_attempt_at"),
             Approval.created_at.label("occurred_at"),
-            _approval_category(now, has_prior_terminal, inconsistent).label("category"),
+            _approval_category(now, has_prior_terminal, inconsistent, started).label("category"),
             has_prior_terminal.label("prior_terminal"),
             inconsistent.label("inconsistent"),
         )
@@ -147,10 +153,12 @@ def recovery_union(now=None):
             or_(
                 Approval.replacement_approval_id.is_(None),
                 Approval.execution_status.in_(["ambiguous", "disputed"]),
+                started,
                 inconsistent,
             ),
             or_(
                 Approval.status == "pending",
+                started,
                 Approval.execution_status.in_(
                     [
                         "failed",
@@ -279,7 +287,11 @@ def recovery_item(row):
             "eligible": "Open the record and queue or run the retry",
             "exhausted": "Inspect attempts and authorize manual recovery",
             "stale": "Compare current facts and check replacement eligibility",
-            "uncertain": "Reconcile the outcome; retry remains blocked",
+            "uncertain": (
+                "Wait for the worker to finish or quarantine this attempt; do not retry"
+                if row["raw_state"] == "started"
+                else "Reconcile the outcome; retry remains blocked"
+            ),
             "blocked": (
                 "Investigate conflicting persisted outcome records"
                 if row["inconsistent"]

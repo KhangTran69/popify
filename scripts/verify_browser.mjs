@@ -16,12 +16,13 @@ const child = spawn(process.env.PYTHON || "python", ["-m", "scripts.preview", "-
 });
 const report = [];
 const fatal = new Set(["button-name", "label", "link-name", "aria-valid-attr", "aria-valid-attr-value",
-  "duplicate-id-aria", "html-has-lang", "document-title", "landmark-one-main", "color-contrast", "link-in-text-block"]);
+  "duplicate-id-aria", "html-has-lang", "document-title", "landmark-one-main", "color-contrast",
+  "link-in-text-block", "target-size"]);
 let browser;
 async function scan(page, name) {
   await page.addScriptTag({ path: axePath });
   const result = await page.evaluate(async () => window.axe.run({
-    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] }
+    runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] }
   }));
   const violations = result.violations.map(v => ({
     id: v.id, impact: v.impact, description: v.description, targets: v.nodes.map(n => n.target)
@@ -48,10 +49,50 @@ try {
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => document.activeElement.id), "main");
   await scan(page, "login");
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await page.getByRole("heading", { level: 1, name: "Welcome back" }).isVisible());
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.getByLabel("Username").fill("preview");
   await page.getByLabel("Password").fill("preview-only");
   await Promise.all([page.waitForURL(base + "/"), page.getByRole("button", { name: "Sign in to workspace" }).click()]);
   await scan(page, "dashboard");
+  // Exercise the real guided run and native refresh checkbox in the synthetic preview.
+  const csrf = await page.locator('form[action="/logout"] input[name="csrf_token"]').inputValue();
+  const started = await page.request.post(base + "/demo/start", {
+    form: { csrf_token: csrf }, maxRedirects: 0
+  });
+  assert.equal(started.status(), 303);
+  const guidedUrl = new URL(started.headers().location, base).href;
+  await page.goto(guidedUrl);
+  const toggle = page.getByRole("checkbox", { name: "Automatically refresh while no control has focus" });
+  await toggle.waitFor({ state: "visible" });
+  assert.equal(await toggle.isChecked(), false);
+  let reloads = 0;
+  const countReload = frame => { if (frame === page.mainFrame()) reloads++; };
+  page.on("framenavigated", countReload);
+  await pause(5500);
+  assert.equal(reloads, 0, "Manual refresh should not interrupt reading");
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.evaluate(el => el.blur());
+  await page.waitForNavigation({ timeout: 15000 });
+  await toggle.waitFor({ state: "visible" });
+  assert.equal(await toggle.isChecked(), true);
+  await toggle.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await toggle.isChecked(), false);
+  await Promise.all([
+    page.waitForNavigation(),
+    page.getByRole("link", { name: "Refresh status" }).click()
+  ]);
+  await toggle.waitFor({ state: "visible" });
+  assert.equal(await toggle.isChecked(), false);
+  page.off("framenavigated", countReload);
+  await scan(page, "manual-refresh-guided-run");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await scan(page, "mobile-manual-refresh-guided-run");
+  await page.setViewportSize({ width: 1280, height: 900 });
   for (const route of ["/recovery", "/operations", "/queues/orders", "/queues/cases", "/queues/approvals", "/support", "/demo"]) {
     await page.goto(base + route);
     await scan(page, route);
@@ -61,6 +102,8 @@ try {
   await scan(page, "pending-scenario");
   await page.getByRole("link", { name: "Review pending decision" }).click();
   await scan(page, "approval");
+  await page.getByRole("link", { name: "Decision and recovery" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "approval-actions");
   await Promise.all([page.waitForURL(scenario), page.getByRole("button", { name: "Approve mock action" }).click()]);
   assert(await page.getByText(/mock action completed|mock execution completed|successfully completed|persisted mock|scenario complete/i).count() > 0,
          "Expected completed mock outcome in scenario");
@@ -68,8 +111,17 @@ try {
   await scan(page, "mobile-scenario");
   await page.goto(base + "/recovery");
   await scan(page, "mobile-recovery");
+  assert.equal(await page.locator('nav[aria-label="Recovery categories"] [aria-current="page"]').count(), 1);
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2),
          "Recovery page has horizontal overflow at mobile width");
+  await page.goto(base + "/operations");
+  await scan(page, "mobile-operations");
+  const queue = page.getByRole("region", { name: "Queue health" });
+  await queue.focus();
+  assert(await queue.evaluate(el => document.activeElement === el));
+  assert(await queue.evaluate(el => el.scrollWidth > el.clientWidth), "Expected scrollable mobile queue table");
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.activeElement.scrollLeft > 0);
   console.log("PASS: Chromium keyboard navigation, login, representative pages, mock approval and mobile recovery");
 } finally {
   writeFileSync(process.env.POPIFY_ACCESSIBILITY_REPORT || "accessibility-report.json", JSON.stringify(report, null, 2));

@@ -125,3 +125,49 @@ def test_pending_review_and_persisted_attempt_alerts(monkeypatch):
         assert alerts["human_review_overdue"]["severity"] == "warning"
         assert "synthetic-started" not in str(snapshot)
     engine.dispose()
+
+
+def test_worker_activity_is_one_snapshot_and_future_poll_is_not_healthy():
+    from sqlalchemy import event
+
+    from app.operations import workflow_activity
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    now = utcnow()
+    with Session(engine) as db:
+        for number, name, age in (
+            (1, "work_completed", 120),
+            (1, "work_failed", 60),
+            (1, "poll_completed", 0),
+            (2, "poll_completed", -3600),
+            (4, "work_failed", 0),
+        ):
+            db.add(
+                Audit(
+                    entity_type="workflow",
+                    entity_id=number,
+                    event=name,
+                    correlation_id="synthetic",
+                    created_at=now - timedelta(seconds=age),
+                )
+            )
+        db.commit()
+        statements = []
+
+        def record(_conn, _cursor, statement, _params, _context, _many):
+            statements.append(statement)
+
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            workers = workflow_activity(db)
+            assert workers[0]["last"].event == "poll_completed"
+            assert workers[0]["success"].event == "work_completed"
+            assert workers[0]["failure"].event == "work_failed"
+            assert workers[0]["recent"]
+            assert not workers[1]["recent"]
+            assert workers[2]["last"] is None
+            assert len(statements) == 1
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+    engine.dispose()

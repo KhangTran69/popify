@@ -88,7 +88,7 @@ def unique_json(raw):
     return json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid)
 
 
-def load_private(path, limit):
+def load_private(path, limit, *, expected_sha256=None):
     with private_reader(path) as (source, before):
         if before.st_size > limit:
             raise ValueError("Recovery metadata exceeds size bound")
@@ -97,6 +97,8 @@ def load_private(path, limit):
             before
         ):
             raise ValueError("Recovery metadata changed")
+    if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("Recovery metadata differs from independent digest")
     try:
         return validate_json_depth(unique_json(raw))
     except RecursionError:
@@ -475,15 +477,15 @@ def verify_set(root, expected_digest):
     root = Path(root)
     private_dir(root)
     path = root / "catalog.json"
-    if not valid_digest(expected_digest) or read_digest(path)["sha256"] != expected_digest:
+    if not valid_digest(expected_digest):
         raise ValueError("Recovery catalog differs from independent digest")
-    catalog = validate_catalog(load_private(path, MAX_CATALOG))
+    catalog = validate_catalog(load_private(path, MAX_CATALOG, expected_sha256=expected_digest))
     if verify(root / "base.gpg", catalog["base"]["sha256"]) != catalog["base"]:
         raise ValueError("Base backup receipt mismatch")
     for entry in catalog["wal"]:
         if inspect_entry(root / "wal", entry["name"]) != entry:
             raise ValueError("WAL receipt mismatch")
-    if read_digest(path)["sha256"] != expected_digest:
+    if read_digest(path, maximum_bytes=MAX_CATALOG)["sha256"] != expected_digest:
         raise ValueError("Recovery catalog changed")
     return catalog
 
