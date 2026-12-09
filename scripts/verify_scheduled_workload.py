@@ -26,6 +26,7 @@ from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, 
 from app.services import as_utc
 from scripts.arrival_dispatch import MAX_PARALLELISM, execute_arrivals
 from scripts.arrival_plan import arrival_summary, checked_timings, load_plan
+from scripts.arrival_replay import simultaneous_pair, validate_order_pair, validate_support_pair
 from scripts.benchmark import percentile_ms
 
 # orders, order interval, deadline, independent support count and interval.
@@ -37,7 +38,7 @@ PROFILES = {
 }
 
 
-def signed_order(client, key, *, delayed=False):
+def signed_order(client, key, *, delayed=False, duplicate_race=False, replay_timings=None):
     now = utcnow()
     payload = {
         "id": key,
@@ -56,6 +57,13 @@ def signed_order(client, key, *, delayed=False):
         "X-Shopify-Shop-Domain": "demo.myshopify.com",
         "X-Shopify-Topic": "orders/create",
     }
+    if duplicate_race:
+        pair = simultaneous_pair(
+            lambda: client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+        )
+        accepted_ms, duplicate_ms = validate_order_pair(pair)
+        replay_timings.append(duplicate_ms)
+        return accepted_ms
     started = time.monotonic()
     response = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
     latency = (time.monotonic() - started) * 1000
@@ -65,7 +73,7 @@ def signed_order(client, key, *, delayed=False):
     return latency
 
 
-def submit_support(client, key, *, paired):
+def submit_support(client, key, *, paired, duplicate_race=False):
     body = {
         "message": "Where is my order?" if paired else "My item arrived damaged",
         "order_ref": "#" + key if paired else None,
@@ -73,12 +81,17 @@ def submit_support(client, key, *, paired):
         "request_key": key,
     }
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
-    started = time.monotonic()
-    response = client.post("/api/support", json=body, headers=headers)
-    latency = (time.monotonic() - started) * 1000
-    assert response.status_code == 202, response.status_code
-    replay = client.post("/api/support", json=body, headers=headers)
-    assert replay.status_code == 202 and replay.json()["case_id"] == response.json()["case_id"]
+    if duplicate_race:
+        latency = validate_support_pair(
+            simultaneous_pair(lambda: client.post("/api/support", json=body, headers=headers))
+        )
+    else:
+        started = time.monotonic()
+        response = client.post("/api/support", json=body, headers=headers)
+        latency = (time.monotonic() - started) * 1000
+        assert response.status_code == 202, response.status_code
+        replay = client.post("/api/support", json=body, headers=headers)
+        assert replay.status_code == 202 and replay.json()["case_id"] == response.json()["case_id"]
     if not paired:
         conflict = client.post(
             "/api/support", json={**body, "message": "Changed inquiry"}, headers=headers
@@ -95,11 +108,14 @@ def run():
     mode.add_argument("--arrival-plan", help="local identifier-free synthetic arrival offsets")
     parser.add_argument("--expect-dispatch", action="store_true")
     parser.add_argument("--arrival-parallelism", type=int, default=1)
+    parser.add_argument("--duplicate-race", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.arrival_parallelism <= MAX_PARALLELISM or (
         args.arrival_parallelism != 1 and not args.arrival_plan
     ):
         parser.error("Concurrent arrivals require a bounded disposable custom plan")
+    if args.duplicate_race and (not args.arrival_plan or args.arrival_parallelism > 2):
+        parser.error("Duplicate races require a disposable plan and at most two arrival tasks")
     args.profile = "custom" if args.arrival_plan else args.profile or "steady"
     if args.arrival_plan:
         try:
@@ -136,6 +152,7 @@ def run():
     independent_keys = [f"{prefix}-independent-{i}" for i in range(independent_count)]
     independent_submitted, independent_wait = set(), {}
     support_ack = []
+    duplicate_ack = []
     actual_order_offsets, actual_independent_offsets = [], []
     peak_concurrent_arrivals = 0
     last_support_submission = None
@@ -153,12 +170,29 @@ def run():
         while time.monotonic() - start < deadline:
             elapsed = time.monotonic() - start
             due = [
-                ("orders", key, partial(signed_order, client, key, delayed=(i == 0)))
+                (
+                    "orders",
+                    key,
+                    partial(
+                        signed_order,
+                        client,
+                        key,
+                        delayed=(i == 0),
+                        duplicate_race=args.duplicate_race,
+                        replay_timings=duplicate_ack,
+                    ),
+                )
                 for i, key in enumerate(keys)
                 if key not in submitted and elapsed >= order_offsets[i]
             ]
             due.extend(
-                ("support", key, partial(submit_support, client, key, paired=False))
+                (
+                    "support",
+                    key,
+                    partial(
+                        submit_support, client, key, paired=False, duplicate_race=args.duplicate_race
+                    ),
+                )
                 for i, key in enumerate(independent_keys)
                 if key not in independent_submitted and elapsed >= support_offsets[i]
             )
@@ -275,7 +309,9 @@ def run():
                             as_utc(events[0].created_at) - as_utc(case.created_at)
                         ).total_seconds()
             for key in ready_for_support:
-                support_ack.append(submit_support(client, key, paired=True))
+                support_ack.append(
+                    submit_support(client, key, paired=True, duplicate_race=args.duplicate_race)
+                )
                 inquiries.add(key)
                 last_support_submission = time.monotonic()
             pending_support = (
@@ -400,6 +436,9 @@ def run():
 
     checked_timings(ack)
     checked_timings(support_ack)
+    if args.duplicate_race:
+        assert len(duplicate_ack) == count
+        checked_timings(duplicate_ack)
     ordered_starts = args.arrival_parallelism == 1
     arrivals = {
         "orders": arrival_summary(
@@ -433,6 +472,12 @@ def run():
                 "elapsed_seconds": round(elapsed, 3),
                 "arrival_schedule_observations": arrivals,
                 "configured_arrival_parallelism": args.arrival_parallelism,
+                "simultaneous_duplicate_requests": args.duplicate_race,
+                "duplicate_order_ack_ms": (
+                    {"samples": len(duplicate_ack), "p95": percentile_ms(duplicate_ack, 0.95)}
+                    if duplicate_ack
+                    else None
+                ),
                 "peak_concurrent_arrival_tasks": peak_concurrent_arrivals,
                 "combined_completions_per_minute": round(
                     (2 * count + len(independent_keys)) * 60 / elapsed, 3
