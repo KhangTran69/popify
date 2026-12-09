@@ -1,0 +1,22 @@
+{
+  "scope": "synthetic",
+  "measurement_basis": "estimate",
+  "period_days": 30,
+  "currency": "PHP",
+  "expenses_minor_units": {
+    "hosting": 100000,
+    "backup_and_storage": 25000,
+    "monitoring_and_alerting": 15000,
+    "support_tools": 0,
+    "labor": 200000,
+    "other": null
+  },
+  "maintenance_minutes": {
+    "routine_operations": 480,
+    "incident_response": null,
+    "releases_and_upgrades": 180,
+    "reviews_and_rehearsals": 240
+  },
+  "budget_minor_units": 400000,
+  "available_maintenance_minutes": 1200
+}
