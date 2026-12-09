@@ -13,6 +13,7 @@ services:
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
       POPIFY_ENV: production
+      PRIVATE_MOCK_STAGING: "true"
       MANAGED_IDENTITY: "true"
       COOKIE_SECURE: "true"
       OPERATOR_ORIGIN: "${POPIFY_STAGING_OPERATOR_ORIGIN:-https://localhost:8444}"

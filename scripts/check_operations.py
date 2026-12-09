@@ -26,6 +26,7 @@ from scripts.audit_health import read_status as read_audit_health
 from scripts.recovery_health import read_status
 from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.recovery_retention import read_health as read_retention_health
+from scripts.runtime_role import verify_current_runtime_role
 from scripts.stack_health import read_status as read_stack_health
 
 
@@ -423,6 +424,7 @@ def main(argv=None):
         "--stack-health-file", help="private aggregate full-stack recovery health receipt"
     )
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
+    parser.add_argument("--require-runtime-grants", action="store_true")
     parser.add_argument("--require-recovery-key-check", action="store_true")
     parser.add_argument("--require-stack-key-check", action="store_true")
     parser.add_argument("--require-stack-point-witness", action="store_true")
@@ -798,6 +800,20 @@ def add_audit_health(snapshot, path, maximum_age, now):
         )
 
 
+def check_runtime_grants(db, snapshot):
+    try:
+        with db.begin_nested():
+            verify_current_runtime_role(db.connection())
+    except (SQLAlchemyError, RuntimeError, ValueError):
+        add_operational_alert(
+            snapshot,
+            "runtime_grants_unverified",
+            "critical",
+            "Required restricted database grant verification failed.",
+            "Review the authenticated runtime login and approved grant contract independently.",
+        )
+
+
 def collect_and_publish(args):
     try:
         with SessionLocal() as db:
@@ -818,6 +834,8 @@ def collect_and_publish(args):
                         "Required WAL archive status unavailable.",
                         "Check database connectivity and archive status permissions.",
                     )
+            if args.require_runtime_grants:
+                check_runtime_grants(db, snapshot)
     except Exception:  # noqa: BLE001 - preserve alerts on any unavailable snapshot
         snapshot = {
             "status": "unavailable",
@@ -868,6 +886,8 @@ def collect_and_publish(args):
         preserve_alerts(snapshot, AUDIT_CODES)
     if not args.require_wal_archive:
         preserve_alerts(snapshot, WAL_CODES)
+    if not args.require_runtime_grants:
+        preserve_alerts(snapshot, ("runtime_grants_unverified",))
     if args.state_file or args.outbox_file:
         try:
             if args.outbox_file:

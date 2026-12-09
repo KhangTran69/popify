@@ -81,6 +81,7 @@ def verify_composed_environment(env, values, runtime_url):
         assert variables[key] == values[key]
     for key, expected in (
         ("POPIFY_ENV", "production"),
+        ("PRIVATE_MOCK_STAGING", "true"),
         ("MANAGED_IDENTITY", "true"),
         ("COOKIE_SECURE", "true"),
         ("LLM_MODE", "mock"),
@@ -108,7 +109,7 @@ from app.config import settings
 from app.db import engine
 from sqlalchemy.exc import DBAPIError
 
-assert settings.require_restricted_runtime
+assert settings.require_restricted_runtime and settings.private_mock_staging
 assert settings.managed_identity and settings.llm_mode == "mock"
 assert not settings.allow_external_ai
 assert not any(key in os.environ for key in ("POSTGRES_PASSWORD", "POSTGRES_USER", "POSTGRES_DB"))

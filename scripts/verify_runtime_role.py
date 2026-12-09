@@ -17,10 +17,11 @@ from sqlalchemy.orm import sessionmaker
 
 from app import main
 from app.config import settings
-from app.db import engine, get_db
+from app.db import configure_monitor_transaction, engine, get_db
 from app.identity import manage_account
 from app.models import ActionExecution, Approval, Case, Order, utcnow
 from app.schema import ledger_is_current
+from scripts import check_operations
 from scripts.migrate import migrate
 from scripts.runtime_role import configure_runtime_role
 
@@ -150,6 +151,47 @@ def verify_managed_journey(runtime):
             assert approval.actor == "runtime-reviewer" and approval.status == "approved"
             assert len(executions) == 1 and executions[0].state == "succeeded"
     print("PASS: restricted login supports real managed HTTP intake, review and mock execution.")
+
+
+def verify_readiness_drift(owner, runtime, schema, role):
+    sessions = sessionmaker(runtime)
+
+    def override():
+        with sessions() as db:
+            yield db
+
+    with (
+        patch.object(main, "engine", runtime),
+        patch.object(settings, "require_restricted_runtime", True),
+        patch.dict(main.app.dependency_overrides, {get_db: override}),
+        TestClient(main.app, base_url="https://testserver") as client,
+    ):
+        assert client.get("/ready").status_code == 200
+        with owner.begin() as connection:
+            connection.exec_driver_sql(
+                f'GRANT UPDATE (actor) ON "{schema}".audit_events TO "{role}"'
+            )
+        try:
+            assert client.get("/live").status_code == 200
+            response = client.get("/ready")
+            assert response.status_code == 503 and response.json() == {"status": "not_ready"}
+            snapshot = {"status": "healthy", "alerts": []}
+            with sessions() as db:
+                configure_monitor_transaction(db)
+                check_operations.check_runtime_grants(db, snapshot)
+            assert [item["code"] for item in snapshot["alerts"]] == ["runtime_grants_unverified"]
+        finally:
+            with owner.begin() as connection:
+                connection.exec_driver_sql(
+                    f'REVOKE UPDATE (actor) ON "{schema}".audit_events FROM "{role}"'
+                )
+        assert client.get("/ready").status_code == 200
+        recovered = {"status": "healthy", "alerts": []}
+        with sessions() as db:
+            configure_monitor_transaction(db)
+            check_operations.check_runtime_grants(db, recovered)
+        assert not recovered["alerts"]
+    print("PASS: restricted readiness and monitor detect grant drift and verified recovery.")
 
 
 def verify_restricted_startup_denied(target):
@@ -304,6 +346,7 @@ def run():
                     f'REVOKE UPDATE (actor) ON "{schema}".audit_events FROM "{role}"'
                 )
         verify_managed_journey(runtime)
+        verify_readiness_drift(owner, runtime, schema, role)
         print("PASS: restricted API startup rejects migration ownership and excess grants.")
     finally:
         runtime.dispose()
