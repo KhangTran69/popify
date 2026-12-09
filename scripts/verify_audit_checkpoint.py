@@ -30,6 +30,7 @@ def verify_audit_checkpoint(target):
     after = capture(target, key)
     report = compare(key, before, after)
     assert report["status"] == "verified" and report["additional_rows"] == 1
+
     # The owner can bypass table guards; use only the disposable schema and
     # only this synthetic row. Restore the original actor in finally.
     def set_actor(actor):
