@@ -107,7 +107,9 @@ def queue_summary(db):
                 func.count().filter(pending, due, invalid_time),
             ).select_from(model)
         ).one()
-        total, oldest, due_count, oldest_due, exhausted_count, next_due, invalid, invalid_due = counts
+        total, oldest, due_count, oldest_due, exhausted_count, next_due, invalid, invalid_due = (
+            counts
+        )
         result[label] = {
             "queued": total,
             "invalid_timestamps": invalid,

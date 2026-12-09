@@ -225,7 +225,11 @@ def test_invalid_pending_timestamps_do_not_mask_valid_waits_or_resolve_alerts():
         assert queues["actions"]["oldest_due_seconds"] is None
         assert queues["support"]["invalid_timestamps"] == 0
         codes = {item["code"] for item in snapshot["alerts"]}
-        assert {"orders_overdue", "orders_invalid_timestamps", "actions_invalid_timestamps"} <= codes
+        assert {
+            "orders_overdue",
+            "orders_invalid_timestamps",
+            "actions_invalid_timestamps",
+        } <= codes
         assert all(code in REMOTE_SEVERITIES for code in codes)
         state, events = alert_transitions({"actions_overdue": 100}, snapshot, 200, 900)
         assert state["actions_overdue"] == 100
