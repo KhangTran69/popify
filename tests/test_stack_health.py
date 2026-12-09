@@ -353,3 +353,48 @@ def test_required_stack_key_and_point_preserve_known_failure(tmp_path):
     )
     state, events = check_operations.alert_transitions(state, recovered, 1000, 900)
     assert not state and all(item["transition"] == "resolved" for item in events)
+
+
+def test_measured_rehearsal_required_does_not_accept_legacy_or_synthetic(tmp_path, monkeypatch):
+    primary, second, directory, keyring, digest, rehearsal = make_env(tmp_path)
+    monkeypatch.setattr(stack_health, "verify_stack", lambda *args: {"synthetic": True})
+    monkeypatch.setattr(stack_health, "verify_stack_keys", lambda *args, **kwargs: {})
+    path = directory / "status.json"
+    options = {
+        "maximum_rehearsal_age": 60,
+        "now": 1000,
+        "keyring": keyring,
+        "require_distinct_device": False,
+    }
+    args = (path, primary, second, digest, rehearsal)
+    stack_health.publish(*args, **options)
+    legacy = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(legacy, path, 60, 1000, require_measured_rehearsal=True)
+    assert [a["code"] for a in legacy["alerts"]] == ["stack_rehearsal_failed"]
+    store(
+        rehearsal,
+        {
+            "version": 2,
+            "catalog_sha256": digest,
+            "scope": "synthetic",
+            "last_verified_epoch": 900,
+            "loss_epoch": 950,
+            "restored_epoch": 1000,
+            "status": "passed",
+        },
+    )
+    unavailable = stack_health.publish(*args, **options, require_measured_rehearsal=True)
+    assert unavailable["rehearsal_scope"] == "unavailable"
+    verified = stack_health.publish(
+        *args, **options, require_measured_rehearsal=True, allow_synthetic_point=True
+    )
+    assert verified["rehearsal_scope"] == "synthetic" and verified["rehearsal"] == "passed"
+    ordinary = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(ordinary, path, 60, 1000, require_measured_rehearsal=True)
+    assert [a["code"] for a in ordinary["alerts"]] == ["stack_rehearsal_failed"]
+    disposable = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(
+        disposable, path, 60, 1000, require_measured_rehearsal=True, allow_synthetic=True
+    )
+    assert not disposable["alerts"]
+    assert digest not in path.read_text()

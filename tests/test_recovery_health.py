@@ -343,3 +343,73 @@ def test_required_key_check_distinguishes_legacy_receipt_from_verified(tmp_path)
     recovered = snapshot()
     check_operations.add_recovery_health(recovered, path, 60, 1000, require_key=True)
     assert not recovered["alerts"]
+
+
+@pytest.mark.parametrize(
+    "point_age,outage,expected",
+    [
+        (86400, 14400, "passed"),
+        (86401, 14400, "failed"),
+        (86400, 14401, "failed"),
+    ],
+)
+def test_measured_rehearsal_enforces_existing_objectives(tmp_path, point_age, outage, expected):
+    path = tmp_path / "rehearsal.json"
+    loss = 100000
+    restored = loss + outage
+    receipt(
+        path,
+        {
+            "version": 2,
+            "catalog_sha256": "a" * 64,
+            "scope": "operator_supplied",
+            "last_verified_epoch": loss - point_age,
+            "loss_epoch": loss,
+            "restored_epoch": restored,
+            "status": "passed",
+        },
+    )
+    assert recovery_health.measured_rehearsal(path, "a" * 64, restored, 60) == (
+        "operator_supplied",
+        expected,
+    )
+    assert recovery_health.measured_rehearsal(path, "b" * 64, restored, 60) == (
+        "unavailable",
+        "unavailable",
+    )
+    assert recovery_health.measured_rehearsal(path, "a" * 64, restored + 61, 60) == (
+        "unavailable",
+        "unavailable",
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"loss_epoch": 1001},
+        {"last_verified_epoch": 1001},
+        {"restored_epoch": True},
+        {"scope": "synthetic"},
+        {"unexpected": "private"},
+        {"version": 1},
+    ],
+)
+def test_measured_rehearsal_refuses_invalid_or_unapproved_scope(tmp_path, changes):
+    path = tmp_path / "rehearsal.json"
+    receipt(
+        path,
+        {
+            "version": 2,
+            "catalog_sha256": "a" * 64,
+            "scope": "operator_supplied",
+            "last_verified_epoch": 900,
+            "loss_epoch": 950,
+            "restored_epoch": 1000,
+            "status": "passed",
+            **changes,
+        },
+    )
+    assert recovery_health.measured_rehearsal(path, "a" * 64, 1000, 60) == (
+        "unavailable",
+        "unavailable",
+    )

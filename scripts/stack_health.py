@@ -17,7 +17,7 @@ from pathlib import Path
 from scripts.archive_custody import private_dir, sync_dir
 from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_chain import load_private, write_private
-from scripts.recovery_health import valid_epoch, verify_rehearsal
+from scripts.recovery_health import measured_rehearsal, valid_epoch, verify_rehearsal
 from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.stack_recovery import verify_stack, verify_stack_keys
 
@@ -56,13 +56,15 @@ def validate_receipt(data):
         "rehearsal",
         "key_usability",
     }
-    if isinstance(data, dict) and data.get("version") == 2:
+    if isinstance(data, dict) and data.get("version") in (2, 3):
         fields |= {"point_scope", "point_age_seconds"}
+    if isinstance(data, dict) and data.get("version") == 3:
+        fields.add("rehearsal_scope")
     if (
         not isinstance(data, dict)
         or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] not in (1, 2)
+        or data["version"] not in (1, 2, 3)
         or not valid_epoch(data["checked_at_epoch"])
         or data["integrity"] not in ("verified", "failed")
         or data["redundancy"] not in ("verified", "failed")
@@ -74,7 +76,7 @@ def validate_receipt(data):
         )
     ):
         raise ValueError("Invalid full-stack recovery health receipt")
-    if data["version"] == 2:
+    if data["version"] in (2, 3):
         scope, age = data["point_scope"], data["point_age_seconds"]
         if (
             scope not in ("synthetic", "operator_supplied", "unavailable")
@@ -89,6 +91,11 @@ def validate_receipt(data):
             )
         ):
             raise ValueError("Invalid recovery point evidence in health receipt")
+    if data["version"] == 3 and (
+        data["rehearsal_scope"] not in ("synthetic", "operator_supplied", "unavailable")
+        or ((data["rehearsal_scope"] == "unavailable") != (data["rehearsal"] == "unavailable"))
+    ):
+        raise ValueError("Invalid measured rehearsal scope")
     return data
 
 
@@ -105,6 +112,7 @@ def assess(
     key_check_budget=900,
     point_witness=None,
     allow_synthetic_point=False,
+    require_measured_rehearsal=False,
 ):
     now = int(time.time()) if now is None else now
     if (
@@ -156,6 +164,13 @@ def assess(
                 point_witness, digest, now, allow_synthetic=allow_synthetic_point
             )
         status.update(version=2, point_scope=scope, point_age_seconds=age)
+    if require_measured_rehearsal:
+        scope, outcome = measured_rehearsal(
+            rehearsal, digest, now, maximum_rehearsal_age, allow_synthetic=allow_synthetic_point
+        )
+        if status["version"] == 1:
+            status.update(point_scope="unavailable", point_age_seconds=None)
+        status.update(version=3, rehearsal_scope=scope, rehearsal=outcome)
     return validate_receipt(status)
 
 
@@ -173,6 +188,7 @@ def publish(
     key_check_budget=900,
     point_witness=None,
     allow_synthetic_point=False,
+    require_measured_rehearsal=False,
 ):
     path, primary, secondary = Path(path), Path(primary), Path(secondary)
     private_dir(path.parent)
@@ -198,6 +214,7 @@ def publish(
             key_check_budget=key_check_budget,
             point_witness=point_witness,
             allow_synthetic_point=allow_synthetic_point,
+            require_measured_rehearsal=require_measured_rehearsal,
         )
         if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
             raise ValueError("Full-stack health clock rollback")
@@ -235,6 +252,7 @@ def main(argv=None):
     )
     parser.add_argument("--key-check-budget-seconds", type=int, default=900)
     parser.add_argument("--point-witness-file", help="private catalog-bound PostgreSQL point time")
+    parser.add_argument("--require-measured-rehearsal", action="store_true")
     parser.add_argument(
         "--confirm-disposable",
         action="store_true",
@@ -258,6 +276,7 @@ def main(argv=None):
             require_distinct_device=not args.confirm_disposable,
             point_witness=args.point_witness_file,
             allow_synthetic_point=args.confirm_disposable,
+            require_measured_rehearsal=args.require_measured_rehearsal,
         )
     except (OSError, ValueError):
         print(
