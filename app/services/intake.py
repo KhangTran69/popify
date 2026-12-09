@@ -184,7 +184,6 @@ def process_delivery(db: Session, delivery_id: int):
             json.dumps(
                 {
                     "event": "delivery_processing_failed",
-                    "correlation_id": delivery.webhook_id,
                     "error_type": type(exc).__name__,
                 }
             )

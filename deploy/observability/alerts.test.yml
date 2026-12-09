@@ -88,3 +88,42 @@ tests:
       - eval_time: 3m
         alertname: PopifyEligibleQueueOverdue
         exp_alerts: []
+
+  - name: Exact queue objective is not diluted by unrelated targets or other queues
+    interval: 1m
+    input_series:
+      - series: 'commerceops_queue_wait_seconds_bucket{job="popify-api",kind="orders",le="120"}'
+        values: '0+19x12'
+      - series: 'commerceops_queue_wait_seconds_count{job="popify-api",kind="orders"}'
+        values: '0+20x12'
+      - series: 'commerceops_queue_wait_seconds_bucket{job="popify-api",kind="support",le="120"}'
+        values: '0+18x12'
+      - series: 'commerceops_queue_wait_seconds_count{job="popify-api",kind="support"}'
+        values: '0+20x12'
+      - series: 'commerceops_queue_wait_seconds_bucket{job="unrelated",kind="orders",le="120"}'
+        values: '0+0x12'
+      - series: 'commerceops_queue_wait_seconds_count{job="unrelated",kind="orders"}'
+        values: '0+100x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: PopifyQueueWaitP95High
+        exp_alerts:
+          - exp_labels: {kind: support, severity: critical}
+            exp_annotations:
+              summary: Fewer than 95% of measured queue waits met the 120-second objective.
+
+  - name: Invalid queue measurement has independent visibility
+    interval: 1m
+    input_series:
+      - series: 'popify_invalid_queue_wait_samples_total{job="popify-api",kind="orders",instance="api:8000"}'
+        values: '0 1+0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PopifyQueueTimingInvalid
+        exp_alerts:
+          - exp_labels: {job: popify-api, instance: 'api:8000', kind: orders, severity: warning}
+            exp_annotations:
+              summary: Invalid queue timing samples were excluded; investigate clocks before interpreting latency.
+      - eval_time: 12m
+        alertname: PopifyQueueTimingInvalid
+        exp_alerts: []

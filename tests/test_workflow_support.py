@@ -565,3 +565,23 @@ def test_signed_order_identity_change_requires_redacted_fresh_support_review(mon
         execution = db.scalar(select(ActionExecution))
         assert execution.idempotency_key == f"approval:{replacement_id}"
         assert execution.state == "succeeded" and execution.attempts == 1
+
+
+def test_classifier_fallback_logs_do_not_export_request_key(monkeypatch, caplog):
+    from app.services import support
+
+    marker = "synthetic-private-request-key"
+    monkeypatch.setattr(support, "external_classifier_allowed", lambda: True)
+
+    def unavailable(*args):
+        raise RuntimeError("synthetic private diagnostic")
+
+    monkeypatch.setattr(support, "generate_support_content", unavailable)
+    with TestingSession() as db:
+        case = support.queue_support(db, "Where is my order?", None, None, marker)
+        case = support.process_support(db, case)
+        assert case.status == "needs_review"
+        assert case.correlation_id == marker
+        assert db.scalar(select(Audit).where(Audit.event == "draft_created")).correlation_id == marker
+    assert "llm_fallback" in caplog.text
+    assert marker not in caplog.text and "synthetic private diagnostic" not in caplog.text
