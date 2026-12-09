@@ -15,7 +15,7 @@ from scripts.check_operations import (
     validate_heartbeat,
     validate_outbox,
 )
-from scripts.delivery_evidence import evidence_path
+from scripts.delivery_evidence import evidence_path, expected_receiver_binding
 from scripts.delivery_evidence import inspect as inspect_delivery
 from scripts.watchdog_history import record, schedule
 
@@ -45,6 +45,7 @@ def inspect(
     now=None,
     required_delivery_kind=None,
     max_delivery_age=None,
+    delivery_binding=None,
 ):
     if any(
         type(age) is not int or not 60 <= age <= 86400
@@ -78,8 +79,14 @@ def inspect(
         or handoff["status"] in ("overdue", "unavailable")
     )
     delivery = None
-    if required_delivery_kind is not None or max_delivery_age is not None:
-        delivery = inspect_delivery(outbox, required_delivery_kind, now, max_delivery_age)
+    if (
+        required_delivery_kind is not None
+        or max_delivery_age is not None
+        or delivery_binding is not None
+    ):
+        delivery = inspect_delivery(
+            outbox, required_delivery_kind, now, max_delivery_age, expected_binding=delivery_binding
+        )
         failed = failed or delivery["status"] != "observed"
     attention = monitor["exit_code"] == 1 or relay["exit_code"] == 1 or handoff["pending_count"]
     return {
@@ -99,6 +106,8 @@ def main(argv=None):
     parser.add_argument("--max-pending-age-seconds", type=int, required=True)
     parser.add_argument("--required-delivery-kind", choices=("local", "https"))
     parser.add_argument("--max-delivery-age-seconds", type=int)
+    parser.add_argument("--expected-delivery-url-file")
+    parser.add_argument("--delivery-binding-key-file")
     parser.add_argument("--history-file")
     parser.add_argument("--history-scope", choices=("synthetic", "operator_supplied"))
     parser.add_argument("--history-start-epoch", type=int)
@@ -107,6 +116,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if (args.required_delivery_kind is None) != (args.max_delivery_age_seconds is None):
         parser.error("Required delivery evidence needs both kind and maximum age")
+    binding_files = (args.expected_delivery_url_file, args.delivery_binding_key_file)
+    if any(binding_files) and (not all(binding_files) or args.required_delivery_kind != "https"):
+        parser.error("Bound receiver evidence needs both private files and required HTTPS kind")
     fields = (
         args.history_scope,
         args.history_start_epoch,
@@ -130,6 +142,7 @@ def main(argv=None):
                 outbox.with_name(outbox.name + ".relay.heartbeat.json"),
             ]
             protected += [path.with_name(path.name + ".lock") for path in protected]
+            protected += [Path(path) for path in binding_files if path is not None]
             if Path(args.history_file).resolve() in {path.resolve() for path in protected}:
                 raise ValueError("History must not replace scheduler evidence")
             window = schedule(*fields)
@@ -141,6 +154,9 @@ def main(argv=None):
             now=now,
             required_delivery_kind=args.required_delivery_kind,
             max_delivery_age=args.max_delivery_age_seconds,
+            delivery_binding=(
+                expected_receiver_binding(*binding_files) if all(binding_files) else None
+            ),
         )
         if args.history_file:
             record(args.history_file, window, now, result["status"])

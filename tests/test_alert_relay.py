@@ -308,16 +308,32 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
     try:
         url = f"https://127.0.0.1:{server.server_port}/alerts"
         receiver = relay.HTTPSReceiptSink(url, "synthetic-token-123456", ca_file=cert)
+        binding_key = b"b" * 32
         result = relay.relay_with_retry(
-            path, receiver, limit=1, now=lambda: 1000, record_delivery_evidence=True
+            path,
+            receiver,
+            limit=1,
+            now=lambda: 1000,
+            record_delivery_evidence=True,
+            delivery_binding_key=binding_key,
         )
         assert result["status"] == "temporary_failure" and len(requests) == 1
-        from scripts.delivery_evidence import evidence_path, inspect
+        from scripts.delivery_evidence import (
+            evidence_path,
+            https_endpoint,
+            inspect,
+            receiver_binding,
+        )
 
         assert not evidence_path(path).exists()
         assert update_outbox(path)[0] == event
         result = relay.relay_with_retry(
-            path, receiver, limit=1, now=lambda: 1005, record_delivery_evidence=True
+            path,
+            receiver,
+            limit=1,
+            now=lambda: 1005,
+            record_delivery_evidence=True,
+            delivery_binding_key=binding_key,
         )
         assert result["delivered"] == 1 and len(requests) == 2
         assert inspect(path, "https", 1005, 60) == {
@@ -327,6 +343,14 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
         }
         assert inspect(path, "local", 1005, 60)["status"] == "unobserved"
         assert event["event_id"] not in evidence_path(path).read_text()
+        expected = receiver_binding(binding_key, https_endpoint(url))
+        assert inspect(path, "https", 1005, 60, expected_binding=expected)["status"] == "observed"
+        different = receiver_binding(binding_key, https_endpoint(url + "-changed"))
+        assert (
+            inspect(path, "https", 1005, 60, expected_binding=different)["status"] == "unobserved"
+        )
+        assert url not in evidence_path(path).read_text()
+        assert expected not in json.dumps(inspect(path, "https", 1005, 60))
         assert requests[0] == requests[1]
         assert set(requests[0][1]) == {
             "event_id",

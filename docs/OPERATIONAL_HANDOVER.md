@@ -69,3 +69,5 @@ For monthly operational review, the optional watchdog history distinguishes obse
 When reviewing notification delivery, distinguish scheduler heartbeat, observed receipt kind/age, backlog and actual independent receiver evidence. The optional delivery observation does not establish continuous reachability. Agree acceptable observation age and handling of quiet periods before enabling the watchdog requirement; use a separate outbox for a changed receiver identity.
 
 During approved audit custody reviews, compare against the explicitly selected checkpoint authentication held separately by the custodian. Do not accept an older valid checkpoint as a replacement for the selected baseline or discard previous integrity findings on unavailable evidence. A matching supplied anchor is a prerequisite, not independent custody attestation.
+
+Where the owner requires receiver-specific evidence, configure the private endpoint-binding key on the relay and an independently supplied approved URL/key on the watchdog. Verify the aggregate result without exporting the binding or destination. A matching observation is still not an external availability or escalation attestation.
