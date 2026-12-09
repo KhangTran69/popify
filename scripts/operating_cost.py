@@ -10,6 +10,7 @@ import re
 import sys
 from pathlib import Path
 
+from scripts.local_evidence import read_scoped_json
 from scripts.pilot_value import MAX_INPUT_BYTES, parse_evidence
 
 COST_CATEGORIES = (
@@ -110,8 +111,7 @@ def main(argv=None):
     parser.add_argument("input", type=Path, help="Private aggregate JSON evidence")
     args = parser.parse_args(argv)
     try:
-        with args.input.open("rb") as stream:
-            evidence = parse_evidence(stream.read(MAX_INPUT_BYTES + 1))
+        evidence = read_scoped_json(args.input, MAX_INPUT_BYTES, parse_evidence)
         report = assess(evidence)
     except (OSError, ValueError):
         print("Invalid or unavailable aggregate operating-cost evidence.", file=sys.stderr)

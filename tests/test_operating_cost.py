@@ -104,3 +104,15 @@ def test_cli_refuses_duplicate_fields_without_echoing_input(tmp_path, capsys):
     assert main([str(path)]) == 2
     output = capsys.readouterr()
     assert not output.out and "private-value" not in output.err
+
+
+def test_operator_cost_cli_requires_private_input(tmp_path, capsys):
+    tmp_path.chmod(0o700)
+    path = tmp_path / "cost.json"
+    path.write_text(json.dumps({**evidence(), "scope": "operator_supplied"}))
+    path.chmod(0o644)
+    assert main([str(path)]) == 2
+    assert not capsys.readouterr().out
+    path.chmod(0o600)
+    assert main([str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["scope"] == "operator_supplied"

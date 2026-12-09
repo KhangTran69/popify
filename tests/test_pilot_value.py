@@ -294,3 +294,26 @@ def test_required_comparable_cli_refuses_legacy_input(tmp_path, capsys):
     path.write_text(json.dumps(stratified()))
     assert main([str(path), "--require-comparable-mix"]) == 0
     assert json.loads(capsys.readouterr().out)["work_mix_status"] == "matched"
+
+
+def test_comparable_required_cli_returns_nonzero_for_different_mix(tmp_path, capsys):
+    path = tmp_path / "value.json"
+    evidence = stratified()
+    evidence["strata"]["damaged_item"]["observed"] = cohort([140] * 8, total=8, assessed=8)
+    path.write_text(json.dumps(evidence))
+    assert main([str(path), "--require-comparable-mix"]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["work_mix_status"] == "different"
+    assert report["comparison"]["meets_supplied_target"] is None
+
+
+def test_operator_value_cli_requires_private_input(tmp_path, capsys):
+    tmp_path.chmod(0o700)
+    path = tmp_path / "value.json"
+    path.write_text(json.dumps(operator_evidence()))
+    path.chmod(0o644)
+    assert main([str(path)]) == 2
+    assert not capsys.readouterr().out
+    path.chmod(0o600)
+    assert main([str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["scope"] == "operator_supplied"

@@ -10,6 +10,8 @@ import math
 import sys
 from pathlib import Path
 
+from scripts.local_evidence import read_scoped_json
+
 MAX_INPUT_BYTES = 1_000_000
 COHORT_KEYS = {
     "total_cases",
@@ -296,8 +298,7 @@ def main(argv=None):
     parser.add_argument("--require-comparable-mix", action="store_true")
     args = parser.parse_args(argv)
     try:
-        with args.input.open("rb") as stream:
-            evidence = parse_evidence(stream.read(MAX_INPUT_BYTES + 1))
+        evidence = read_scoped_json(args.input, MAX_INPUT_BYTES, parse_evidence)
         if args.require_comparable_mix and (
             not isinstance(evidence, dict) or "strata" not in evidence
         ):
@@ -315,7 +316,7 @@ def main(argv=None):
         )
         return 2
     print(encoded)
-    return 0
+    return 2 if args.require_comparable_mix and report["work_mix_status"] != "matched" else 0
 
 
 if __name__ == "__main__":

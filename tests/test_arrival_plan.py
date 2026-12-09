@@ -156,3 +156,16 @@ def test_concurrent_arrival_summary_preserves_planned_pairing_despite_start_reor
     assert result["start_delay_p95_seconds"] == 4
     with pytest.raises(ValueError):
         arrival_summary((0, 3), (4, 2), require_ordered=False)
+
+
+def test_operator_histogram_loader_refuses_shared_input(tmp_path):
+    tmp_path.chmod(0o700)
+    data = histogram()
+    data.update(scope="operator_supplied", minimum_reportable_cases=2)
+    path = tmp_path / "arrivals.json"
+    path.write_text(json.dumps(data))
+    path.chmod(0o644)
+    with pytest.raises(ValueError, match="owner-only"):
+        load_plan(path)
+    path.chmod(0o600)
+    assert load_plan(path) == ((0, 0, 0, 60, 60), (0, 0), 240)

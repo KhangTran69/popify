@@ -2,9 +2,9 @@
 
 import json
 import math
-from pathlib import Path
 
 from scripts.benchmark import percentile_ms
+from scripts.local_evidence import read_scoped_json
 
 MAX_BYTES = 16384
 MAX_ARRIVALS = 100
@@ -106,15 +106,15 @@ def compile_histogram(data):
     return validate_plan(result)
 
 
-def load_plan(path):
-    with Path(path).open("rb") as source:
-        raw = source.read(MAX_BYTES + 1)
-    if len(raw) > MAX_BYTES:
-        raise ValueError("Arrival plan exceeds input size bound")
+def parse_plan(raw):
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         raise ValueError("Arrival plan must be bounded UTF-8 JSON") from None
+
+
+def load_plan(path):
+    data = read_scoped_json(path, MAX_BYTES, parse_plan)
     if isinstance(data, dict) and "bins" in data:
         return compile_histogram(data)
     return validate_plan(data)
