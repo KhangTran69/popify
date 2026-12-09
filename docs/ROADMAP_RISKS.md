@@ -31,3 +31,5 @@ Priority orders the remaining work by impact and dependency. Owner roles indicat
 Review risks monthly. Record the assigned owner, current evidence, next review date and changes in priority. This register supplies M1 inputs. The seven original continue, defer or cancel decisions remain with the authorized decision makers.
 
 The [controlled pilot preparation](PILOT_READINESS.md) maps technical prerequisites to the remaining external evidence. Its owner assignments and approval decisions remain unfilled. Synthetic arrival plans, reflow checks, privacy-suppressed value summaries and scheduler/recovery receipts do not satisfy the operational or business gates by themselves.
+
+The keyed audit checkpoint candidate provides a read-only integrity comparison prerequisite for risk 1. External immutable retention, independently held checkpoint/key custody and security review remain outstanding; no real audit data is collected by CI.
