@@ -117,3 +117,12 @@ def test_cli_exports_aggregates_and_sanitizes_invalid_input(tmp_path, capsys):
     captured = capsys.readouterr()
     assert not captured.out
     assert "sensitive-example-value" not in captured.err
+
+
+def test_smallest_positive_measurements_do_not_underflow_to_zero():
+    evidence = synthetic()
+    evidence["baseline"] = cohort([5e-324] * 4)
+    evidence["observed"] = cohort([5e-324] * 4)
+    report = summarize(evidence)
+    assert report["baseline"]["median_active_handling_seconds"] > 0
+    assert report["comparison"]["median_active_handling_time_reduction_percent"] == 0

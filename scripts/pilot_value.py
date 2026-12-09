@@ -20,7 +20,7 @@ COHORT_KEYS = {
 
 
 def number(value):
-    if type(value) not in (int, float):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("Measurements and targets must be numbers.")
     try:
         result = float(value)
@@ -32,7 +32,7 @@ def number(value):
 
 
 def count(value):
-    if type(value) is not int or value < 0:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError("Case counts must be nonnegative integers.")
     return value
 
@@ -44,8 +44,9 @@ def median(values):
     middle = len(ordered) // 2
     if len(ordered) % 2:
         return ordered[middle]
-    # Avoid overflowing the sum of two finite positive measurements.
-    return ordered[middle - 1] / 2 + ordered[middle] / 2
+    # Avoid overflow and underflow for finite positive measurements.
+    lower, upper = ordered[middle - 1], ordered[middle]
+    return lower + (upper - lower) / 2
 
 
 def summarize_cohort(value):
@@ -55,7 +56,12 @@ def summarize_cohort(value):
     assessed = count(value["cases_assessed_for_errors"])
     errors = count(value["cases_with_errors"])
     durations = value["active_handling_seconds"]
-    if not isinstance(durations, list) or len(durations) > total or errors > assessed or assessed > total:
+    if (
+        not isinstance(durations, list)
+        or len(durations) > total
+        or errors > assessed
+        or assessed > total
+    ):
         raise ValueError("Cohort counts and measurement coverage are inconsistent.")
     measured = [number(item) for item in durations]
     if any(item <= 0 for item in measured):
@@ -87,9 +93,9 @@ def summarize(value):
     complete = baseline["complete"] and observed["complete"]
     reduction = error_change = meets_target = None
     if complete:
-        reduction = 100 * (
-            1 - observed["median_active_handling_seconds"] / baseline["median_active_handling_seconds"]
-        )
+        baseline_median = baseline["median_active_handling_seconds"]
+        observed_median = observed["median_active_handling_seconds"]
+        reduction = 100 * (1 - observed_median / baseline_median)
         if not math.isfinite(reduction):
             raise ValueError("The relative comparison is outside the finite measurement range.")
         error_change = observed["error_rate_percent"] - baseline["error_rate_percent"]
@@ -146,7 +152,10 @@ def main(argv=None):
         return 2
     except ValueError:
         # Never echo unknown fields, raw measurements, file contents, or identifiers.
-        print("Invalid or incomplete evidence structure; review the documented input contract.", file=sys.stderr)
+        print(
+            "Invalid or incomplete evidence structure; review the documented input contract.",
+            file=sys.stderr,
+        )
         return 2
     print(encoded)
     return 0
