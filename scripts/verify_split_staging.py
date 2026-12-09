@@ -73,7 +73,9 @@ def verify_composed_environment(env, values, runtime_url):
     variables = api["environment"]
     assert variables["DATABASE_URL"] == runtime_url
     assert variables["REQUIRE_RESTRICTED_RUNTIME"] == "true"
-    assert not any(key in variables for key in ("POSTGRES_PASSWORD", "POSTGRES_USER", "POSTGRES_DB"))
+    assert not any(
+        key in variables for key in ("POSTGRES_PASSWORD", "POSTGRES_USER", "POSTGRES_DB")
+    )
     assert values["POSTGRES_PASSWORD"] not in json.dumps(api)
     for key in RUNTIME_KEYS:
         assert variables[key] == values[key]
