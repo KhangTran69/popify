@@ -330,3 +330,16 @@ def test_health_does_not_publish_during_custody_mutation(tmp_path, monkeypatch):
     assert path.read_bytes() == original
     recovery_health.publish(*args, now=1002, **options)
     assert recovery_health.read_status(path, 1002, 60)["redundancy"] == "verified"
+
+
+def test_required_key_check_distinguishes_legacy_receipt_from_verified(tmp_path):
+    path = tmp_path / "health.json"
+    receipt(path, health_data())
+    initial = snapshot()
+    check_operations.add_recovery_health(initial, path, 60, 1000, require_key=True)
+    assert [item["code"] for item in initial["alerts"]] == ["recovery_key_check_unavailable"]
+    assert "recovery_key_unusable" in initial["preserve_codes"]
+    receipt(path, health_data(version=2, key_usability="verified"))
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, path, 60, 1000, require_key=True)
+    assert not recovered["alerts"]

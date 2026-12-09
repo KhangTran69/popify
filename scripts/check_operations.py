@@ -24,6 +24,7 @@ from app.operations import operational_snapshot
 from scripts.archive_custody import validate_json_depth
 from scripts.audit_health import read_status as read_audit_health
 from scripts.recovery_health import read_status
+from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.recovery_retention import read_health as read_retention_health
 from scripts.stack_health import read_status as read_stack_health
 
@@ -69,6 +70,7 @@ RECOVERY_CODES = (
     "recovery_redundancy_failed",
     "recovery_rehearsal_failed",
     "recovery_key_unusable",
+    "recovery_key_check_unavailable",
 )
 AUDIT_CODES = ("audit_health_stale", "audit_integrity_failed")
 WAL_CODES = ("wal_archive_unavailable", "wal_archive_failed", "wal_archive_stale")
@@ -84,6 +86,9 @@ STACK_CODES = (
     "stack_redundancy_failed",
     "stack_rehearsal_failed",
     "stack_key_unusable",
+    "stack_key_check_unavailable",
+    "stack_point_witness_unavailable",
+    "stack_point_stale",
 )
 
 
@@ -418,6 +423,9 @@ def main(argv=None):
         "--stack-health-file", help="private aggregate full-stack recovery health receipt"
     )
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
+    parser.add_argument("--require-recovery-key-check", action="store_true")
+    parser.add_argument("--require-stack-key-check", action="store_true")
+    parser.add_argument("--require-stack-point-witness", action="store_true")
     parser.add_argument("--audit-health-file", help="private aggregate audit comparison receipt")
     parser.add_argument("--max-audit-health-age-seconds", type=int, default=3600)
     parser.add_argument(
@@ -441,6 +449,10 @@ def main(argv=None):
         or not 60 <= args.max_audit_health_age_seconds <= 86400
     ):
         parser.error("Recovery and WAL thresholds must be between 60 and 86400 seconds")
+    if args.require_recovery_key_check and not args.recovery_health_file:
+        parser.error("Required recovery key check needs --recovery-health-file")
+    if (args.require_stack_key_check or args.require_stack_point_witness) and not args.stack_health_file:
+        parser.error("Required stack checks need --stack-health-file")
     if not 60 <= args.repeat_seconds <= 86400:
         parser.error("repeat-seconds must be between 60 and 86400")
     if not 60 <= args.max_unacknowledged_seconds <= 86400:
@@ -568,7 +580,7 @@ def check_wal_archiver(db, snapshot, maximum_age):
         )
 
 
-def add_recovery_health(snapshot, path, maximum_age, now):
+def add_recovery_health(snapshot, path, maximum_age, now, *, require_key=False):
     result = read_status(path, now, maximum_age)
     if result is None:
         preserve_alerts(snapshot, RECOVERY_CODES[1:])
@@ -605,6 +617,7 @@ def add_recovery_health(snapshot, path, maximum_age, now):
             "Run an approved isolated recovery drill and record its actual result.",
         )
     add_key_usability(snapshot, result)
+    add_required_key_check(snapshot, result, "recovery", require_key)
 
 
 def add_key_usability(snapshot, result):
@@ -620,7 +633,50 @@ def add_key_usability(snapshot, result):
         preserve_alerts(snapshot, ("recovery_key_unusable",))
 
 
-def add_stack_health(snapshot, path, maximum_age, now):
+def add_required_key_check(snapshot, result, prefix, required):
+    code = f"{prefix}_key_check_unavailable"
+    if not required:
+        preserve_alerts(snapshot, (code,))
+    elif result.get("key_usability") not in ("verified", "failed"):
+        add_operational_alert(
+            snapshot,
+            code,
+            "critical",
+            "Required independent key verification is unavailable.",
+            "Run the approved key check on the isolated custodian.",
+        )
+
+
+def add_required_stack_point(snapshot, result, now, required, *, allow_synthetic=False):
+    codes = ("stack_point_witness_unavailable", "stack_point_stale")
+    if not required:
+        preserve_alerts(snapshot, codes)
+        return
+    allowed = ("operator_supplied", "synthetic") if allow_synthetic else ("operator_supplied",)
+    if result.get("point_scope") not in allowed or result.get("point_age_seconds") is None:
+        preserve_alerts(snapshot, codes[1:])
+        add_operational_alert(
+            snapshot,
+            codes[0],
+            "critical",
+            "Required catalog-bound PostgreSQL recovery point witness is unavailable.",
+            "Verify the recorded recovery point and independent custody.",
+        )
+        return
+    age = result["point_age_seconds"] + now - result["checked_at_epoch"]
+    if age > RPO_LIMIT_SECONDS:
+        add_operational_alert(
+            snapshot,
+            codes[1],
+            "critical",
+            "Verified PostgreSQL recovery point is older than the 24-hour objective.",
+            "Verify a newer complete recovery generation; preserve existing copies.",
+        )
+
+
+def add_stack_health(
+    snapshot, path, maximum_age, now, *, require_key=False, require_point=False, allow_synthetic=False
+):
     result = read_stack_health(path, now, maximum_age)
     if result is None:
         preserve_alerts(snapshot, STACK_CODES[1:])
@@ -666,6 +722,10 @@ def add_stack_health(snapshot, path, maximum_age, now):
         )
     elif result["key_usability"] != "verified":
         preserve_alerts(snapshot, ("stack_key_unusable",))
+    add_required_key_check(snapshot, result, "stack", require_key)
+    add_required_stack_point(
+        snapshot, result, now, require_point, allow_synthetic=allow_synthetic
+    )
 
 
 def add_retention_health(snapshot, path, maximum_age, now):
@@ -769,6 +829,7 @@ def collect_and_publish(args):
             args.recovery_health_file,
             args.max_recovery_health_age_seconds,
             int(time.time()),
+            require_key=args.require_recovery_key_check,
         )
     else:
         preserve_alerts(snapshot, RECOVERY_CODES)
@@ -783,7 +844,12 @@ def collect_and_publish(args):
         preserve_alerts(snapshot, RETENTION_CODES)
     if args.stack_health_file:
         add_stack_health(
-            snapshot, args.stack_health_file, args.max_recovery_health_age_seconds, int(time.time())
+            snapshot,
+            args.stack_health_file,
+            args.max_recovery_health_age_seconds,
+            int(time.time()),
+            require_key=args.require_stack_key_check,
+            require_point=args.require_stack_point_witness,
         )
     else:
         preserve_alerts(snapshot, STACK_CODES)
