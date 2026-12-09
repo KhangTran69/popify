@@ -151,11 +151,14 @@ def run():
     password = secrets.token_hex(32)
     runtime_url = f"postgresql+psycopg://{ROLE}:{password}@db:5432/commerceops"
     path = Path(os.environ["RUNNER_TEMP"]) / "popify-runtime.env"
-    env = {**os.environ, "POPIFY_RUNTIME_ENV_FILE": str(path)}
+    env = {
+        **os.environ,
+        "POPIFY_RUNTIME_ENV_FILE": str(path),
+        "POPIFY_RUNTIME_DATABASE_URL": runtime_url,
+    }
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(f"DATABASE_URL={runtime_url}\n")
             for key in RUNTIME_KEYS:
                 stream.write(f"{key}={values[key]}\n")
         verify_composed_environment(env, values, runtime_url)

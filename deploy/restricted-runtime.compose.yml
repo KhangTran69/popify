@@ -5,6 +5,6 @@ services:
     env_file: !override
       - "${POPIFY_RUNTIME_ENV_FILE:?Set the private runtime-only environment file}"
     environment:
-      # Remove the base file's owner URL so DATABASE_URL comes from the runtime file.
-      DATABASE_URL: !reset null
+      # Override the base owner's URL explicitly; env_file cannot override environment.
+      DATABASE_URL: "${POPIFY_RUNTIME_DATABASE_URL:?Set the runtime-only PostgreSQL URL}"
       REQUIRE_RESTRICTED_RUNTIME: "true"
