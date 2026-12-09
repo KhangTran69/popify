@@ -41,6 +41,7 @@ from app.models import (
 from app.schema import migration_paths
 from scripts.migrate import migrate
 from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
+from scripts.verify_runtime_role import run as verify_runtime_role
 
 PASSWORD = "synthetic-production-test-password"
 
@@ -1202,3 +1203,4 @@ def run():
 
 if __name__ == "__main__":
     run()
+    verify_runtime_role()

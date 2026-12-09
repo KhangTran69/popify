@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.config import Settings, validate_runtime_configuration
-from scripts import migrate
+from scripts import migrate, startup
 
 ENV = {
     "POPIFY_ENV": "production",
@@ -88,3 +88,48 @@ def test_startup_validates_before_migration(monkeypatch):
     monkeypatch.setenv("COOKIE_SECURE", "true")
     migrate.migrate_for_startup(target)
     assert calls == [target]
+
+
+@pytest.mark.parametrize(
+    "changes,dialect,environment",
+    [
+        ({"preview_mode": True}, "postgresql", ENV),
+        ({"managed_identity": False}, "postgresql", ENV),
+        ({}, "sqlite", ENV),
+        ({}, "postgresql", {**ENV, "POPIFY_ENV": "development"}),
+    ],
+)
+def test_restricted_runtime_requires_managed_production_postgres(changes, dialect, environment):
+    with pytest.raises(RuntimeError, match="Restricted runtime requires"):
+        validate_runtime_configuration(
+            configuration(require_restricted_runtime=True, **changes), dialect, environment
+        )
+
+
+def test_restricted_runtime_cannot_run_startup_migrations(monkeypatch):
+    monkeypatch.setattr(migrate, "settings", configuration(require_restricted_runtime=True))
+    for key, value in ENV.items():
+        monkeypatch.setenv(key, value)
+    target = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    calls = []
+    monkeypatch.setattr(migrate, "migrate", lambda db: calls.append(db))
+    with pytest.raises(RuntimeError, match="Startup migrations are disabled"):
+        migrate.migrate_for_startup(target)
+    assert not calls
+
+
+@pytest.mark.parametrize("restricted", [False, True])
+def test_container_launcher_only_migrates_in_legacy_mode(monkeypatch, restricted):
+    monkeypatch.setattr(startup, "settings", configuration(require_restricted_runtime=restricted))
+    for key, value in ENV.items():
+        monkeypatch.setenv(key, value)
+    target = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    monkeypatch.setattr(startup, "engine", target)
+    calls = []
+    monkeypatch.setattr(startup, "migrate_for_startup", lambda db: calls.append(db))
+    commands = []
+    monkeypatch.setattr(startup.os, "execv", lambda exe, args: commands.append((exe, args)))
+    startup.main()
+    assert calls == ([] if restricted else [target])
+    assert len(commands) == 1
+    assert commands[0][1][1:4] == ["-m", "uvicorn", "app.main:app"]

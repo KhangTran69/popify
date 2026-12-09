@@ -43,6 +43,8 @@ def migrate(target=engine):
 def migrate_for_startup(target=engine):
     # Check the same runtime contract as the API before making any schema change.
     validate_runtime_configuration(settings, target.dialect.name, os.environ)
+    if settings.require_restricted_runtime:
+        raise RuntimeError("Startup migrations are disabled for restricted runtime logins.")
     migrate(target)
 
 
