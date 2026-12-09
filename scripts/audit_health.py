@@ -42,9 +42,7 @@ def publish(path, check, *, now=None):
         ):
             raise ValueError("Audit health clock rollback")
         status = check()
-        receipt = validate_receipt(
-            {"version": 1, "checked_at_epoch": started, "status": status}
-        )
+        receipt = validate_receipt({"version": 1, "checked_at_epoch": started, "status": status})
         with tempfile.TemporaryDirectory(prefix=".audit-health-", dir=path.parent) as directory:
             candidate = Path(directory) / "status.json"
             write_private(candidate, receipt)
