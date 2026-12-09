@@ -12,6 +12,20 @@ _queue_wait_buckets: dict[tuple[str, float], int] = {}
 _queue_wait_sums: dict[str, float] = {}
 _queue_wait_counts: dict[str, int] = {}
 _invalid_queue_waits = dict.fromkeys(("orders", "support", "other"), 0)
+_admission_rejections = dict.fromkeys(
+    (
+        (kind, reason)
+        for kind in ("login", "orders", "support", "worker", "other")
+        for reason in (
+            "login_capacity",
+            "mutation_capacity",
+            "invalid_length",
+            "body_size",
+            "body_timeout",
+        )
+    ),
+    0,
+)
 WEBHOOK_ACK_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
 _webhook_ack_buckets = dict.fromkeys(WEBHOOK_ACK_BUCKETS, 0)
 _webhook_ack_sum = 0.0
@@ -44,6 +58,13 @@ def observe_duration(name: str, seconds: float, **labels: str) -> None:
     """Track a summed duration plus its sample count (Prometheus summary style)."""
     inc_counter(name + "_seconds_total", seconds, **labels)
     inc_counter(name + "_seconds_count", 1.0, **labels)
+
+
+def record_admission_rejection(kind: str, reason: str) -> None:
+    """Fixed labels only; admission failure never contributes an acknowledgment sample."""
+    with _lock:
+        if (kind, reason) in _admission_rejections:
+            _admission_rejections[(kind, reason)] += 1
 
 
 def record_queue_wait(kind: str, seconds: float) -> None:
@@ -87,6 +108,7 @@ def render() -> str:
         queue_wait_sums = dict(_queue_wait_sums)
         queue_wait_counts = dict(_queue_wait_counts)
         invalid_queue_waits = dict(_invalid_queue_waits)
+        admission_rejections = dict(_admission_rejections)
         webhook_ack_buckets = dict(_webhook_ack_buckets)
         webhook_ack_count = _webhook_ack_count
         webhook_ack_sum = _webhook_ack_sum
@@ -119,6 +141,11 @@ def render() -> str:
     lines.append("# TYPE popify_invalid_queue_wait_samples_total counter")
     for kind, count in sorted(invalid_queue_waits.items()):
         lines.append(f'popify_invalid_queue_wait_samples_total{{kind="{kind}"}} {count}')
+    lines.append("# TYPE popify_admission_rejections_total counter")
+    for (kind, reason), count in sorted(admission_rejections.items()):
+        lines.append(
+            f'popify_admission_rejections_total{{kind="{kind}",reason="{reason}"}} {count}'
+        )
     ack_metric = "popify_shopify_webhook_acknowledgment_seconds"
     lines.append(f"# TYPE {ack_metric} histogram")
     for upper_bound, cumulative_count in webhook_ack_buckets.items():

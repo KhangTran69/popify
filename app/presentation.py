@@ -4,6 +4,7 @@ from datetime import datetime
 from urllib.parse import urlencode
 
 from app.models import utcnow
+from app.privacy import valid_text_fields
 from app.services import as_utc
 
 QUEUE_STATES = {
@@ -83,7 +84,7 @@ def record_navigation(query, kind=None):
         return "", "/queues/" + DEFAULT_QUEUE.get(kind, "approvals")
     params = {"from_queue": section}
     q = query.get("q", "")
-    if q and len(q) <= 150:
+    if q and len(q) <= 150 and valid_text_fields(q):
         params["q"] = q
     status = query.get("status", "")
     if status in QUEUE_STATES[section]:

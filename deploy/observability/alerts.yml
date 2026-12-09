@@ -22,6 +22,13 @@ groups:
           severity: warning
         annotations:
           summary: More than 5% of API requests returned 5xx for 10 minutes.
+      - alert: PopifyAdmissionCapacityRejected
+        expr: 'increase(popify_admission_rejections_total{job="popify-api",reason=~"login_capacity|mutation_capacity"}[5m]) > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Application admission capacity rejected a request; inspect worker and ingress pressure.
       - alert: PopifyQueueWaitP95High
         # Use the exact cumulative bucket at the original 120-second objective.
         expr: >-

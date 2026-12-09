@@ -127,3 +127,21 @@ tests:
       - eval_time: 12m
         alertname: PopifyQueueTimingInvalid
         exp_alerts: []
+
+  - name: Admission capacity failures are visible independently of body validation
+    interval: 1m
+    input_series:
+      - series: 'popify_admission_rejections_total{job="popify-api",kind="orders",reason="mutation_capacity",instance="api:8000"}'
+        values: '0 1+0x7'
+      - series: 'popify_admission_rejections_total{job="popify-api",kind="login",reason="body_size",instance="api:8000"}'
+        values: '0+1x8'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PopifyAdmissionCapacityRejected
+        exp_alerts:
+          - exp_labels: {job: popify-api, instance: 'api:8000', kind: orders, reason: mutation_capacity, severity: warning}
+            exp_annotations:
+              summary: Application admission capacity rejected a request; inspect worker and ingress pressure.
+      - eval_time: 8m
+        alertname: PopifyAdmissionCapacityRejected
+        exp_alerts: []
