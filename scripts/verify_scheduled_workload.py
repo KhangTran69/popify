@@ -402,7 +402,9 @@ def run():
     checked_timings(support_ack)
     ordered_starts = args.arrival_parallelism == 1
     arrivals = {
-        "orders": arrival_summary(order_offsets, actual_order_offsets, require_ordered=ordered_starts),
+        "orders": arrival_summary(
+            order_offsets, actual_order_offsets, require_ordered=ordered_starts
+        ),
         "independent_support": arrival_summary(
             support_offsets, actual_independent_offsets, require_ordered=ordered_starts
         ),

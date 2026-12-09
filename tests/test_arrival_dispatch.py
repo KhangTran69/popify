@@ -12,9 +12,7 @@ def test_concurrent_tasks_overlap_without_reordering_result_identity():
         barrier.wait()
         return value
 
-    results, peak = execute_arrivals(
-        [lambda value=i: task(value) for i in range(3)], parallelism=3
-    )
+    results, peak = execute_arrivals([lambda value=i: task(value) for i in range(3)], parallelism=3)
     assert peak == 3
     assert [result for _, _, result in results] == [0, 1, 2]
     assert all(started <= ended for started, ended, _ in results)
