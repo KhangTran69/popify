@@ -175,7 +175,9 @@ def validate_runtime_configuration(
         or not config.managed_identity
         or database_dialect != "postgresql"
     ):
-        raise RuntimeError("Restricted runtime requires production managed identity and PostgreSQL.")
+        raise RuntimeError(
+            "Restricted runtime requires production managed identity and PostgreSQL."
+        )
     if not config.preview_mode and environment == "production":
         if not config.managed_identity or database_dialect != "postgresql":
             raise RuntimeError("Production requires managed operator identity and PostgreSQL.")

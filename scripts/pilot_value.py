@@ -81,11 +81,14 @@ def summarize_cohort(value):
 
 def suppress_small_cohort(cohort, minimum):
     """Suppress small operator-supplied cells before serializing a report."""
-    if min(
-        cohort["total_cases"],
-        cohort["cases_with_measured_time"],
-        cohort["cases_assessed_for_errors"],
-    ) < minimum:
+    if (
+        min(
+            cohort["total_cases"],
+            cohort["cases_with_measured_time"],
+            cohort["cases_assessed_for_errors"],
+        )
+        < minimum
+    ):
         return {
             **dict.fromkeys(cohort),
             "complete": cohort["complete"],
@@ -138,7 +141,10 @@ def summarize(value):
         reduction = 100 * (1 - observed_median / baseline_median)
         if not math.isfinite(reduction):
             raise ValueError("The relative comparison is outside the finite measurement range.")
-        if baseline["error_rate_percent"] is not None and observed["error_rate_percent"] is not None:
+        if (
+            baseline["error_rate_percent"] is not None
+            and observed["error_rate_percent"] is not None
+        ):
             error_change = observed["error_rate_percent"] - baseline["error_rate_percent"]
         if target is not None:
             meets_target = reduction >= target
