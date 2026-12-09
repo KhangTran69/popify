@@ -582,6 +582,8 @@ def test_classifier_fallback_logs_do_not_export_request_key(monkeypatch, caplog)
         case = support.process_support(db, case)
         assert case.status == "needs_review"
         assert case.correlation_id == marker
-        assert db.scalar(select(Audit).where(Audit.event == "draft_created")).correlation_id == marker
+        assert (
+            db.scalar(select(Audit).where(Audit.event == "draft_created")).correlation_id == marker
+        )
     assert "llm_fallback" in caplog.text
     assert marker not in caplog.text and "synthetic private diagnostic" not in caplog.text

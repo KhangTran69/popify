@@ -66,8 +66,13 @@ def test_invalid_queue_wait_is_not_counted_as_instant_success():
 
     def invalid_count():
         prefix = 'popify_invalid_queue_wait_samples_total{kind="other"} '
-        return int(next(line.removeprefix(prefix) for line in render().splitlines()
-                        if line.startswith(prefix)))
+        return int(
+            next(
+                line.removeprefix(prefix)
+                for line in render().splitlines()
+                if line.startswith(prefix)
+            )
+        )
 
     before = invalid_count()
     for invalid in (-5, float("nan"), float("inf"), float("-inf")):
