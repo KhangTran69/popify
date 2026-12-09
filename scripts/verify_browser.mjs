@@ -136,7 +136,7 @@ try {
   await page.goto(base + "/demo");
   await Promise.all([
     page.waitForURL(/\/demo\/scenarios\/\d+/),
-    page.getByRole("button", {name:/Start ambiguous run/i}).click()
+    page.getByRole("button", {name:"Start recovery run"}).click()
   ]);
   await page.getByRole("link", {name:"Review pending decision"}).click();
   const ambiguousApproval = page.url();

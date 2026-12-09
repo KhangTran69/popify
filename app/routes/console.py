@@ -443,7 +443,14 @@ def queue_page(
 
 
 def detail_response(
-    kind, record_id, request, actor, db, status_code=200, decision_error=None, reconciliation_form=None
+    kind,
+    record_id,
+    request,
+    actor,
+    db,
+    status_code=200,
+    decision_error=None,
+    reconciliation_form=None,
 ):
     model = {"order": Order, "case": Case, "approval": Approval, "delivery": Delivery}[kind]
     entity = db.get(model, record_id)

@@ -161,7 +161,7 @@
                 {% if scenario_id %}<input type="hidden" name="scenario_id" value="{{ scenario_id }}">{% endif %}
                 <input type="hidden" name="observed_revision" value="{{ reconciliation.revision if reconciliation else 0 }}">
                 {% set errors = reconciliation_form.errors %}
-                {% set values = reconciliation_form.values %}
+                {% set values = reconciliation_form['values'] %}
                 {% if errors %}<section class="notice error" aria-labelledby="reconcile-errors"><h3 id="reconcile-errors" tabindex="-1" data-focus-on-load>Check your reconciliation</h3><ul>{% for field, label in [('outcome','New operator conclusion'),('explanation','Evidence and explanation'),('reference','Supporting reference')] %}{% if errors.get(field) %}<li><a href="#reconcile-{{ field }}">{{ label }}: {{ errors[field] }}</a></li>{% endif %}{% endfor %}</ul><p>No assertion has been saved.</p></section>{% endif %}
                 <label for="reconcile-outcome">New operator conclusion</label>
                 <select id="reconcile-outcome" name="outcome" required {% if errors.outcome %}aria-invalid="true" aria-describedby="reconcile-outcome-error"{% endif %}><option value="still_unknown" {{ 'selected' if values.get('outcome', 'still_unknown') == 'still_unknown' }}>Still unknown · keep recovery blocked</option><option value="confirmed_completed" {{ 'selected' if values.get('outcome') == 'confirmed_completed' }}>Confirmed completed · close recovery</option><option value="confirmed_not_executed" {{ 'selected' if values.get('outcome') == 'confirmed_not_executed' }}>Confirmed not executed · require a fresh approval</option></select>
