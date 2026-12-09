@@ -220,3 +220,52 @@ def test_watchdog_requires_matching_private_receiver_binding(tmp_path, monkeypat
     assert main(args) == 2
     output = capsys.readouterr().out
     assert url not in output and binding not in output
+
+
+@pytest.mark.parametrize("reason", ["temporary", "blocked", "in_flight"])
+def test_watchdog_detects_durable_failure_before_next_heartbeat(tmp_path, monkeypatch, reason):
+    from scripts.relay_alerts import BlockedDeliveryError, TemporaryDeliveryError
+
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    path = tmp_path / "outbox.json"
+    events = monitor.update_outbox(path, snapshot("orders_overdue", "support_overdue"))
+    monitor.record_heartbeat(path, "monitor", 1, now=1000)
+    monitor.record_heartbeat(path, "relay", 0, now=1000)
+
+    def interrupted(_event):
+        if reason == "in_flight":
+            raise RuntimeError("synthetic interrupted delivery")
+        if reason == "blocked":
+            raise BlockedDeliveryError("synthetic conflict")
+        raise TemporaryDeliveryError("synthetic outage")
+
+    if reason == "in_flight":
+        with pytest.raises(RuntimeError):
+            relay_with_retry(path, interrupted, now=lambda: 1000)
+    else:
+        relay_with_retry(path, interrupted, now=lambda: 1000)
+    report = check(path)
+    assert report["relay"]["status"] == "fresh"
+    assert report["relay_retry"] == {"status": reason, "attempts": 1}
+    assert report["status"] == ("attention" if reason == "in_flight" else "unavailable")
+    assert events[0]["event_id"] not in json.dumps(report)
+    monitor.update_outbox(path, acknowledge=events[0]["event_id"])
+    assert check(path)["relay_retry"] == {"status": "clear", "attempts": 0}
+    assert check(path)["status"] == "attention"
+    assert monitor.update_outbox(path) == events[1:]
+
+
+def test_watchdog_rejects_corrupt_retry_even_without_pending_work(tmp_path, monkeypatch):
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    path = tmp_path / "outbox.json"
+    monitor.update_outbox(path, snapshot())
+    monitor.record_heartbeat(path, "monitor", 0, now=1000)
+    monitor.record_heartbeat(path, "relay", 0, now=1000)
+    retry = path.with_name(path.name + ".retry.json")
+    retry.write_text('{"version":true}')
+    retry.chmod(0o600)
+    before = retry.read_bytes()
+    report = check(path)
+    assert report["status"] == "unavailable"
+    assert report["relay_retry"] == {"status": "unavailable", "attempts": None}
+    assert retry.read_bytes() == before

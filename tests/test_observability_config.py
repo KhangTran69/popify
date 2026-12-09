@@ -24,6 +24,8 @@ ALERT_NAMES = [
     "PopifyRecoveryAttention",
     "PopifyQueueExhausted",
     "PopifyDispatchFailures",
+    "PopifyHumanReviewTimestampInvalid",
+    "PopifyHumanReviewOverdue",
 ]
 
 EXPECTED_RULES = {
@@ -100,6 +102,16 @@ EXPECTED_RULES = {
     },
     "PopifyDispatchFailures": {
         "expr": 'increase(popify_dispatch_attempts_total{job="popify-api",outcome="failed"}[5m]) > 0',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyHumanReviewTimestampInvalid": {
+        "expr": 'popify_human_review_invalid_timestamp_items{job="popify-api"} > 0',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyHumanReviewOverdue": {
+        "expr": 'popify_human_review_overdue{job="popify-api"} > 0',
         "for": "1m",
         "severity": "warning",
     },
