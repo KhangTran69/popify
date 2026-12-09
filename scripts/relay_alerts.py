@@ -24,7 +24,7 @@ from scripts.check_operations import (
     handoff_summary,
     locked_state,
     private_directory,
-    private_regular,
+    read_private_bytes,
     record_heartbeat,
     strict_json_loads,
     update_outbox,
@@ -227,11 +227,7 @@ def read_receiver_token(path):
     private_directory(path.parent)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        info = private_regular(fd)
-        if not 1 <= info.st_size <= 1024:
-            raise ValueError("Invalid credential file size")
-        with os.fdopen(fd, "r", encoding="ascii", closefd=False) as source:
-            return source.read(1025).rstrip("\r\n")
+        return read_private_bytes(fd, 1024).decode("ascii").rstrip("\r\n")
     finally:
         os.close(fd)
 
@@ -264,10 +260,14 @@ class LocalReceiptSink:
                 # Replay is accepted only for the same immutable receipt.
                 fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 try:
-                    private_regular(fd)
-                    with os.fdopen(fd, "rb", closefd=False) as existing:
-                        if existing.read(len(data) + 1) != data:
-                            raise ValueError("Conflicting receipt")
+                    # A crash after no-clobber link publication can leave a
+                    # temporary hardlink. Preserve identical durable receipts.
+                    try:
+                        existing = read_private_bytes(fd, 16384, single_link=False)
+                    except ValueError:
+                        raise ValueError("Conflicting receipt") from None
+                    if existing != data:
+                        raise ValueError("Conflicting receipt")
                     os.fsync(fd)
                 finally:
                     os.close(fd)

@@ -483,3 +483,37 @@ def test_duplicate_content_length_receipt_is_blocked(tmp_path, monkeypatch):
     sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts", "synthetic-token-123456")
     with pytest.raises(relay.BlockedDeliveryError, match="Ambiguous"):
         sink(event)
+
+
+def test_receiver_token_refuses_hardlinked_credentials(tmp_path):
+    import os
+
+    from scripts.relay_alerts import read_receiver_token
+
+    token = tmp_path / "token"
+    token.write_text("synthetic-credential\n", encoding="ascii")
+    token.chmod(0o600)
+    alias = tmp_path / "alias"
+    os.link(token, alias)
+    with pytest.raises(ValueError, match="owner-only regular state file"):
+        read_receiver_token(token)
+    alias.unlink()
+    assert read_receiver_token(token) == "synthetic-credential"
+
+
+def test_local_receipt_replays_after_interrupted_link_publication(tmp_path):
+    import os
+
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    directory = tmp_path / "receipts"
+    directory.mkdir(mode=0o700)
+    sink = LocalReceiptSink(directory)
+    sink(events[0])
+    receipt = directory / (events[0]["event_id"] + ".json")
+    temporary = directory / ".receipt-interrupted"
+    os.link(receipt, temporary)
+    before = receipt.read_bytes()
+    assert relay_pending(path, sink, limit=1) == 1
+    assert receipt.read_bytes() == temporary.read_bytes() == before
+    assert update_outbox(path) == events[1:]
