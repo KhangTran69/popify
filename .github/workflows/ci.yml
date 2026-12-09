@@ -193,11 +193,14 @@ jobs:
           docker compose stop n8n
           N8N_DISPATCH_ENABLED=true docker compose up -d --no-deps --force-recreate --wait --wait-timeout 120 api
           docker compose exec -T api python -m scripts.verify_outage queue --confirm-disposable
+          docker compose exec -T api python -m scripts.verify_mixed_outage queue --confirm-disposable
           N8N_DISPATCH_ENABLED=true docker compose restart api
           N8N_DISPATCH_ENABLED=true docker compose up -d --no-deps --wait --wait-timeout 120 api
           docker compose exec -T api python -m scripts.verify_outage pending --confirm-disposable
+          docker compose exec -T api python -m scripts.verify_mixed_outage pending --confirm-disposable
           docker compose start n8n
           docker compose exec -T api python -m scripts.verify_outage recovered --confirm-disposable
+          docker compose exec -T api python -m scripts.verify_mixed_outage recovered --confirm-disposable
           N8N_DISPATCH_ENABLED=false docker compose up -d --no-deps --force-recreate --wait --wait-timeout 120 api
       - name: Verify database outage and readiness recovery
         run: |

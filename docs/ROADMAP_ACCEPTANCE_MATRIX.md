@@ -1,0 +1,48 @@
+# PoPify acceptance matrix — December 9, 2026
+
+Controlling requirements: [release gates](RELEASE_GATES.md), [roadmap foundation](ROADMAP_FOUNDATION.md) and [operational handover](OPERATIONAL_HANDOVER.md) as recovered at `d767206`, with subsequent human corrections. All 13 original acceptance entries and seven continue/defer/cancel gates remain controlling. This matrix records preparation, not approval.
+
+## Exact-revision repository evidence
+
+- Main `6ceca0cb` has the same tree as the validated #58 head `e376f30`. Subsequent reviewed contributions were integrated into stacked branches, not all into main.
+- #82 `d4b3361`: [CommerceOps 48305488701](https://github.com/KhangTran69/popify/actions/runs/48305488701), 15/15 jobs and autofix, 593 tests, 89.83% coverage.
+- #83 `ab53471`: [48307390843](https://github.com/KhangTran69/popify/actions/runs/48307390843), 16/16 jobs and autofix, 596 tests, 89.83% coverage.
+- #84 `d78af1b`: [48307424419](https://github.com/KhangTran69/popify/actions/runs/48307424419), 16/16 jobs and autofix, 601 tests, 89.97% coverage.
+- #85 `9882044`: [48308430094](https://github.com/KhangTran69/popify/actions/runs/48308430094), 16/16 jobs and autofix, 602 tests, 89.99% coverage. The duplicate burst measured 46.754 ms new acknowledgment p95, 48.101 s order queue p95 and 40.826 s support queue p95, with zero final backlog. Overload measured 54.546 ms acknowledgment, 87.696 s order queue and 40.970 s support queue p95, with zero backlog. Coordinated disposable restore measured 5 seconds verified point age at loss and 95 seconds loss to verified service. These are synthetic CI observations, not actual RPO/RTO or merchant acceptance.
+- #86 accessibility, #87 relative-interval measurement, #88 monitor/relay custody and the consolidated mixed interruption candidate are implemented but require their own exact-head and integration checks. Do not inherit earlier CI results as new-head evidence. Record the terminal runs on their PRs.
+
+## All original release-acceptance entries
+
+| Original entry | Implemented repository capability and evidence | Still required |
+| --- | --- | --- |
+| Code review | Reviewed stack preparation; #81–85 exact-head CI complete; new integrated candidate and regression checks | Complete current-revision CI, reconcile integration tree, independent review of code, migrations, configuration and security; no unresolved critical issue; explicit merge authorization |
+| Identity | Managed PostgreSQL accounts, role checks, revocation, stale decision protection, restricted runtime role tooling, negative tests | Independent review, approved private HTTPS deployment, verified real access/revocation and break-glass ownership; MFA/SSO where required |
+| Ingress | Separate signed webhook/private operator gateway, bounded body and concurrent mutation admission, trusted proxy, safe HTML/JSON errors | Approved certificate, firewall/topology and traffic-based ingress limits; verify actual host and rollback |
+| Workflow correctness | Signed durable receipt, duplicate and stale event handling, competing workers, human approval, append-only audit/reconciliation, accessible correction, due retries; mixed interruption candidate | Independent review of mock behavior and exact-head interruption/approval evidence; approved external integration separately |
+| Operational health | Queue/worker metrics and invalid timing alerts, durable local outbox, receiver binding and scheduler watchdog, stable private-state reader candidate | Complete candidate validation, independently owned receiver and escalation, actual delivery/recovery and staffed availability observations |
+| Capacity | Eight scheduled profiles with actual HTTP/n8n, concurrent and duplicate bursts, original workload gates, mixed outage candidate | Verify new candidate, obtain approved representative aggregate arrival mix/topology and measure sustained deployed workload; normal p95 limits remain unchanged |
+| Backup/recovery | Encrypted logical and physical PostgreSQL/n8n backups, WAL and descendant recovery catalogs, replacement key and coordinated restore exercises; measured synthetic objectives | Independent immutable offsite custody, key exercise, approved host-loss restoration and measured operational RPO/RTO; restricted replication action remains blocked |
+| Privacy | Minimized payload, safe logs/errors, inventory, private evidence custody, optional AI authorization gate and disclosure suppression | Approved access, retention/deletion, incident and processing policies; no real data until authorized |
+| Accessibility | Automated axe, 320px reflow, managed-role keyboard focus and correction checks; expanded all-violation and text-spacing candidate | Complete new browser checks; independently verify all relevant WCAG 2.2 AA criteria on approved staging with keyboard, screen reader, zoom and contrast |
+| Shopify integration | Synthetic signed delivery, replay, concurrency, stale update and field validation | Authorized development store and real provider test receipts without actual customer/order information |
+| Provider execution | Mock-only human-approved actions, stable idempotency, blocked uncertain outcomes and reconciliation | Separate authorized provider sandbox, least privilege, real provider idempotency/reconciliation; live financial/customer actions remain disabled |
+| Merchant validation | Persisted synthetic lifecycle measures, privacy-bounded stratified comparable cohort calculator, relative active interval candidate excluding waiting and gaps | Approved controlled merchant participation, measurement method, comparable workload and independently assessed errors/feedback; proposed 20% median reduction remains unapproved |
+| Multi-store/commercialization | Offline operating-cost and maintenance-capacity assessment and ownership procedures | Actual buyer demand, tenant-isolation design and verification, business/legal approval, sustainable cost and staffing evidence; separate authorization |
+
+## Decision gates
+
+| Gate | Original decision scope | Current status |
+| --- | --- | --- |
+| M1 — December 2026 | Baseline, risk register, prioritized backlog | Repository inputs prepared; formal decision and owner assignments open |
+| M3 — February 2027 | Security, identity, reliability | Synthetic technical preparation; independent review and verified approved restore outstanding |
+| M6 — May 2027 | Secure staging and operational readiness | Private disposable staging evidence; deployed verification, representative load, manual accessibility, authorized dev store and rollback outstanding |
+| M9 — August 2027 | Controlled merchant pilot | Measurement/privacy prerequisites; no authorized participation or feedback claimed |
+| M12 — November 2027 | Measured value and commercialization decision | No observed merchant outcomes or approved improvement target |
+| M15 — February 2028 | Stabilization and expansion reassessment | Actual reliability history, risks and expansion decision outstanding |
+| M18 — May 2028 | Sustainable operation, ownership and maintenance | Actual assigned owners, reviews, cost and maintenance evidence outstanding |
+
+## Boundaries and technical continuation
+
+Coverage at least 85%; signed webhook acknowledgment p95 at most 500 ms; normal queue waiting p95 at most 120 seconds; RPO at most 24 hours; RTO at most 4 hours; WCAG 2.2 AA; all original mixed and overload acceptance criteria. No extra technical check substitutes for these business requirements. The proposed at least 20% median active handling-time improvement requires explicit approval.
+
+Independent engineering work includes resolving any new candidate failures, examining untested accessibility and integration paths, verifying representative failure and overload conditions, and addressing substantive findings. Do not claim independent scope exhausted from passing synthetic checks. Keep the modular monolith, single-store mock execution, privacy and evidence-bound human approval. Do not merge, deploy, process real merchant data, execute live provider actions, circumvent restricted replication or fabricate approvals.
