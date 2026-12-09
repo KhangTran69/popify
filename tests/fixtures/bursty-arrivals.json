@@ -1,0 +1,5 @@
+{
+  "order_offsets_seconds": [0, 0, 0, 60, 60, 60, 120, 120, 120, 180, 180, 180],
+  "independent_support_offsets_seconds": [5, 5, 5, 65, 65, 65, 125, 125, 125, 185, 185, 185],
+  "deadline_seconds": 540
+}

@@ -23,6 +23,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.services import as_utc
+from scripts.arrival_plan import load_plan
 from scripts.benchmark import percentile_ms
 
 # orders, order interval, deadline, independent support count and interval.
@@ -87,10 +88,23 @@ def submit_support(client, key, *, paired):
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--confirm-disposable", action="store_true", required=True)
-    parser.add_argument("--profile", choices=PROFILES, default="steady")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--profile", choices=PROFILES)
+    mode.add_argument("--arrival-plan", help="local identifier-free synthetic arrival offsets")
     parser.add_argument("--expect-dispatch", action="store_true")
     args = parser.parse_args()
-    count, interval, deadline, independent_count, independent_interval = PROFILES[args.profile]
+    args.profile = "custom" if args.arrival_plan else args.profile or "steady"
+    if args.arrival_plan:
+        try:
+            order_offsets, support_offsets, deadline = load_plan(args.arrival_plan)
+        except (OSError, ValueError):
+            parser.error("Invalid synthetic arrival plan.")
+        count, independent_count = len(order_offsets), len(support_offsets)
+        interval = independent_interval = None
+    else:
+        count, interval, deadline, independent_count, independent_interval = PROFILES[args.profile]
+        order_offsets = tuple(i * interval for i in range(count))
+        support_offsets = tuple(i * independent_interval for i in range(independent_count))
     assert settings.n8n_dispatch_enabled == args.expect_dispatch, "Dispatch mode mismatch"
     assert os.environ.get("POPIFY_ENV") == "development" and settings.llm_mode == "mock"
     assert (
@@ -98,6 +112,18 @@ def run():
         and not settings.shopify_admin_token
         and not settings.openai_api_key
     )
+    if args.arrival_plan:
+        # Accept custom load only against an empty mock fixture with the dedicated
+        # synthetic signing key. Never replay customer records or production traffic.
+        if (
+            settings.shopify_webhook_secret != "synthetic-ci-scheduled-intake-only"
+            or settings.allow_external_ai
+        ):
+            raise RuntimeError("Custom arrivals require the synthetic-only signing fixture")
+        with SessionLocal() as db:
+            for model in (Order, Case, Delivery, Approval, ActionExecution):
+                if db.scalar(select(model.id).limit(1)) is not None:
+                    raise RuntimeError("Custom arrivals require an empty disposable database")
     prefix = "scheduled-" + uuid.uuid4().hex[:12]
     keys = [f"{prefix}-{i}" for i in range(count)]
     independent_keys = [f"{prefix}-independent-{i}" for i in range(independent_count)]
@@ -118,12 +144,12 @@ def run():
         while time.monotonic() - start < deadline:
             elapsed = time.monotonic() - start
             for i, key in enumerate(keys):
-                if key not in submitted and elapsed >= i * interval:
+                if key not in submitted and elapsed >= order_offsets[i]:
                     ack.append(signed_order(client, key, delayed=(i == 0)))
                     submitted.add(key)
                     last_submission = time.monotonic()
             for i, key in enumerate(independent_keys):
-                if key not in independent_submitted and elapsed >= i * independent_interval:
+                if key not in independent_submitted and elapsed >= support_offsets[i]:
                     support_ack.append(submit_support(client, key, paired=False))
                     independent_submitted.add(key)
                     last_support_submission = time.monotonic()
@@ -359,6 +385,15 @@ def run():
                 "arrival_interval_seconds": interval,
                 "independent_support_cases": len(independent_keys),
                 "independent_support_interval_seconds": independent_interval,
+                **(
+                    {
+                        "order_offsets_seconds": order_offsets,
+                        "independent_support_offsets_seconds": support_offsets,
+                        "deadline_seconds": deadline,
+                    }
+                    if args.arrival_plan
+                    else {}
+                ),
                 "elapsed_seconds": round(elapsed, 3),
                 "combined_completions_per_minute": round(
                     (2 * count + len(independent_keys)) * 60 / elapsed, 3

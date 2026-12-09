@@ -30,3 +30,21 @@ p a:not(.button),.field-help a:not(.button){text-decoration:underline;text-under
 .table-scroll:focus-visible{outline:3px solid var(--green);outline-offset:-3px}
 button[aria-disabled="true"],input[type="submit"][aria-disabled="true"]{opacity:.7;cursor:wait}
 .refresh-toggle{display:flex;align-items:center;gap:8px;font-size:13px}.refresh-toggle input{width:auto;flex:none}.refresh-toggle[hidden]{display:none}
+
+/* Let narrow-screen text and controls reflow without hiding page overflow.
+   Wide data tables keep their existing keyboard-scrollable regions. */
+@media(max-width:400px){
+  .wrap,.login-layout,.guest-top,.top,.sidebar{padding-left:12px;padding-right:12px}
+  .login-card,.box,.demo-intro{padding:16px;min-width:0}
+  .metrics,.cols,.detailgrid,.workflows,.demo-intro,.login-layout{grid-template-columns:minmax(0,1fr)}
+  .panel,.metric,.headline>*,.attention>*,.sidebar-bottom>*,.top-actions>*{min-width:0;max-width:100%}
+  .headline,.panelhead,.filters,.pagination,.guest-top,.sidebar-bottom,.demo-related{flex-wrap:wrap}
+  .button,button,.mode,.pill,.logout{white-space:normal;overflow-wrap:anywhere}
+  .facts,.review-section .facts{grid-template-columns:minmax(0,1fr);gap:5px}
+  .facts dd{margin-bottom:9px}
+  .filters select{min-width:0}
+  .filters>div{min-width:0;max-width:100%}
+  .top{height:auto;min-height:58px}
+  .top-actions{padding:8px 0}
+  .preview-banner,.workspace,.headline,.panelhead,.notice{overflow-wrap:anywhere}
+}
