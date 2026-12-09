@@ -48,3 +48,10 @@ button[aria-disabled="true"],input[type="submit"][aria-disabled="true"]{opacity:
   .top-actions{padding:8px 0}
   .preview-banner,.workspace,.headline,.panelhead,.notice{overflow-wrap:anywhere}
 }
+
+/* On short desktop viewports the fixed workspace navigation must remain
+   reachable by keyboard, including the sign-out control below the menu. */
+@media(min-width:801px){
+  .sidebar{overflow:auto;overscroll-behavior:contain}
+  .sidebar>*{flex-shrink:0}
+}

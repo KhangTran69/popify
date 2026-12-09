@@ -17,7 +17,12 @@ from pathlib import Path
 from scripts.archive_custody import private_dir, sync_dir
 from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_chain import load_private, write_private
-from scripts.recovery_health import measured_rehearsal, valid_epoch, verify_rehearsal
+from scripts.recovery_health import (
+    measured_rehearsal,
+    protect_health_destination,
+    valid_epoch,
+    verify_rehearsal,
+)
 from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.stack_recovery import verify_stack, verify_stack_keys
 
@@ -191,6 +196,9 @@ def publish(
     require_measured_rehearsal=False,
 ):
     path, primary, secondary = Path(path), Path(primary), Path(secondary)
+    protect_health_destination(
+        path, roots=(primary, secondary, keyring), inputs=(rehearsal, point_witness)
+    )
     private_dir(path.parent)
     # Same ordered custody locks as rotation/quarantine/replication. Monitoring
     # never observes a partially published or concurrently replaced generation.

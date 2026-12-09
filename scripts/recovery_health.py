@@ -249,6 +249,17 @@ def validate_receipt(data):
     return data
 
 
+def protect_health_destination(path, *, roots, inputs):
+    """Never publish mutable health output inside protected evidence or over an input."""
+    target = Path(path).resolve()
+    if (
+        target.name == ".lifecycle.lock"
+        or any(target.is_relative_to(Path(root).resolve()) for root in roots if root is not None)
+        or any(target == Path(source).resolve() for source in inputs if source is not None)
+    ):
+        raise ValueError("Health output must be separate from recovery evidence and keys")
+
+
 def publish(
     path,
     primary,
@@ -265,6 +276,7 @@ def publish(
     allow_synthetic=False,
 ):
     path, primary, secondary = Path(path), Path(primary), Path(secondary)
+    protect_health_destination(path, roots=(primary, secondary, keyring), inputs=(rehearsal,))
     private_dir(path.parent)
     # Use the same ordered custody locks as full-stack health and lifecycle
     # changes so verification cannot race cooperative rotation or quarantine.
