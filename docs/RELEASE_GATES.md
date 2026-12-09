@@ -77,3 +77,30 @@ The disposable pilot verifier also reports explicitly selected initial signed or
 Synthetic order cohort reporting counts unprocessed and inconsistent selected receipts in its overall outcome denominator instead of silently excluding them. A clean mock outcome additionally requires the persisted execution action, evidence hash and attempt to match both the reviewed snapshot and the success audit; contradictory or unattributed decision events are excluded from clean outcomes and timing samples. The managed verifier includes four explicit order receipts with successful, rejected, uncertain and pending outcomes, alongside the established five-inquiry support recovery cohort. These are small deterministic regression cohorts, not representative merchant workloads or a handling-time baseline.
 
 For a reconciled predecessor, cohort reporting requires the complete ordered reconciliation chain and exactly one matching audit per assertion, including actor, outcome, previous revision, execution identity and correlation. Missing or contradictory reconciliation evidence cannot turn a replacement action into a clean success; the disposable PostgreSQL verifier removes one audit in a rolled-back transaction and checks both exclusion and restored attribution. A concurrent managed administrator HTTP exercise verifies that only one role change can commit for the same observed account history version.
+
+### Active handling-time and error comparison
+
+The offline `python -m scripts.pilot_value <local-aggregate.json>` command prepares descriptive M9/M12 evidence without accessing the application database or external services. Its input accepts only two anonymized cohorts, with the total cases, measured active handling durations in seconds (one per measured case), count assessed against the agreed error rubric, and number of assessed cases with errors. It reports measurement coverage, medians, error rates, relative median reduction, and percentage-point error-rate change. It refuses unknown fields and suppresses comparative claims when either cohort is empty or incomplete. The optional comparison target must be supplied explicitly; the original proposed 20% target is not an approved commitment. Example for a disposable synthetic demonstration:
+
+```json
+{
+  "scope": "synthetic",
+  "target_percent": 20,
+  "baseline": {
+    "total_cases": 3,
+    "active_handling_seconds": [80, 100, 120],
+    "cases_assessed_for_errors": 3,
+    "cases_with_errors": 1
+  },
+  "observed": {
+    "total_cases": 3,
+    "active_handling_seconds": [60, 75, 90],
+    "cases_assessed_for_errors": 3,
+    "cases_with_errors": 0
+  }
+}
+```
+
+Use synthetic inputs until a separately authorized pilot establishes the measurement method, comparable workloads, active-time baseline, error rubric and data handling rules. `operator_supplied` labels a future anonymous aggregate input; it does not prove authorization or representativeness. Do not include participant, customer, merchant or case identifiers, raw messages, feedback text, or elapsed queue durations. No synthetic comparison proves actual business value or constitutes a continue/defer/cancel decision.
+
+For `operator_supplied` evidence, the input must also contain an explicitly selected `minimum_reportable_cases` integer of at least two, agreed under the approved privacy procedure. This is a disclosure control, not a pilot acceptance threshold. If total cases, measured durations or assessed cases fall below that minimum, the calculator suppresses that cohort's numeric results and any comparison. If either binary error cell (errors or nonerrors) is smaller than the minimum, it suppresses the error count, rate and comparative rate change while preserving an otherwise eligible handling-time comparison. Synthetic fixtures retain their original reporting behavior. Keep inputs and outputs local to the approved operator: exact medians and overlapping cohorts can still reveal information, so this suppression rule is not an anonymization guarantee or permission to publish reports. The privacy owner must approve cohort selection, repeated reporting, access and retention before any real evidence is collected or shared.
