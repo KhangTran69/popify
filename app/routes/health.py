@@ -120,6 +120,12 @@ def readiness(db: Session = Depends(get_db)):
                 .limit(1)
             ):
                 return JSONResponse({"status": "not_ready"}, status_code=503)
+        if settings.require_restricted_runtime:
+            # Perform this last: the grant verifier uses a transaction-local
+            # catalog search path. Never repair grants during a health request.
+            from scripts.runtime_role import verify_current_runtime_role
+
+            verify_current_runtime_role(db.connection())
     except Exception:  # noqa: BLE001 - readiness fails closed without exposing internals
         return JSONResponse({"status": "not_ready"}, status_code=503)
     return {"status": "ready"}
