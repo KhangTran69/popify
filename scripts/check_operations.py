@@ -800,10 +800,14 @@ def add_retention_health(snapshot, path, maximum_age, now):
 
 def add_audit_health(snapshot, path, maximum_age, now, *, require_anchor=False):
     receipt = read_audit_health(path, now, maximum_age)
-    if receipt is None or receipt["status"] == "unavailable" or (
-        require_anchor
-        and receipt["status"] == "verified"
-        and receipt.get("baseline_binding") != "matched"
+    if (
+        receipt is None
+        or receipt["status"] == "unavailable"
+        or (
+            require_anchor
+            and receipt["status"] == "verified"
+            and receipt.get("baseline_binding") != "matched"
+        )
     ):
         preserve_alerts(snapshot, AUDIT_CODES[1:])
         add_operational_alert(

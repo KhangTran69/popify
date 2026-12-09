@@ -158,9 +158,7 @@ def read_checkpoint(path, key, *, anchor_file=None):
     verify_manifest(key, value)
     if anchor_file is not None:
         anchor = read_private(anchor_file, 65).decode("ascii").removesuffix("\n")
-        if not DIGEST.fullmatch(anchor) or not hmac.compare_digest(
-            anchor, value["authentication"]
-        ):
+        if not DIGEST.fullmatch(anchor) or not hmac.compare_digest(anchor, value["authentication"]):
             raise ValueError("Audit checkpoint differs from the supplied custody anchor")
     return value
 
@@ -195,7 +193,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--key-file", required=True)
     parser.add_argument("--previous")
-    parser.add_argument("--anchor-file", help="Private independently supplied checkpoint authentication")
+    parser.add_argument(
+        "--anchor-file", help="Private independently supplied checkpoint authentication"
+    )
     parser.add_argument("--output")
     parser.add_argument("--status-file", help="publish only an aggregate comparison receipt")
     parser.add_argument("--confirm-approved-checkpoint", required=True, action="store_true")

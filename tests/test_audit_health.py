@@ -100,8 +100,13 @@ def test_required_anchor_preserves_failure_until_matching_comparison(tmp_path, m
     monkeypatch.setattr(audit_health.time, "time", lambda: 1000)
     monkeypatch.setattr(audit_checkpoint, "capture", lambda *args: before)
     args = [
-        "--key-file", str(key), "--previous", str(baseline),
-        "--status-file", str(health), "--confirm-approved-checkpoint",
+        "--key-file",
+        str(key),
+        "--previous",
+        str(baseline),
+        "--status-file",
+        str(health),
+        "--confirm-approved-checkpoint",
     ]
     state = {"audit_integrity_failed": 990}
     assert audit_checkpoint.main(args) == 0
