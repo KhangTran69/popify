@@ -14,6 +14,7 @@ import os
 import time
 import uuid
 from datetime import timedelta
+from functools import partial
 from itertools import pairwise
 
 import httpx
@@ -23,6 +24,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.services import as_utc
+from scripts.arrival_dispatch import MAX_PARALLELISM, execute_arrivals
 from scripts.arrival_plan import arrival_summary, checked_timings, load_plan
 from scripts.benchmark import percentile_ms
 
@@ -92,7 +94,12 @@ def run():
     mode.add_argument("--profile", choices=PROFILES)
     mode.add_argument("--arrival-plan", help="local identifier-free synthetic arrival offsets")
     parser.add_argument("--expect-dispatch", action="store_true")
+    parser.add_argument("--arrival-parallelism", type=int, default=1)
     args = parser.parse_args()
+    if not 1 <= args.arrival_parallelism <= MAX_PARALLELISM or (
+        args.arrival_parallelism != 1 and not args.arrival_plan
+    ):
+        parser.error("Concurrent arrivals require a bounded disposable custom plan")
     args.profile = "custom" if args.arrival_plan else args.profile or "steady"
     if args.arrival_plan:
         try:
@@ -130,6 +137,7 @@ def run():
     independent_submitted, independent_wait = set(), {}
     support_ack = []
     actual_order_offsets, actual_independent_offsets = [], []
+    peak_concurrent_arrivals = 0
     last_support_submission = None
     start = time.monotonic()
     started_at = utcnow()
@@ -144,18 +152,31 @@ def run():
     with httpx.Client(base_url="http://127.0.0.1:8000", timeout=10) as client:
         while time.monotonic() - start < deadline:
             elapsed = time.monotonic() - start
-            for i, key in enumerate(keys):
-                if key not in submitted and elapsed >= order_offsets[i]:
-                    actual_order_offsets.append(time.monotonic() - start)
-                    ack.append(signed_order(client, key, delayed=(i == 0)))
+            due = [
+                ("orders", key, partial(signed_order, client, key, delayed=(i == 0)))
+                for i, key in enumerate(keys)
+                if key not in submitted and elapsed >= order_offsets[i]
+            ]
+            due.extend(
+                ("support", key, partial(submit_support, client, key, paired=False))
+                for i, key in enumerate(independent_keys)
+                if key not in independent_submitted and elapsed >= support_offsets[i]
+            )
+            observations, peak = execute_arrivals(
+                [task for _, _, task in due], parallelism=args.arrival_parallelism
+            )
+            peak_concurrent_arrivals = max(peak_concurrent_arrivals, peak)
+            for (kind, key, _), (began, ended, latency) in zip(due, observations, strict=True):
+                if kind == "orders":
+                    actual_order_offsets.append(began - start)
+                    ack.append(latency)
                     submitted.add(key)
-                    last_submission = time.monotonic()
-            for i, key in enumerate(independent_keys):
-                if key not in independent_submitted and elapsed >= support_offsets[i]:
-                    actual_independent_offsets.append(time.monotonic() - start)
-                    support_ack.append(submit_support(client, key, paired=False))
+                    last_submission = max(last_submission or ended, ended)
+                else:
+                    actual_independent_offsets.append(began - start)
+                    support_ack.append(latency)
                     independent_submitted.add(key)
-                    last_support_submission = time.monotonic()
+                    last_support_submission = max(last_support_submission or ended, ended)
             ready_for_support = []
             with SessionLocal() as db:
                 for key in submitted:
@@ -379,9 +400,14 @@ def run():
 
     checked_timings(ack)
     checked_timings(support_ack)
+    ordered_starts = args.arrival_parallelism == 1
     arrivals = {
-        "orders": arrival_summary(order_offsets, actual_order_offsets),
-        "independent_support": arrival_summary(support_offsets, actual_independent_offsets),
+        "orders": arrival_summary(
+            order_offsets, actual_order_offsets, require_ordered=ordered_starts
+        ),
+        "independent_support": arrival_summary(
+            support_offsets, actual_independent_offsets, require_ordered=ordered_starts
+        ),
     }
     print(
         "SCHEDULED WORKLOAD "
@@ -406,6 +432,8 @@ def run():
                 ),
                 "elapsed_seconds": round(elapsed, 3),
                 "arrival_schedule_observations": arrivals,
+                "configured_arrival_parallelism": args.arrival_parallelism,
+                "peak_concurrent_arrival_tasks": peak_concurrent_arrivals,
                 "combined_completions_per_minute": round(
                     (2 * count + len(independent_keys)) * 60 / elapsed, 3
                 ),
@@ -441,6 +469,8 @@ def run():
             }
         )
     )
+    if args.arrival_parallelism > 1:
+        assert peak_concurrent_arrivals > 1, "Concurrent arrival fixture did not exercise overlap"
     if args.profile == "steady":
         assert percentile_ms(list(order_wait.values()), 0.95) <= 120, (
             "Steady order queue p95 exceeded 120 seconds"

@@ -147,3 +147,12 @@ def test_histogram_refuses_repeated_bins_and_identifiers():
     data["bins"][0]["customer"] = "private"
     with pytest.raises(ValueError):
         compile_histogram(data)
+
+
+def test_concurrent_arrival_summary_preserves_planned_pairing_despite_start_reordering():
+    result = arrival_summary((0, 1), (4, 3), require_ordered=False)
+    assert result["observed_first_seconds"] == 3
+    assert result["observed_last_seconds"] == 4
+    assert result["start_delay_p95_seconds"] == 4
+    with pytest.raises(ValueError):
+        arrival_summary((0, 3), (4, 2), require_ordered=False)
