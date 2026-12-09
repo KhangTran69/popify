@@ -651,3 +651,66 @@ def test_old_reconciliation_replay_cannot_release_blocked_replacement():
             )
             == 3
         )
+
+
+def test_reconciliation_correction_preserves_valid_input_without_appending():
+    token = sign_in()
+    approval_id = make_ambiguous_approval(2701)
+    url = f"/approvals/{approval_id}/reconcile"
+    explanation = "Synthetic review found no completed action."
+    form = {
+        "csrf_token": token,
+        "outcome": "confirmed_not_executed",
+        "explanation": explanation,
+        "reference": "",
+        "observed_revision": "0",
+    }
+    response = client.post(url, data=form, headers={"Accept": "text/html"})
+    assert response.status_code == 409
+    assert "Check your reconciliation" in response.text
+    assert 'href="#reconcile-reference"' in response.text
+    assert f">{explanation}</textarea>" in response.text
+    assert 'value="confirmed_not_executed" selected' in response.text
+    assert 'name="observed_revision" value="0"' in response.text
+    with TestingSession() as db:
+        assert db.get(Approval, approval_id).execution_status == "ambiguous"
+        assert db.scalar(select(func.count()).select_from(ExecutionReconciliation)) == 0
+    corrected = client.post(
+        url, data={**form, "reference": "SYNTH-CORRECTED-2701"}, follow_redirects=False
+    )
+    assert corrected.status_code == 303
+    with TestingSession() as db:
+        assert db.get(Approval, approval_id).execution_status == "reconciled_not_executed"
+        assert db.scalar(select(func.count()).select_from(ExecutionReconciliation)) == 1
+
+
+def test_stale_reconciliation_correction_requires_new_review():
+    token = sign_in()
+    approval_id = make_ambiguous_approval(2702)
+    with TestingSession() as db:
+        reconcile_approval_execution(
+            db,
+            approval_id,
+            "still_unknown",
+            "Another operator reviewed the synthetic record.",
+            "",
+            "operator",
+        )
+    response = client.post(
+        f"/approvals/{approval_id}/reconcile",
+        data={
+            "csrf_token": token,
+            "outcome": "confirmed_completed",
+            "explanation": "Unsubmitted synthetic stale explanation.",
+            "reference": "",
+            "observed_revision": "0",
+        },
+        headers={"Accept": "text/html"},
+    )
+    assert response.status_code == 409
+    assert "Reconciliation state changed" in response.text
+    assert "Unsubmitted synthetic stale explanation." not in response.text
+    assert 'name="observed_revision" value="1"' in response.text
+    with TestingSession() as db:
+        assert db.get(Approval, approval_id).execution_status == "ambiguous"
+        assert db.scalar(select(func.count()).select_from(ExecutionReconciliation)) == 1

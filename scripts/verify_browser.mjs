@@ -131,6 +131,29 @@ try {
   assert(await queue.evaluate(el => el.scrollWidth > el.clientWidth), "Expected scrollable mobile queue table");
   await page.keyboard.press("ArrowRight");
   await page.waitForFunction(() => document.activeElement.scrollLeft > 0);
+  // A deliberately incomplete reconciliation must preserve valid input without
+  // recording an assertion. Exercise actual HTML form correction and keyboard focus.
+  await page.goto(base + "/demo");
+  await Promise.all([
+    page.waitForURL(/\/demo\/scenarios\/\d+/),
+    page.getByRole("button", {name:/Start ambiguous run/i}).click()
+  ]);
+  await page.getByRole("link", {name:"Review pending decision"}).click();
+  const ambiguousApproval = page.url();
+  await page.getByRole("button", {name:"Approve mock action"}).click();
+  await page.goto(ambiguousApproval);
+  await page.getByLabel("New operator conclusion").selectOption("confirmed_not_executed");
+  const explanation = "Synthetic browser evidence requires a supporting reference.";
+  await page.getByLabel("Evidence and explanation").fill(explanation);
+  await Promise.all([page.waitForNavigation(), page.getByRole("button", {name:"Append reconciliation"}).click()]);
+  const correction = page.getByRole("heading", {name:"Check your reconciliation"});
+  assert(await correction.evaluate(el => document.activeElement === el));
+  assert.equal(await page.getByLabel("Evidence and explanation").inputValue(), explanation);
+  await page.getByRole("link", {name:/Supporting reference: A supporting reference/}).focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "reconcile-reference");
+  await checkFocusNotObscured(page, "reconciliation-correction-focus", report);
+  await checkReflow(page, "reconciliation-correction", report, scan);
   console.log("PASS: Chromium keyboard navigation, login, representative pages, mock approval and mobile recovery");
 } finally {
   writeFileSync(process.env.POPIFY_ACCESSIBILITY_REPORT || "accessibility-report.json", JSON.stringify(report, null, 2));
