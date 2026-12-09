@@ -40,7 +40,9 @@ def test_active_interval_comparison_excludes_waiting_and_gaps():
     result = summarize(fixture())
     assert result["baseline"]["median_active_handling_seconds"] == 100
     assert result["observed"]["median_active_handling_seconds"] == 70
-    assert result["comparison"]["median_active_handling_time_reduction_percent"] == pytest.approx(30)
+    assert result["comparison"]["median_active_handling_time_reduction_percent"] == pytest.approx(
+        30
+    )
     assert result["comparison"]["error_rate_change_percentage_points"] == -50
     assert result["comparison"]["meets_supplied_target"] is None
     assert result["measurement_protocol_status"] == result["work_mix_status"] == "matched"
