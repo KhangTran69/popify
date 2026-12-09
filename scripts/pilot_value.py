@@ -206,7 +206,116 @@ def summarize_stratified(value):
     return report
 
 
+MAX_RELATIVE_MILLISECONDS = 2**53 - 1
+MAX_CASES_PER_COHORT = 5000
+MAX_INTERVALS_PER_CASE = 200
+
+
+def session_cohort(value):
+    """Derive per-case active duration from disjoint, relative time intervals."""
+    if not isinstance(value, dict) or set(value) != {
+        "measurement_revision",
+        "error_rubric_revision",
+        "cases",
+    }:
+        raise ValueError("Session cohorts require only protocol revisions and case observations.")
+    revisions = (
+        count(value["measurement_revision"]),
+        count(value["error_rubric_revision"]),
+    )
+    if any(not 1 <= revision <= MAX_RELATIVE_MILLISECONDS for revision in revisions):
+        raise ValueError("Protocol revisions must be positive integers.")
+    cases = value["cases"]
+    if not isinstance(cases, list) or len(cases) > MAX_CASES_PER_COHORT:
+        raise ValueError("Session cohort exceeds the case bound.")
+    durations = []
+    assessed = errors = 0
+    for case in cases:
+        if not isinstance(case, dict) or set(case) != {"intervals", "error"}:
+            raise ValueError("Only relative intervals and an error assessment are accepted.")
+        error = case["error"]
+        if error is not None and type(error) is not bool:
+            raise ValueError("Error assessment must be true, false or null.")
+        if error is not None:
+            assessed += 1
+            errors += int(error)
+        intervals = case["intervals"]
+        if intervals is None:
+            continue
+        if not isinstance(intervals, list) or not 1 <= len(intervals) <= MAX_INTERVALS_PER_CASE:
+            raise ValueError("Invalid interval collection; use null for unmeasured cases.")
+        previous_end = active = 0
+        for interval in intervals:
+            if not isinstance(interval, dict) or set(interval) != {"start_ms", "end_ms", "kind"}:
+                raise ValueError("Only bounded relative interval fields are accepted.")
+            start = count(interval["start_ms"])
+            end = count(interval["end_ms"])
+            if not previous_end <= start < end <= MAX_RELATIVE_MILLISECONDS:
+                raise ValueError("Intervals must be ordered, positive and nonoverlapping.")
+            if interval["kind"] not in ("active", "waiting"):
+                raise ValueError("Unknown interval kind.")
+            if interval["kind"] == "active":
+                active += end - start
+            previous_end = end
+        if active:
+            durations.append(active / 1000)
+    return {
+        "total_cases": len(cases),
+        "active_handling_seconds": durations,
+        "cases_assessed_for_errors": assessed,
+        "cases_with_errors": errors,
+    }, revisions
+
+
+def summarize_sessions(value):
+    """Reuse matched-mix, completeness and disclosure controls on derived observations."""
+    if not {"scope", "sessions"} <= set(value) <= {
+        "scope",
+        "sessions",
+        "target_percent",
+        "minimum_reportable_cases",
+    }:
+        raise ValueError("Invalid session evidence fields.")
+    sessions = value["sessions"]
+    if not isinstance(sessions, dict) or not sessions or not set(sessions) <= WORK_STRATA:
+        raise ValueError("Require fixed, identifier-free work categories.")
+    strata = {}
+    revisions = set()
+    for category, pair in sessions.items():
+        if not isinstance(pair, dict) or set(pair) != {"baseline", "observed"}:
+            raise ValueError("Each session category requires both cohorts.")
+        strata[category] = {}
+        for phase, cohort in pair.items():
+            derived, revision = session_cohort(cohort)
+            revisions.add(revision)
+            strata[category][phase] = derived
+    report = summarize_stratified(
+        {
+            **{key: item for key, item in value.items() if key != "sessions"},
+            "strata": strata,
+        }
+    )
+    same_protocol = len(revisions) == 1
+    report["measurement_protocol_status"] = "matched" if same_protocol else "different"
+    report["comparison_basis"] = "supplied_disjoint_relative_intervals"
+    if not same_protocol and report["comparison"]["status"] != "privacy_suppressed":
+        report["comparison"].update(
+            status="noncomparable_measurement_protocol",
+            median_active_handling_time_reduction_percent=None,
+            error_rate_change_percentage_points=None,
+            meets_supplied_target=None,
+        )
+    report["interpretation"] = (
+        "Descriptive comparison of active intervals, excluding waiting intervals and gaps. "
+        "Matching supplied protocol revisions do not verify observer accuracy, case uniqueness, "
+        "actual rubric equivalence, authorization or representativeness."
+    )
+    return report
+
+
 def summarize(value):
+    if isinstance(value, dict) and "sessions" in value:
+        return summarize_sessions(value)
     if isinstance(value, dict) and "strata" in value:
         return summarize_stratified(value)
     required = {"scope", "baseline", "observed"}
@@ -296,13 +405,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Local anonymized aggregate JSON file")
     parser.add_argument("--require-comparable-mix", action="store_true")
+    parser.add_argument("--require-session-evidence", action="store_true")
     args = parser.parse_args(argv)
     try:
         evidence = read_scoped_json(args.input, MAX_INPUT_BYTES, parse_evidence)
         if args.require_comparable_mix and (
-            not isinstance(evidence, dict) or "strata" not in evidence
+            not isinstance(evidence, dict) or not {"strata", "sessions"}.intersection(evidence)
         ):
             raise ValueError("Comparable work strata are required")
+        if args.require_session_evidence and (
+            not isinstance(evidence, dict) or "sessions" not in evidence
+        ):
+            raise ValueError("Relative interval observations are required")
         report = summarize(evidence)
         encoded = json.dumps(report, allow_nan=False, indent=2, sort_keys=True)
     except OSError:
@@ -316,7 +430,12 @@ def main(argv=None):
         )
         return 2
     print(encoded)
-    return 2 if args.require_comparable_mix and report["work_mix_status"] != "matched" else 0
+    if args.require_comparable_mix or args.require_session_evidence:
+        if report.get("work_mix_status") != "matched" or report.get(
+            "measurement_protocol_status", "matched"
+        ) != "matched":
+            return 2
+    return 0
 
 
 if __name__ == "__main__":
