@@ -1529,3 +1529,153 @@ def test_record_navigation_drops_database_unsafe_search_context():
     suffix, back = record_navigation({"from_queue": "orders", "q": "invalid\x00text"}, "order")
     assert suffix == "?from_queue=orders"
     assert back == "/queues/orders"
+
+
+def test_approval_journey_rejects_unrelated_audit_correlation_collisions(monkeypatch):
+    from app.record_journey import load_record_journey
+
+    monkeypatch.setattr(settings, "shopify_store_domain", "")
+    sign_in()
+    correlation = "synthetic-shared-correlation"
+    with TestingSession() as db:
+        order = Order(
+            external_id="scope-order",
+            order_number="#SCOPE-ORDER",
+            email="scope@example.test",
+            payload={},
+        )
+        unrelated_order = Order(
+            external_id="other-order",
+            order_number="#OTHER-ORDER",
+            email="other@example.test",
+            payload={},
+        )
+        db.add_all([order, unrelated_order])
+        db.flush()
+        case = Case(
+            order_id=order.id,
+            order_ref=order.order_number,
+            customer_email=order.email,
+            message="Synthetic inquiry",
+        )
+        unrelated_case = Case(message="Unrelated synthetic inquiry")
+        db.add_all([case, unrelated_case])
+        db.flush()
+        approval = create_approval(
+            db, "support", "case", case.id, "send_reply", {"correlation_id": correlation}
+        )
+        sibling = create_approval(
+            db,
+            "exception",
+            "case",
+            case.id,
+            "review_refund_request",
+            {"correlation_id": correlation},
+        )
+        unrelated = create_approval(
+            db,
+            "support",
+            "case",
+            unrelated_case.id,
+            "send_reply",
+            {"correlation_id": correlation},
+        )
+        order_approval = create_approval(
+            db,
+            "exception",
+            "order",
+            order.id,
+            "review_delayed_order",
+            {"correlation_id": correlation},
+        )
+        for kind, entity_id, marker in [
+            ("order", order.id, "linked-order-marker"),
+            ("case", case.id, "linked-case-marker"),
+            ("approval", sibling.id, "sibling-approval-marker"),
+            ("order", unrelated_order.id, "collision-other-order"),
+            ("case", unrelated_case.id, "collision-other-case"),
+            ("approval", unrelated.id, "collision-other-approval"),
+            ("workflow", approval.id, "collision-other-workflow"),
+            ("delivery", approval.id, "collision-other-delivery"),
+        ]:
+            audit(
+                db,
+                kind,
+                entity_id,
+                "synthetic_scope_marker",
+                details={"marker": marker},
+                correlation_id=correlation,
+            )
+        audit(
+            db,
+            "approval",
+            approval.id,
+            "synthetic_scope_marker",
+            details={"marker": "own-history-marker"},
+            correlation_id="previous-synthetic-correlation",
+        )
+        db.commit()
+        approval_id = approval.id
+        journey = load_record_journey(db, "approval", approval)
+        markers = {
+            row["event"].details["marker"]
+            for row in journey["events"]
+            if row["event"].event == "synthetic_scope_marker"
+        }
+        assert markers == {
+            "linked-order-marker",
+            "linked-case-marker",
+            "sibling-approval-marker",
+            "own-history-marker",
+        }
+        order_journey = load_record_journey(db, "approval", order_approval)
+        assert {
+            row["event"].details["marker"]
+            for row in order_journey["events"]
+            if row["event"].event == "synthetic_scope_marker"
+        } == {"linked-order-marker"}
+
+    page = client.get(f"/approvals/{approval_id}")
+    assert page.status_code == 200
+    assert "linked-case-marker" in page.text
+    assert "own-history-marker" in page.text
+    assert "collision-other-" not in page.text
+
+    # A historical case FK no longer verifies the current order identity.
+    with TestingSession() as db:
+        approval = db.get(Approval, approval_id)
+        case = db.get(Case, approval.subject_id)
+        case.customer_email = "changed@example.test"
+        db.commit()
+        journey = load_record_journey(db, "approval", approval)
+        assert all(
+            row["event"].details.get("marker") != "linked-order-marker"
+            for row in journey["events"]
+        )
+        assert any(
+            row["event"].details.get("marker") == "own-history-marker"
+            for row in journey["events"]
+        )
+
+
+def test_preview_journey_rejects_correlation_collision_without_losing_linked_history(monkeypatch):
+    from app.preview_scenarios import load_preview_scenario, start_preview_scenario
+
+    monkeypatch.setattr(settings, "preview_mode", True)
+    with TestingSession() as db:
+        first = start_preview_scenario(db, "success", "operator")
+        other = start_preview_scenario(db, "success", "operator")
+        audit(
+            db,
+            "case",
+            other.subject_id,
+            "synthetic_unrelated_marker",
+            correlation_id=first.supporting_facts["correlation_id"],
+        )
+        db.commit()
+        loaded = load_preview_scenario(db, first.id)
+        events = {event.event for event in loaded["events"]}
+        assert "preview_order_context_attached" in events
+        assert "preview_scenario_created" in events
+        assert "approval_requested" in events
+        assert "synthetic_unrelated_marker" not in events
