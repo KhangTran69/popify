@@ -353,3 +353,5 @@ The API exposes fixed-kind/reason aggregate admission rejection counters, includ
 ### Invalid pending timestamps
 
 Queue health counts missing or future intake/decision timestamps separately from legitimate future retry deadlines. Valid oldest-wait observations exclude invalid records; the operator table, durable monitor and private Prometheus gauge expose the invalid count. An invalid eligible record does not prove that a previously open overdue incident has resolved. Inspect application/database clocks and saved evidence before interpreting latency; do not rewrite business or audit history to clear an alert. This diagnostic does not change scheduling, execution authorization or any workload acceptance threshold.
+
+Accessibility regression coverage includes all detected WCAG-tagged axe violations, saved record and request rejection pages, and a text-spacing layout exercise without weakening the production CSP. Keep control boundaries visible and allow controls and headings to wrap rather than hiding overflow. Treat new automated findings as defects, not as evidence to waive the original accessibility gate.

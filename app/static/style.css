@@ -55,3 +55,14 @@ button[aria-disabled="true"],input[type="submit"][aria-disabled="true"]{opacity:
   .sidebar{overflow:auto;overscroll-behavior:contain}
   .sidebar>*{flex-shrink:0}
 }
+
+
+/* Preserve control boundaries and wrapping when users override text spacing. */
+input,select,textarea,.secondary{border-color:#687e72}
+button,.button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.top{height:auto;min-height:74px;flex-wrap:wrap;gap:8px;padding-block:8px}
+.top-actions,.headline,.panelhead,.pagination,.guest-top{flex-wrap:wrap}
+.record-link,.notice a:not(.button){text-decoration:underline;text-underline-offset:2px}
+.pill,.mode{white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.sidebar-bottom,.sidebar nav a,.sidebar .brand{overflow-wrap:anywhere}
+@media(max-width:800px){.top{min-height:58px}}
