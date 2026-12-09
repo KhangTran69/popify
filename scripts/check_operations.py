@@ -719,7 +719,9 @@ def add_stack_health(
             "Independent full-stack survivor is not verified.",
             "Suspend retention and key retirement; verify an intact separate copy.",
         )
-    measured_scopes = ("operator_supplied", "synthetic") if allow_synthetic else ("operator_supplied",)
+    measured_scopes = (
+        ("operator_supplied", "synthetic") if allow_synthetic else ("operator_supplied",)
+    )
     if result["rehearsal"] != "passed" or (
         require_measured_rehearsal and result.get("rehearsal_scope") not in measured_scopes
     ):
