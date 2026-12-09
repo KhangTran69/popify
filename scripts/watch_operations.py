@@ -15,6 +15,8 @@ from scripts.check_operations import (
     validate_heartbeat,
     validate_outbox,
 )
+from scripts.delivery_evidence import evidence_path
+from scripts.delivery_evidence import inspect as inspect_delivery
 from scripts.watchdog_history import record, schedule
 
 
@@ -34,7 +36,16 @@ def heartbeat_status(path, component, now, maximum_age):
     }
 
 
-def inspect(outbox, *, max_monitor_age, max_relay_age, max_pending_age, now=None):
+def inspect(
+    outbox,
+    *,
+    max_monitor_age,
+    max_relay_age,
+    max_pending_age,
+    now=None,
+    required_delivery_kind=None,
+    max_delivery_age=None,
+):
     if any(
         type(age) is not int or not 60 <= age <= 86400
         for age in (max_monitor_age, max_relay_age, max_pending_age)
@@ -66,12 +77,17 @@ def inspect(outbox, *, max_monitor_age, max_relay_age, max_pending_age, now=None
         or relay["status"] != "fresh"
         or handoff["status"] in ("overdue", "unavailable")
     )
+    delivery = None
+    if required_delivery_kind is not None or max_delivery_age is not None:
+        delivery = inspect_delivery(outbox, required_delivery_kind, now, max_delivery_age)
+        failed = failed or delivery["status"] != "observed"
     attention = monitor["exit_code"] == 1 or relay["exit_code"] == 1 or handoff["pending_count"]
     return {
         "status": "unavailable" if failed else "attention" if attention else "healthy",
         "monitor": monitor,
         "relay": relay,
         "handoff": handoff,
+        **({"delivery_evidence": delivery} if delivery is not None else {}),
     }
 
 
@@ -81,12 +97,16 @@ def main(argv=None):
     parser.add_argument("--max-monitor-age-seconds", type=int, required=True)
     parser.add_argument("--max-relay-age-seconds", type=int, required=True)
     parser.add_argument("--max-pending-age-seconds", type=int, required=True)
+    parser.add_argument("--required-delivery-kind", choices=("local", "https"))
+    parser.add_argument("--max-delivery-age-seconds", type=int)
     parser.add_argument("--history-file")
     parser.add_argument("--history-scope", choices=("synthetic", "operator_supplied"))
     parser.add_argument("--history-start-epoch", type=int)
     parser.add_argument("--history-end-epoch", type=int)
     parser.add_argument("--history-interval-seconds", type=int)
     args = parser.parse_args(argv)
+    if (args.required_delivery_kind is None) != (args.max_delivery_age_seconds is None):
+        parser.error("Required delivery evidence needs both kind and maximum age")
     fields = (
         args.history_scope,
         args.history_start_epoch,
@@ -103,9 +123,13 @@ def main(argv=None):
             outbox = Path(args.outbox_file)
             protected = [
                 outbox,
+                evidence_path(outbox),
+                outbox.with_name(outbox.name + ".retry.json"),
+                outbox.with_name(outbox.name + ".relay.lock"),
                 outbox.with_name(outbox.name + ".monitor.heartbeat.json"),
                 outbox.with_name(outbox.name + ".relay.heartbeat.json"),
             ]
+            protected += [path.with_name(path.name + ".lock") for path in protected]
             if Path(args.history_file).resolve() in {path.resolve() for path in protected}:
                 raise ValueError("History must not replace scheduler evidence")
             window = schedule(*fields)
@@ -115,6 +139,8 @@ def main(argv=None):
             max_relay_age=args.max_relay_age_seconds,
             max_pending_age=args.max_pending_age_seconds,
             now=now,
+            required_delivery_kind=args.required_delivery_kind,
+            max_delivery_age=args.max_delivery_age_seconds,
         )
         if args.history_file:
             record(args.history_file, window, now, result["status"])

@@ -128,3 +128,5 @@ Scheduled workload evidence now records observed arrival-start timing relative t
 Bounded private watchdog observation history supports M15/M18 operational stability evidence. Missing elapsed slots remain unobserved; later healthy polls do not erase failures in the same slot. This records sampled watchdog state, not continuous service availability, and imposes no new release threshold.
 
 PostgreSQL recovery health supports the same measured chronology requirement as full-stack health; the disposable exact-generation PITR and replacement-key drills use observed point/loss/completion times. Ordinary required checks reject synthetic or legacy scope. Actual approved source-loss and service recovery evidence remain separate, with unchanged 24-hour RPO and four-hour RTO limits.
+
+Optional verified-delivery observations distinguish an idle relay heartbeat from a completed receipt. The watchdog can require a recent observation of the selected local/HTTPS delivery kind without sending probe alerts. Loopback TLS validation remains synthetic; actual approved receiver identity, durable acceptance, independent escalation and staffed response require separate evidence.
