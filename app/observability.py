@@ -106,7 +106,11 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
     oldest_review = review["oldest_seconds"]
     snapshot.extend(
         [
-            ("popify_human_review_invalid_timestamp_items", float(review["invalid_timestamps"]), None),
+            (
+                "popify_human_review_invalid_timestamp_items",
+                float(review["invalid_timestamps"]),
+                None,
+            ),
             (
                 "popify_human_review_overdue",
                 float(

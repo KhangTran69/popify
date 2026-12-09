@@ -332,17 +332,30 @@ def validate_outbox(data):
         ids.add(event_id)
 
 
-def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
+def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None, expected_event=None):
     """Atomically persist alert transitions before exposing them to a relay.
 
     Pending events survive a failed relay or process restart; acknowledgement
     is explicit and idempotent. The caller must deduplicate by event_id.
+    Automated relays additionally compare the accepted immutable event under
+    the state lock before removing it; manual receipt acknowledgements retain
+    their existing explicit ID contract.
     """
+    if expected_event is not None and (
+        acknowledge is None or expected_event.get("event_id") != acknowledge
+    ):
+        raise ValueError("Expected receipt does not match acknowledgement")
     with locked_state(path) as (state_path, previous):
+        if expected_event is not None and previous is None:
+            raise ValueError("Alert outbox disappeared before acknowledgement")
         data = {"version": 1, "state": {}, "pending": []} if previous is None else previous
         validate_outbox(data)
         state, pending = data["state"], data["pending"]
         if acknowledge is not None:
+            if expected_event is not None:
+                matches = [event for event in pending if event["event_id"] == acknowledge]
+                if matches and (matches[0] != expected_event or pending[0] != expected_event):
+                    raise ValueError("Pending alert changed before acknowledgement")
             pending = [event for event in pending if event["event_id"] != acknowledge]
         elif snapshot is not None:
             now = int(time.time())

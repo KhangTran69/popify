@@ -17,7 +17,7 @@ from scripts.check_operations import (
 )
 from scripts.delivery_evidence import evidence_path, expected_receiver_binding
 from scripts.delivery_evidence import inspect as inspect_delivery
-from scripts.relay_alerts import retry_record
+from scripts.relay_alerts import retry_matches_event, retry_record
 from scripts.watchdog_history import record, schedule
 
 
@@ -47,6 +47,8 @@ def relay_retry_status(outbox, pending):
         return {"status": "unavailable", "attempts": None}
     if not pending or retry.get("event_id") != pending[0]["event_id"]:
         return {"status": "clear", "attempts": 0}
+    if not retry_matches_event(retry, pending[0]):
+        return {"status": "unavailable", "attempts": None}
     return {"status": retry["reason"], "attempts": retry["attempts"]}
 
 
@@ -82,10 +84,10 @@ def inspect(
     try:
         with locked_state(outbox) as (_, data):
             validate_outbox(data)
-        if any(event["observed_at_epoch"] > now for event in data["pending"]):
-            raise ValueError("Future alert event")
-        handoff = handoff_summary(data["pending"], now, max_pending_age)
-        retry = relay_retry_status(outbox, data["pending"])
+            if any(event["observed_at_epoch"] > now for event in data["pending"]):
+                raise ValueError("Future alert event")
+            handoff = handoff_summary(data["pending"], now, max_pending_age)
+            retry = relay_retry_status(outbox, data["pending"])
     except (OSError, ValueError):
         handoff = {"status": "unavailable", "pending_count": None, "oldest_pending_seconds": None}
         retry = {"status": "unavailable", "attempts": None}

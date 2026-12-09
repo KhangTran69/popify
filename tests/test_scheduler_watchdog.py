@@ -269,3 +269,26 @@ def test_watchdog_rejects_corrupt_retry_even_without_pending_work(tmp_path, monk
     assert report["status"] == "unavailable"
     assert report["relay_retry"] == {"status": "unavailable", "attempts": None}
     assert retry.read_bytes() == before
+
+
+def test_watchdog_refuses_changed_event_after_interrupted_relay(tmp_path, monkeypatch):
+    from scripts.relay_alerts import TemporaryDeliveryError
+
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    path = tmp_path / "outbox.json"
+    events = monitor.update_outbox(path, snapshot("orders_overdue"))
+    monitor.record_heartbeat(path, "monitor", 1, now=1000)
+    monitor.record_heartbeat(path, "relay", 0, now=1000)
+
+    def unavailable(_event):
+        raise TemporaryDeliveryError("synthetic")
+
+    relay_with_retry(path, unavailable, now=lambda: 1000)
+    with monitor.locked_state(path) as (target, data):
+        data["pending"][0]["message"] = "Changed after failed delivery"
+        monitor.atomic_write(target, data)
+    report = check(path)
+    assert report["status"] == "unavailable"
+    assert report["relay_retry"] == {"status": "unavailable", "attempts": None}
+    assert events[0]["event_id"] not in json.dumps(report)
+    assert "Changed after failed delivery" not in json.dumps(report)
