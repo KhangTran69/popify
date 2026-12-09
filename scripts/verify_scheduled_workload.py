@@ -23,7 +23,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.services import as_utc
-from scripts.arrival_plan import load_plan
+from scripts.arrival_plan import arrival_summary, checked_timings, load_plan
 from scripts.benchmark import percentile_ms
 
 # orders, order interval, deadline, independent support count and interval.
@@ -129,6 +129,7 @@ def run():
     independent_keys = [f"{prefix}-independent-{i}" for i in range(independent_count)]
     independent_submitted, independent_wait = set(), {}
     support_ack = []
+    actual_order_offsets, actual_independent_offsets = [], []
     last_support_submission = None
     start = time.monotonic()
     started_at = utcnow()
@@ -145,11 +146,13 @@ def run():
             elapsed = time.monotonic() - start
             for i, key in enumerate(keys):
                 if key not in submitted and elapsed >= order_offsets[i]:
+                    actual_order_offsets.append(time.monotonic() - start)
                     ack.append(signed_order(client, key, delayed=(i == 0)))
                     submitted.add(key)
                     last_submission = time.monotonic()
             for i, key in enumerate(independent_keys):
                 if key not in independent_submitted and elapsed >= support_offsets[i]:
+                    actual_independent_offsets.append(time.monotonic() - start)
                     support_ack.append(submit_support(client, key, paired=False))
                     independent_submitted.add(key)
                     last_support_submission = time.monotonic()
@@ -366,6 +369,7 @@ def run():
         assert all(db.get(Approval, i).status == "pending" for i in approval_ids)
 
     def timing(values):
+        values = checked_timings(values)
         return {
             "samples": len(values),
             "p50_seconds": percentile_ms(list(values), 0.5),
@@ -373,6 +377,12 @@ def run():
             "max_seconds": round(max(values), 3),
         }
 
+    checked_timings(ack)
+    checked_timings(support_ack)
+    arrivals = {
+        "orders": arrival_summary(order_offsets, actual_order_offsets),
+        "independent_support": arrival_summary(support_offsets, actual_independent_offsets),
+    }
     print(
         "SCHEDULED WORKLOAD "
         + json.dumps(
@@ -395,6 +405,7 @@ def run():
                     else {}
                 ),
                 "elapsed_seconds": round(elapsed, 3),
+                "arrival_schedule_observations": arrivals,
                 "combined_completions_per_minute": round(
                     (2 * count + len(independent_keys)) * 60 / elapsed, 3
                 ),

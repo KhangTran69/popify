@@ -50,7 +50,7 @@ try {
   await page.keyboard.press("Enter");
   assert.equal(await page.evaluate(() => document.activeElement.id), "main");
   await scan(page, "login");
-  await checkReflow(page, "login", report);
+  await checkReflow(page, "login", report, scan);
   await page.setViewportSize({ width: 390, height: 844 });
   assert(await page.getByRole("heading", { level: 1, name: "Welcome back" }).isVisible());
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -58,7 +58,7 @@ try {
   await page.getByLabel("Password").fill("preview-only");
   await Promise.all([page.waitForURL(base + "/"), page.getByRole("button", { name: "Sign in to workspace" }).click()]);
   await scan(page, "dashboard");
-  await checkReflow(page, "dashboard", report);
+  await checkReflow(page, "dashboard", report, scan);
   // Exercise the real guided run and native refresh checkbox in the synthetic preview.
   const csrf = await page.locator('form[action="/logout"] input[name="csrf_token"]').inputValue();
   const started = await page.request.post(base + "/demo/start", {
@@ -99,14 +99,14 @@ try {
   for (const route of ["/recovery", "/operations", "/queues/orders", "/queues/cases", "/queues/approvals", "/support", "/demo"]) {
     await page.goto(base + route);
     await scan(page, route);
-    await checkReflow(page, route, report);
+    await checkReflow(page, route, report, scan);
   }
   await Promise.all([page.waitForURL(/\/demo\/scenarios\/\d+/), page.getByRole("button", { name: "Start success run" }).click()]);
   const scenario = page.url();
   await scan(page, "pending-scenario");
   await page.getByRole("link", { name: "Review pending decision" }).click();
   await scan(page, "approval");
-  await checkReflow(page, "approval", report);
+  await checkReflow(page, "approval", report, scan);
   await page.getByRole("link", { name: "Decision and recovery" }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), "approval-actions");
   await Promise.all([page.waitForURL(scenario), page.getByRole("button", { name: "Approve mock action" }).click()]);

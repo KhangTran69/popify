@@ -63,6 +63,7 @@ try {
   await scan(admin.page,"admin-operator-accounts");
   await admin.page.setViewportSize({width:390,height:844});
   await scan(admin.page,"mobile-admin-operator-accounts");
+  await checkReflow(admin.page, "managed-admin-accounts", report, scan);
   const accounts = admin.page.getByRole("region",{name:"Managed operator accounts"});
   await accounts.focus();
   assert(await accounts.evaluate(el => document.activeElement === el));
@@ -88,6 +89,7 @@ try {
   assert.equal(await auditor.page.evaluate(() => document.activeElement.textContent.trim()),
     "Back to overview");
   await scan(auditor.page,"auditor-denied");
+  await checkReflow(auditor.page, "managed-auditor-denied", report, scan);
   await admin.page.setViewportSize({width:1280,height:900});
   const staleAccount = await admin.context.newPage();
   await staleAccount.goto(base+"/operators");
@@ -112,7 +114,7 @@ try {
   await scan(support.page,"managed-support-form");
   await support.page.setViewportSize({width:390,height:844});
   await scan(support.page,"mobile-managed-support-form");
-  await checkReflow(support.page,"managed-support-form",report);
+  await checkReflow(support.page,"managed-support-form", report, scan);
   assert(await support.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2),"Mobile support form overflows");
   // A real browser submission that passes native required validation but fails
   // server validation must keep the form, key, and useful input for correction.
@@ -130,7 +132,7 @@ try {
   await support.page.keyboard.press("Enter");
   assert.equal(await support.page.evaluate(()=>document.activeElement.id),"message");
   await scan(support.page,"mobile-managed-support-validation");
-  await checkReflow(support.page,"managed-support-validation",report);
+  await checkReflow(support.page,"managed-support-validation", report, scan);
   await support.page.getByLabel("Customer message").fill("Synthetic staging inquiry approved");
   const csrf = await form.locator('input[name="csrf_token"]').inputValue();
   await Promise.all([support.page.waitForURL(/\/cases\/\d+/),support.page.getByRole("button",{name:"Queue inquiry"}).click()]);
@@ -169,7 +171,7 @@ try {
   await scan(reviewer.page,"managed-reviewer-pending");
   await reviewer.page.setViewportSize({width:390,height:844});
   await scan(reviewer.page,"mobile-managed-reviewer-pending");
-  await checkReflow(reviewer.page,"managed-reviewer-pending",report);
+  await checkReflow(reviewer.page,"managed-reviewer-pending", report, scan);
   const staleDecision = await reviewer.context.newPage();
   await staleDecision.goto(rejectUrl);
   const rejectButton = reviewer.page.getByRole("button",{name:"Reject",exact:true});

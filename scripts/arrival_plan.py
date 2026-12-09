@@ -1,7 +1,10 @@
 """Bounded, identifier-free synthetic arrival offsets for disposable workload tests."""
 
 import json
+import math
 from pathlib import Path
+
+from scripts.benchmark import percentile_ms
 
 MAX_BYTES = 16384
 MAX_ARRIVALS = 100
@@ -57,3 +60,41 @@ def load_plan(path):
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
         raise ValueError("Arrival plan must be bounded UTF-8 JSON") from None
     return validate_plan(data)
+
+
+def checked_timings(values):
+    """Reject nonfinite or backwards-clock latency observations."""
+    samples = list(values)
+    if not samples or any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+        for value in samples
+    ):
+        raise ValueError("Invalid measured workload latency")
+    return samples
+
+
+def arrival_summary(planned, actual):
+    """Compare synthetic scheduled offsets with observed request-start offsets."""
+    if len(planned) != len(actual):
+        raise ValueError("Incomplete arrival timing evidence")
+    if not planned:
+        return None
+    expected, observed = checked_timings(planned), checked_timings(actual)
+    if expected != sorted(expected) or observed != sorted(observed):
+        raise ValueError("Arrival timing evidence is not ordered")
+    delay = checked_timings(
+        observed_time - expected_time
+        for expected_time, observed_time in zip(expected, observed, strict=True)
+    )
+    return {
+        "samples": len(delay),
+        "planned_first_seconds": expected[0],
+        "planned_last_seconds": expected[-1],
+        "observed_first_seconds": round(observed[0], 3),
+        "observed_last_seconds": round(observed[-1], 3),
+        "start_delay_p95_seconds": percentile_ms(delay, 0.95),
+        "start_delay_max_seconds": round(max(delay), 3),
+    }

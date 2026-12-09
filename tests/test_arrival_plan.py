@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from scripts.arrival_plan import load_plan, validate_plan
+from scripts.arrival_plan import arrival_summary, checked_timings, load_plan, validate_plan
 
 
 def fixture():
@@ -52,3 +52,39 @@ def test_duplicate_or_oversized_json_refused(tmp_path):
     path.write_bytes(b" " * 16385)
     with pytest.raises(ValueError, match="size"):
         load_plan(path)
+
+
+def test_observed_arrival_summary_measures_actual_scheduling_delay():
+    result = arrival_summary((0, 0, 60), (0.1, 0.9, 62.1))
+    assert result == {
+        "samples": 3,
+        "planned_first_seconds": 0,
+        "planned_last_seconds": 60,
+        "observed_first_seconds": 0.1,
+        "observed_last_seconds": 62.1,
+        "start_delay_p95_seconds": 2.1,
+        "start_delay_max_seconds": 2.1,
+    }
+    assert arrival_summary((), ()) is None
+
+
+@pytest.mark.parametrize(
+    "planned,actual",
+    [
+        ((0,), ()),
+        ((0, 2), (0, 1)),
+        ((0, 2), (3, 2)),
+        ((0,), (float("nan"),)),
+        ((0,), (float("inf"),)),
+        ((0,), (True,)),
+    ],
+)
+def test_invalid_arrival_measurements_are_not_reported_as_success(planned, actual):
+    with pytest.raises(ValueError):
+        arrival_summary(planned, actual)
+
+
+@pytest.mark.parametrize("sample", [[], [-1], [float("inf")], [float("nan")], [True]])
+def test_invalid_latency_samples_fail_closed(sample):
+    with pytest.raises(ValueError):
+        checked_timings(sample)
