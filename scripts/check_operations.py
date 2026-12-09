@@ -239,8 +239,8 @@ def locked_state(path):
         else:
             try:
                 previous = strict_json_loads(read_private_bytes(fd, 512_000))
-                    if previous is None:
-                        raise ValueError("Invalid monitor state file")
+                if previous is None:
+                    raise ValueError("Invalid monitor state file")
             finally:
                 os.close(fd)
         yield path, previous

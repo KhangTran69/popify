@@ -430,11 +430,13 @@ def main(argv=None):
         )
         return 2
     print(encoded)
-    if args.require_comparable_mix or args.require_session_evidence:
-        if report.get("work_mix_status") != "matched" or report.get(
-            "measurement_protocol_status", "matched"
-        ) != "matched":
-            return 2
+    requires_comparable = args.require_comparable_mix or args.require_session_evidence
+    comparable = (
+        report.get("work_mix_status") == "matched"
+        and report.get("measurement_protocol_status", "matched") == "matched"
+    )
+    if requires_comparable and not comparable:
+        return 2
     return 0
 
 
