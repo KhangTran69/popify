@@ -1,5 +1,48 @@
 {
-  "order_offsets_seconds": [0, 0, 0, 60, 60, 60, 120, 120, 120, 180, 180, 180],
-  "independent_support_offsets_seconds": [5, 5, 5, 65, 65, 65, 125, 125, 125, 185, 185, 185],
-  "deadline_seconds": 540
+  "scope": "synthetic",
+  "bin_seconds": 5,
+  "placement": "burst",
+  "deadline_seconds": 540,
+  "bins": [
+    {
+      "start_seconds": 0,
+      "orders": 3,
+      "independent_support": 0
+    },
+    {
+      "start_seconds": 5,
+      "orders": 0,
+      "independent_support": 3
+    },
+    {
+      "start_seconds": 60,
+      "orders": 3,
+      "independent_support": 0
+    },
+    {
+      "start_seconds": 65,
+      "orders": 0,
+      "independent_support": 3
+    },
+    {
+      "start_seconds": 120,
+      "orders": 3,
+      "independent_support": 0
+    },
+    {
+      "start_seconds": 125,
+      "orders": 0,
+      "independent_support": 3
+    },
+    {
+      "start_seconds": 180,
+      "orders": 3,
+      "independent_support": 0
+    },
+    {
+      "start_seconds": 185,
+      "orders": 0,
+      "independent_support": 3
+    }
+  ]
 }
