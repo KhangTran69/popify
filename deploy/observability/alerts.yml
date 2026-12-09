@@ -70,6 +70,13 @@ groups:
           severity: warning
         annotations:
           summary: Eligible work remains overdue; inspect the queue and worker activity.
+      - alert: PopifyQueueTimestampInvalid
+        expr: 'popify_queue_invalid_timestamp_items{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Pending work has invalid timestamps; inspect clocks and saved queue evidence.
       - alert: PopifyWorkerAttention
         expr: 'popify_worker_attention{job="popify-api"} > 0'
         for: 1m

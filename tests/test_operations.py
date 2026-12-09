@@ -171,3 +171,73 @@ def test_worker_activity_is_one_snapshot_and_future_poll_is_not_healthy():
         finally:
             event.remove(engine, "before_cursor_execute", record)
     engine.dispose()
+
+
+def test_invalid_pending_timestamps_do_not_mask_valid_waits_or_resolve_alerts():
+    from app.observability import render_metrics
+    from scripts.check_operations import alert_transitions
+    from scripts.relay_alerts import REMOTE_SEVERITIES
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    now = utcnow()
+    with Session(engine) as db:
+        db.add_all(
+            [
+                Delivery(
+                    webhook_id="future-synthetic",
+                    topic="orders/create",
+                    shop_domain="demo.myshopify.com",
+                    status="received",
+                    received_at=now + timedelta(hours=1),
+                ),
+                Delivery(
+                    webhook_id="valid-synthetic",
+                    topic="orders/create",
+                    shop_domain="demo.myshopify.com",
+                    status="received",
+                    received_at=now - timedelta(seconds=180),
+                ),
+                Approval(
+                    kind="support",
+                    subject_type="case",
+                    subject_id=1,
+                    proposed_action="send_reply",
+                    status="approved",
+                    execution_status="queued",
+                    decision_at=None,
+                ),
+                Case(
+                    message="Synthetic future scheduled retry",
+                    status="failed",
+                    created_at=now - timedelta(hours=1),
+                    next_attempt_at=now + timedelta(minutes=5),
+                ),
+            ]
+        )
+        db.commit()
+        snapshot = operational_snapshot(db)
+        queues = snapshot["queues"]
+        assert queues["orders"]["due"] == 2
+        assert queues["orders"]["invalid_timestamps"] == 1
+        assert queues["orders"]["oldest_due_seconds"] >= 180
+        assert queues["actions"]["invalid_due_timestamps"] == 1
+        assert queues["actions"]["oldest_due_seconds"] is None
+        assert queues["support"]["invalid_timestamps"] == 0
+        codes = {item["code"] for item in snapshot["alerts"]}
+        assert {"orders_overdue", "orders_invalid_timestamps", "actions_invalid_timestamps"} <= codes
+        assert all(code in REMOTE_SEVERITIES for code in codes)
+        state, events = alert_transitions({"actions_overdue": 100}, snapshot, 200, 900)
+        assert state["actions_overdue"] == 100
+        assert not any(
+            e["code"] == "actions_overdue" and e["transition"] == "resolved" for e in events
+        )
+        assert 'popify_queue_invalid_timestamp_items{queue="actions"} 1.0' in render_metrics(db)
+        action = db.query(Approval).one()
+        action.decision_at = now
+        db.commit()
+        corrected = operational_snapshot(db)
+        assert corrected["queues"]["actions"]["invalid_timestamps"] == 0
+        _, events = alert_transitions(state, corrected, 201, 900)
+        assert {"code": "actions_overdue", "transition": "resolved"} in events
+    engine.dispose()

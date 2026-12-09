@@ -145,3 +145,19 @@ tests:
       - eval_time: 8m
         alertname: PopifyAdmissionCapacityRejected
         exp_alerts: []
+
+  - name: Invalid persisted timestamps remain visible until corrected
+    interval: 1m
+    input_series:
+      - series: 'popify_queue_invalid_timestamp_items{job="popify-api",queue="actions"}'
+        values: '0 1 1 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PopifyQueueTimestampInvalid
+        exp_alerts:
+          - exp_labels: {job: popify-api, queue: actions, severity: warning}
+            exp_annotations:
+              summary: Pending work has invalid timestamps; inspect clocks and saved queue evidence.
+      - eval_time: 3m
+        alertname: PopifyQueueTimestampInvalid
+        exp_alerts: []

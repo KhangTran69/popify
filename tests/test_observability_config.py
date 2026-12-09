@@ -19,6 +19,7 @@ ALERT_NAMES = [
     "PopifyWebhookAcknowledgmentP95High",
     "PopifyDatabaseMetricsUnavailable",
     "PopifyEligibleQueueOverdue",
+    "PopifyQueueTimestampInvalid",
     "PopifyWorkerAttention",
     "PopifyRecoveryAttention",
     "PopifyQueueExhausted",
@@ -74,6 +75,11 @@ EXPECTED_RULES = {
     },
     "PopifyEligibleQueueOverdue": {
         "expr": 'popify_queue_oldest_due_seconds{job="popify-api"} >= 120',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyQueueTimestampInvalid": {
+        "expr": 'popify_queue_invalid_timestamp_items{job="popify-api"} > 0',
         "for": "1m",
         "severity": "warning",
     },
