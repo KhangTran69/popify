@@ -269,12 +269,16 @@ def session_cohort(value):
 
 def summarize_sessions(value):
     """Reuse matched-mix, completeness and disclosure controls on derived observations."""
-    if not {"scope", "sessions"} <= set(value) <= {
-        "scope",
-        "sessions",
-        "target_percent",
-        "minimum_reportable_cases",
-    }:
+    if (
+        not {"scope", "sessions"}
+        <= set(value)
+        <= {
+            "scope",
+            "sessions",
+            "target_percent",
+            "minimum_reportable_cases",
+        }
+    ):
         raise ValueError("Invalid session evidence fields.")
     sessions = value["sessions"]
     if not isinstance(sessions, dict) or not sessions or not set(sessions) <= WORK_STRATA:
