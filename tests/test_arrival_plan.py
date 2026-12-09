@@ -2,7 +2,13 @@ import json
 
 import pytest
 
-from scripts.arrival_plan import arrival_summary, checked_timings, load_plan, validate_plan
+from scripts.arrival_plan import (
+    arrival_summary,
+    checked_timings,
+    compile_histogram,
+    load_plan,
+    validate_plan,
+)
 
 
 def fixture():
@@ -88,3 +94,56 @@ def test_invalid_arrival_measurements_are_not_reported_as_success(planned, actua
 def test_invalid_latency_samples_fail_closed(sample):
     with pytest.raises(ValueError):
         checked_timings(sample)
+
+
+def histogram():
+    return {
+        "scope": "synthetic",
+        "bin_seconds": 10,
+        "placement": "burst",
+        "deadline_seconds": 240,
+        "bins": [
+            {"start_seconds": 0, "orders": 3, "independent_support": 2},
+            {"start_seconds": 60, "orders": 2, "independent_support": 0},
+        ],
+    }
+
+
+def test_aggregate_histogram_preserves_counts_and_supports_synthetic_shape(tmp_path):
+    data = histogram()
+    assert compile_histogram(data) == ((0, 0, 0, 60, 60), (0, 0), 240)
+    data["placement"] = "spread"
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps(data))
+    assert load_plan(path) == ((0, 3, 6, 60, 65), (0, 5), 240)
+
+
+def test_operator_histogram_requires_reporting_minimum_and_rejects_small_cells():
+    data = histogram()
+    data["scope"] = "operator_supplied"
+    with pytest.raises(ValueError):
+        compile_histogram(data)
+    data["minimum_reportable_cases"] = 2
+    assert len(compile_histogram(data)[0]) == 5
+    data["bins"][0]["orders"] = 1
+    with pytest.raises(ValueError):
+        compile_histogram(data)
+
+
+@pytest.mark.parametrize("bad", [True, -1, 101, 1.5])
+def test_histogram_rejects_invalid_counts(bad):
+    data = histogram()
+    data["bins"][0]["orders"] = bad
+    with pytest.raises(ValueError):
+        compile_histogram(data)
+
+
+def test_histogram_refuses_repeated_bins_and_identifiers():
+    data = histogram()
+    data["bins"].append(data["bins"][0])
+    with pytest.raises(ValueError):
+        compile_histogram(data)
+    data = histogram()
+    data["bins"][0]["customer"] = "private"
+    with pytest.raises(ValueError):
+        compile_histogram(data)

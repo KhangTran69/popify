@@ -120,7 +120,93 @@ def suppress_small_cohort(cohort, minimum):
     return result
 
 
+WORK_STRATA = frozenset(
+    ("order_review", "order_status", "damaged_item", "refund", "cancellation", "other")
+)
+
+
+def summarize_stratified(value):
+    """Compare pooled medians only after checking supplied disjoint work cohorts."""
+    required = {"scope", "strata"}
+    allowed = required | {"target_percent", "minimum_reportable_cases"}
+    if not required <= set(value) <= allowed:
+        raise ValueError("Invalid stratified evidence fields")
+    strata = value["strata"]
+    if not isinstance(strata, dict) or not strata or not set(strata) <= WORK_STRATA:
+        raise ValueError("Require fixed, identifier-free work categories")
+    pooled = {
+        phase: {
+            "total_cases": 0,
+            "active_handling_seconds": [],
+            "cases_assessed_for_errors": 0,
+            "cases_with_errors": 0,
+        }
+        for phase in ("baseline", "observed")
+    }
+    pairs = []
+    complete = True
+    sparse = False
+    minimum = (
+        count(value.get("minimum_reportable_cases"))
+        if value["scope"] == "operator_supplied"
+        else None
+    )
+    for pair in strata.values():
+        if not isinstance(pair, dict) or set(pair) != {"baseline", "observed"}:
+            raise ValueError("Each category requires both cohorts")
+        for phase, cohort in pair.items():
+            summary = summarize_cohort(cohort)
+            complete = complete and summary["complete"]
+            if minimum is not None:
+                sparse = sparse or suppress_small_cohort(summary, minimum)["privacy_suppressed"]
+            for field in COHORT_KEYS:
+                pooled[phase][field] += cohort[field]
+        pairs.append((pair["baseline"]["total_cases"], pair["observed"]["total_cases"]))
+    report = summarize(
+        {
+            **{key: item for key, item in value.items() if key != "strata"},
+            **pooled,
+        }
+    )
+    baseline_total = pooled["baseline"]["total_cases"]
+    observed_total = pooled["observed"]["total_cases"]
+    same_mix = all(before * observed_total == after * baseline_total for before, after in pairs)
+    status = (
+        "privacy_suppressed"
+        if sparse
+        else "incomplete"
+        if not complete
+        else "matched"
+        if same_mix
+        else "different"
+    )
+    report["comparison_basis"] = "supplied_disjoint_work_strata"
+    report["work_mix_status"] = status
+    if status != "matched":
+        report["comparison"].update(
+            status="privacy_suppressed" if sparse else "noncomparable_work_mix",
+            median_active_handling_time_reduction_percent=None,
+            error_rate_change_percentage_points=None,
+            meets_supplied_target=None,
+        )
+    if sparse:
+        for phase in ("baseline", "observed"):
+            report[phase] = {
+                **dict.fromkeys(report[phase]),
+                "privacy_suppressed": True,
+                "error_metrics_suppressed": True,
+            }
+    report["interpretation"] = (
+        "Descriptive pooled comparison of supplied disjoint cohorts with exact matching "
+        "category proportions. Actual category assignment, measurement method, overlap, "
+        "authorization and representativeness require separate review."
+    )
+    return report
+
+
 def summarize(value):
+    if isinstance(value, dict) and "strata" in value:
+        return summarize_stratified(value)
     required = {"scope", "baseline", "observed"}
     allowed = required | {"target_percent", "minimum_reportable_cases"}
     if not isinstance(value, dict) or not required <= set(value) <= allowed:
@@ -207,10 +293,15 @@ def parse_evidence(raw):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Local anonymized aggregate JSON file")
+    parser.add_argument("--require-comparable-mix", action="store_true")
     args = parser.parse_args(argv)
     try:
         with args.input.open("rb") as stream:
             evidence = parse_evidence(stream.read(MAX_INPUT_BYTES + 1))
+        if args.require_comparable_mix and (
+            not isinstance(evidence, dict) or "strata" not in evidence
+        ):
+            raise ValueError("Comparable work strata are required")
         report = summarize(evidence)
         encoded = json.dumps(report, allow_nan=False, indent=2, sort_keys=True)
     except OSError:

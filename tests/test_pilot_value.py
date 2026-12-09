@@ -228,3 +228,69 @@ def test_reportable_missing_coverage_still_cannot_claim_comparison():
     report = summarize(evidence)
     assert report["observed"]["cases_missing_time"] == 2
     assert report["comparison"]["status"] == "insufficient_evidence"
+
+
+def stratified():
+    return {
+        "scope": "synthetic",
+        "target_percent": 20,
+        "strata": {
+            "order_review": {
+                "baseline": cohort([100] * 4),
+                "observed": cohort([70] * 4),
+            },
+            "damaged_item": {
+                "baseline": cohort([200] * 4),
+                "observed": cohort([140] * 4),
+            },
+        },
+    }
+
+
+def test_comparable_stratified_mix_uses_pooled_medians_not_median_of_medians():
+    report = summarize(stratified())
+    assert report["work_mix_status"] == "matched"
+    assert report["baseline"]["median_active_handling_seconds"] == 150
+    assert report["observed"]["median_active_handling_seconds"] == 105
+    assert report["comparison"]["meets_supplied_target"]
+    assert "damaged_item" not in json.dumps(report)
+    assert report["gate_decision"] == "not_evaluated"
+
+
+def test_unequal_mix_cannot_claim_handling_time_improvement():
+    evidence = stratified()
+    evidence["strata"]["damaged_item"]["observed"] = cohort([140] * 8, total=8, assessed=8)
+    report = summarize(evidence)
+    assert report["work_mix_status"] == "different"
+    assert report["comparison"]["median_active_handling_time_reduction_percent"] is None
+    assert report["comparison"]["meets_supplied_target"] is None
+
+
+def test_sparse_stratum_suppresses_both_pooled_reports():
+    evidence = stratified()
+    evidence.update(scope="operator_supplied", minimum_reportable_cases=2)
+    evidence["strata"]["order_review"]["observed"] = cohort([123.456], total=1, assessed=1)
+    report = summarize(evidence)
+    assert report["work_mix_status"] == "privacy_suppressed"
+    assert report["baseline"]["total_cases"] is None
+    assert report["observed"]["median_active_handling_seconds"] is None
+    assert "123.456" not in json.dumps(report)
+
+
+def test_strata_require_complete_coverage_and_fixed_labels():
+    evidence = stratified()
+    evidence["strata"]["order_review"]["baseline"] = cohort([100] * 3)
+    assert summarize(evidence)["work_mix_status"] == "incomplete"
+    evidence["strata"]["private-label"] = evidence["strata"]["order_review"]
+    with pytest.raises(ValueError):
+        summarize(evidence)
+
+
+def test_required_comparable_cli_refuses_legacy_input(tmp_path, capsys):
+    path = tmp_path / "value.json"
+    path.write_text(json.dumps(synthetic()))
+    assert main([str(path), "--require-comparable-mix"]) == 2
+    assert not capsys.readouterr().out
+    path.write_text(json.dumps(stratified()))
+    assert main([str(path), "--require-comparable-mix"]) == 0
+    assert json.loads(capsys.readouterr().out)["work_mix_status"] == "matched"
