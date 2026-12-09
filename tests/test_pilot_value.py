@@ -126,3 +126,76 @@ def test_smallest_positive_measurements_do_not_underflow_to_zero():
     report = summarize(evidence)
     assert report["baseline"]["median_active_handling_seconds"] > 0
     assert report["comparison"]["median_active_handling_time_reduction_percent"] == 0
+
+
+def operator_evidence():
+    evidence = synthetic()
+    evidence.update(scope="operator_supplied", minimum_reportable_cases=2)
+    return evidence
+
+
+@pytest.mark.parametrize("minimum", [None, True, 0, 1, 2.5, "2"])
+def test_operator_evidence_requires_explicit_valid_reporting_floor(minimum):
+    evidence = operator_evidence()
+    if minimum is None:
+        del evidence["minimum_reportable_cases"]
+    else:
+        evidence["minimum_reportable_cases"] = minimum
+    with pytest.raises(ValueError):
+        summarize(evidence)
+
+
+def test_single_case_is_not_disclosed_by_median_counts_or_comparison():
+    evidence = operator_evidence()
+    evidence["observed"] = cohort([73.123], total=1, assessed=1, errors=1)
+    report = summarize(evidence)
+    assert report["observed"]["privacy_suppressed"] is True
+    assert report["observed"]["total_cases"] is None
+    assert report["observed"]["median_active_handling_seconds"] is None
+    assert report["observed"]["cases_with_errors"] is None
+    assert "73.123" not in json.dumps(report)
+    assert report["comparison"]["status"] == "privacy_suppressed"
+    assert report["comparison"]["median_active_handling_time_reduction_percent"] is None
+    assert report["comparison"]["meets_supplied_target"] is None
+
+
+def test_sparse_measurements_in_larger_cohort_are_suppressed():
+    evidence = operator_evidence()
+    evidence["observed"] = cohort([77], total=4, assessed=4, errors=2)
+    report = summarize(evidence)
+    assert report["observed"]["privacy_suppressed"] is True
+    assert report["observed"]["median_active_handling_seconds"] is None
+    assert report["comparison"]["status"] == "privacy_suppressed"
+
+
+@pytest.mark.parametrize("errors", [0, 1, 3, 4])
+def test_small_binary_outcome_cells_do_not_leak_via_rate_or_difference(errors):
+    evidence = operator_evidence()
+    evidence["baseline"]["cases_with_errors"] = 2
+    evidence["observed"]["cases_with_errors"] = errors
+    report = summarize(evidence)
+    assert report["observed"]["error_metrics_suppressed"] is True
+    assert report["observed"]["cases_with_errors"] is None
+    assert report["observed"]["error_rate_percent"] is None
+    assert report["comparison"]["error_rate_change_percentage_points"] is None
+    assert report["comparison"]["median_active_handling_time_reduction_percent"] == 25
+
+
+def test_reportable_cohorts_keep_descriptive_comparison_and_no_gate_decision():
+    evidence = operator_evidence()
+    evidence["baseline"]["cases_with_errors"] = 2
+    evidence["observed"]["cases_with_errors"] = 2
+    report = summarize(evidence)
+    assert report["minimum_reportable_cases"] == 2
+    assert report["observed"]["privacy_suppressed"] is False
+    assert report["observed"]["error_metrics_suppressed"] is False
+    assert report["comparison"]["error_rate_change_percentage_points"] == 0
+    assert report["comparison"]["meets_supplied_target"] is True
+    assert report["gate_decision"] == "not_evaluated"
+
+
+def test_reporting_floor_cannot_be_misrepresented_as_synthetic_policy():
+    evidence = synthetic()
+    evidence["minimum_reportable_cases"] = 2
+    with pytest.raises(ValueError):
+        summarize(evidence)

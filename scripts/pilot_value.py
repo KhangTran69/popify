@@ -79,26 +79,67 @@ def summarize_cohort(value):
     }
 
 
+def suppress_small_cohort(cohort, minimum):
+    """Suppress small operator-supplied cells before serializing a report."""
+    if min(
+        cohort["total_cases"],
+        cohort["cases_with_measured_time"],
+        cohort["cases_assessed_for_errors"],
+    ) < minimum:
+        return {
+            **dict.fromkeys(cohort),
+            "complete": cohort["complete"],
+            "privacy_suppressed": True,
+            "error_metrics_suppressed": True,
+        }
+    result = {**cohort, "privacy_suppressed": False, "error_metrics_suppressed": False}
+    errors = cohort["cases_with_errors"]
+    assessed = cohort["cases_assessed_for_errors"]
+    # Suppress both cells of a small binary outcome; a rate would disclose the count.
+    if min(errors, assessed - errors) < minimum:
+        result.update(
+            cases_with_errors=None,
+            error_rate_percent=None,
+            error_metrics_suppressed=True,
+        )
+    return result
+
+
 def summarize(value):
     required = {"scope", "baseline", "observed"}
-    if not isinstance(value, dict) or not required <= set(value) <= required | {"target_percent"}:
+    allowed = required | {"target_percent", "minimum_reportable_cases"}
+    if not isinstance(value, dict) or not required <= set(value) <= allowed:
         raise ValueError("Use only the documented evidence fields; identifiers are not accepted.")
     if value["scope"] not in ("synthetic", "operator_supplied"):
         raise ValueError("Evidence scope must be synthetic or operator_supplied.")
+    minimum = None
+    if value["scope"] == "operator_supplied":
+        if "minimum_reportable_cases" not in value:
+            raise ValueError("Operator-supplied evidence requires an approved reporting minimum.")
+        minimum = count(value["minimum_reportable_cases"])
+        if minimum < 2:
+            raise ValueError("The reporting minimum must be at least two cases.")
+    elif "minimum_reportable_cases" in value:
+        raise ValueError("The reporting minimum applies only to operator-supplied evidence.")
     target = number(value["target_percent"]) if "target_percent" in value else None
     if target is not None and not 0 <= target <= 100:
         raise ValueError("The supplied improvement target must be between 0 and 100 percent.")
     baseline = summarize_cohort(value["baseline"])
     observed = summarize_cohort(value["observed"])
     complete = baseline["complete"] and observed["complete"]
+    if minimum is not None:
+        baseline = suppress_small_cohort(baseline, minimum)
+        observed = suppress_small_cohort(observed, minimum)
+    suppressed = baseline.get("privacy_suppressed") or observed.get("privacy_suppressed")
     reduction = error_change = meets_target = None
-    if complete:
+    if complete and not suppressed:
         baseline_median = baseline["median_active_handling_seconds"]
         observed_median = observed["median_active_handling_seconds"]
         reduction = 100 * (1 - observed_median / baseline_median)
         if not math.isfinite(reduction):
             raise ValueError("The relative comparison is outside the finite measurement range.")
-        error_change = observed["error_rate_percent"] - baseline["error_rate_percent"]
+        if baseline["error_rate_percent"] is not None and observed["error_rate_percent"] is not None:
+            error_change = observed["error_rate_percent"] - baseline["error_rate_percent"]
         if target is not None:
             meets_target = reduction >= target
     return {
@@ -106,12 +147,19 @@ def summarize(value):
         "baseline": baseline,
         "observed": observed,
         "comparison": {
-            "status": "complete" if complete else "insufficient_evidence",
+            "status": (
+                "privacy_suppressed"
+                if suppressed
+                else "complete"
+                if complete
+                else "insufficient_evidence"
+            ),
             "median_active_handling_time_reduction_percent": reduction,
             "error_rate_change_percentage_points": error_change,
             "supplied_target_percent": target,
             "meets_supplied_target": meets_target,
         },
+        **({"minimum_reportable_cases": minimum} if minimum is not None else {}),
         "gate_decision": "not_evaluated",
         "interpretation": (
             "Descriptive comparison only; scope, representativeness, active-time method, "
