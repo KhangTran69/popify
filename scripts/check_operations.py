@@ -428,6 +428,7 @@ def main(argv=None):
     parser.add_argument("--require-recovery-key-check", action="store_true")
     parser.add_argument("--require-stack-key-check", action="store_true")
     parser.add_argument("--require-stack-point-witness", action="store_true")
+    parser.add_argument("--require-measured-stack-rehearsal", action="store_true")
     parser.add_argument("--audit-health-file", help="private aggregate audit comparison receipt")
     parser.add_argument("--max-audit-health-age-seconds", type=int, default=3600)
     parser.add_argument(
@@ -454,7 +455,9 @@ def main(argv=None):
     if args.require_recovery_key_check and not args.recovery_health_file:
         parser.error("Required recovery key check needs --recovery-health-file")
     if (
-        args.require_stack_key_check or args.require_stack_point_witness
+        args.require_stack_key_check
+        or args.require_stack_point_witness
+        or args.require_measured_stack_rehearsal
     ) and not args.stack_health_file:
         parser.error("Required stack checks need --stack-health-file")
     if not 60 <= args.repeat_seconds <= 86400:
@@ -687,6 +690,7 @@ def add_stack_health(
     require_key=False,
     require_point=False,
     allow_synthetic=False,
+    require_measured_rehearsal=False,
 ):
     result = read_stack_health(path, now, maximum_age)
     if result is None:
@@ -715,7 +719,12 @@ def add_stack_health(
             "Independent full-stack survivor is not verified.",
             "Suspend retention and key retirement; verify an intact separate copy.",
         )
-    if result["rehearsal"] != "passed":
+    measured_scopes = (
+        ("operator_supplied", "synthetic") if allow_synthetic else ("operator_supplied",)
+    )
+    if result["rehearsal"] != "passed" or (
+        require_measured_rehearsal and result.get("rehearsal_scope") not in measured_scopes
+    ):
         add_operational_alert(
             snapshot,
             "stack_rehearsal_failed",
@@ -875,6 +884,7 @@ def collect_and_publish(args):
             int(time.time()),
             require_key=args.require_stack_key_check,
             require_point=args.require_stack_point_witness,
+            require_measured_rehearsal=args.require_measured_stack_rehearsal,
         )
     else:
         preserve_alerts(snapshot, STACK_CODES)

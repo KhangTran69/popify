@@ -22,6 +22,7 @@ from scripts.archive_custody import (
 )
 from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_chain import load_private, verify_set, write_private
+from scripts.recovery_objectives import evaluate
 
 RECEIPT_LIMIT = 4096
 MAX_EPOCH = 2**53 - 1
@@ -54,6 +55,50 @@ def verify_rehearsal(path, digest, now, maximum_age):
     if age < 0 or age > maximum_age:
         return "unavailable"
     return data["status"]
+
+
+def measured_rehearsal(path, digest, now, maximum_age, *, allow_synthetic=False):
+    """Check the exact-generation chronology and original objectives, not a pass label."""
+    try:
+        path = Path(path)
+        private_dir(path.parent)
+        data = load_private(path, RECEIPT_LIMIT)
+        if (
+            not isinstance(data, dict)
+            or set(data)
+            != {
+                "version",
+                "catalog_sha256",
+                "scope",
+                "last_verified_epoch",
+                "loss_epoch",
+                "restored_epoch",
+                "status",
+            }
+            or type(data["version"]) is not int
+            or data["version"] != 2
+            or data["catalog_sha256"] != digest
+            or data["scope"] not in ("synthetic", "operator_supplied")
+            or (data["scope"] == "synthetic" and not allow_synthetic)
+            or data["status"] not in ("passed", "failed")
+            or not valid_epoch(data["restored_epoch"])
+            or not 0 <= now - data["restored_epoch"] <= maximum_age
+        ):
+            raise ValueError("Invalid measured rehearsal")
+        report = evaluate(
+            scope=data["scope"],
+            last_verified_epoch=data["last_verified_epoch"],
+            loss_epoch=data["loss_epoch"],
+            restored_epoch=data["restored_epoch"],
+        )
+        passed = (
+            data["status"] == "passed"
+            and report["point_age_within_rpo_limit"]
+            and report["duration_within_rto_limit"]
+        )
+        return data["scope"], "passed" if passed else "failed"
+    except (OSError, ValueError):
+        return "unavailable", "unavailable"
 
 
 def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
