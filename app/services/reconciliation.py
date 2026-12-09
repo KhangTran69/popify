@@ -31,6 +31,24 @@ def execution_reconciliation_history(db, execution_id, page=1):
     return rows, total, page, pages
 
 
+def reconciliation_field_errors(outcome, explanation, reference):
+    """Validate correction fields without consulting or mutating execution history."""
+    errors = {}
+    if not valid_text_fields(outcome) or outcome not in (
+        "confirmed_completed",
+        "confirmed_not_executed",
+        "still_unknown",
+    ):
+        errors["outcome"] = "Choose a valid reconciliation outcome"
+    if not valid_text_fields(explanation) or not 10 <= len(explanation.strip()) <= 2000:
+        errors["explanation"] = "Provide an explanation between 10 and 2000 characters"
+    if not valid_text_fields(reference) or len(reference.strip()) > 240:
+        errors["reference"] = "Supporting reference must be 240 characters or fewer"
+    elif outcome in ("confirmed_completed", "confirmed_not_executed") and not reference.strip():
+        errors["reference"] = "A supporting reference is required for a confirmed outcome"
+    return errors
+
+
 def reconcile_approval_execution(
     db,
     approval_id,
@@ -45,17 +63,11 @@ def reconcile_approval_execution(
     """Append an operator assertion without changing the original execution."""
     if not valid_text_fields(outcome, explanation, reference, actor):
         raise ValueError("Invalid reconciliation fields")
-    outcomes = {"confirmed_completed", "confirmed_not_executed", "still_unknown"}
-    if outcome not in outcomes:
-        raise ValueError("Choose a valid reconciliation outcome")
+    errors = reconciliation_field_errors(outcome, explanation or "", reference or "")
+    if errors:
+        raise ValueError(next(iter(errors.values())))
     explanation = (explanation or "").strip()
     reference = (reference or "").strip() or None
-    if len(explanation) < 10 or len(explanation) > 2000:
-        raise ValueError("Provide an explanation between 10 and 2000 characters")
-    if reference and len(reference) > 240:
-        raise ValueError("Supporting reference must be 240 characters or fewer")
-    if outcome in ("confirmed_completed", "confirmed_not_executed") and not reference:
-        raise ValueError("A supporting reference is required for a confirmed outcome")
 
     approval = lock_approval_lifecycle(db, approval_id)
     execution = db.scalar(

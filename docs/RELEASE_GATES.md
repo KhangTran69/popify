@@ -144,3 +144,5 @@ The scheduled workload matrix additionally exercises bounded concurrent syntheti
 Optional delivery evidence can be bound to the exact normalized HTTPS receiver endpoint using a separate private key; a receiver change or legacy unbound observation cannot satisfy the configured required check. Synthetic loopback exercises do not establish actual receiver approval or staffed escalation.
 
 The offline aggregate evidence tools require bounded stable regular-file input and private owner-only custody for operator-supplied evidence. Required comparable-mix evaluation exits nonzero for incomplete, different or suppressed strata while keeping aggregate output privacy-safe. No real evidence, approval, performance threshold or custody assertion is inferred.
+
+The operator reconciliation form supports accessible field correction without losing valid unsubmitted explanation/reference values, unless the observed saved assertion has changed. Invalid or stale correction submissions do not append evidence or execute an action. Automated browser and regression checks do not replace independent manual accessibility or operational acceptance.
