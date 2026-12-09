@@ -426,6 +426,7 @@ def main(argv=None):
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
     parser.add_argument("--require-runtime-grants", action="store_true")
     parser.add_argument("--require-recovery-key-check", action="store_true")
+    parser.add_argument("--require-measured-recovery-rehearsal", action="store_true")
     parser.add_argument("--require-stack-key-check", action="store_true")
     parser.add_argument("--require-stack-point-witness", action="store_true")
     parser.add_argument("--require-measured-stack-rehearsal", action="store_true")
@@ -452,8 +453,10 @@ def main(argv=None):
         or not 60 <= args.max_audit_health_age_seconds <= 86400
     ):
         parser.error("Recovery and WAL thresholds must be between 60 and 86400 seconds")
-    if args.require_recovery_key_check and not args.recovery_health_file:
-        parser.error("Required recovery key check needs --recovery-health-file")
+    if (
+        args.require_recovery_key_check or args.require_measured_recovery_rehearsal
+    ) and not args.recovery_health_file:
+        parser.error("Required recovery checks need --recovery-health-file")
     if (
         args.require_stack_key_check
         or args.require_stack_point_witness
@@ -587,7 +590,9 @@ def check_wal_archiver(db, snapshot, maximum_age):
         )
 
 
-def add_recovery_health(snapshot, path, maximum_age, now, *, require_key=False):
+def add_recovery_health(
+    snapshot, path, maximum_age, now, *, require_key=False, require_measured_rehearsal=False
+):
     result = read_status(path, now, maximum_age)
     if result is None:
         preserve_alerts(snapshot, RECOVERY_CODES[1:])
@@ -615,7 +620,9 @@ def add_recovery_health(snapshot, path, maximum_age, now, *, require_key=False):
             "Independent recovery copy not verified.",
             "Suspend retention and key retirement; verify a separate recovery set.",
         )
-    if result["rehearsal"] != "passed":
+    if result["rehearsal"] != "passed" or (
+        require_measured_rehearsal and result.get("rehearsal_scope") != "operator_supplied"
+    ):
         add_operational_alert(
             snapshot,
             "recovery_rehearsal_failed",
@@ -864,6 +871,7 @@ def collect_and_publish(args):
             args.max_recovery_health_age_seconds,
             int(time.time()),
             require_key=args.require_recovery_key_check,
+            require_measured_rehearsal=args.require_measured_recovery_rehearsal,
         )
     else:
         preserve_alerts(snapshot, RECOVERY_CODES)

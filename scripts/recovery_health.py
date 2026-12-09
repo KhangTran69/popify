@@ -162,6 +162,8 @@ def assess(
     require_distinct_device=True,
     keyring=None,
     key_check_budget=900,
+    require_measured_rehearsal=False,
+    allow_synthetic=False,
 ):
     now = int(time.time()) if now is None else now
     if not valid_epoch(now) or not 60 <= maximum_rehearsal_age <= 366 * 86400:
@@ -205,25 +207,33 @@ def assess(
                 status["key_usability"] = "failed"
             else:
                 status["key_usability"] = "verified"
+    if require_measured_rehearsal:
+        scope, outcome = measured_rehearsal(
+            rehearsal, digest, now, maximum_rehearsal_age, allow_synthetic=allow_synthetic
+        )
+        status.setdefault("key_usability", "unavailable")
+        status.update(version=3, rehearsal_scope=scope, rehearsal=outcome)
     return status
 
 
 def validate_receipt(data):
     fields = {"version", "checked_at_epoch", "integrity", "redundancy", "rehearsal"}
-    if isinstance(data, dict) and data.get("version") == 2:
+    if isinstance(data, dict) and data.get("version") in (2, 3):
         fields.add("key_usability")
+    if isinstance(data, dict) and data.get("version") == 3:
+        fields.add("rehearsal_scope")
     if (
         not isinstance(data, dict)
         or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] not in (1, 2)
+        or data["version"] not in (1, 2, 3)
         or not valid_epoch(data["checked_at_epoch"])
         or data["integrity"] not in ("verified", "failed")
         or data["redundancy"] not in ("verified", "failed")
         or data["rehearsal"] not in ("passed", "failed", "unavailable")
         or (data["integrity"] == "failed" and data["redundancy"] == "verified")
         or (
-            data["version"] == 2
+            data["version"] in (2, 3)
             and (
                 data["key_usability"] not in ("verified", "failed", "unavailable")
                 or (data["integrity"] == "failed" and data["key_usability"] != "unavailable")
@@ -231,6 +241,11 @@ def validate_receipt(data):
         )
     ):
         raise ValueError("Invalid recovery health receipt")
+    if data["version"] == 3 and (
+        data["rehearsal_scope"] not in ("synthetic", "operator_supplied", "unavailable")
+        or ((data["rehearsal_scope"] == "unavailable") != (data["rehearsal"] == "unavailable"))
+    ):
+        raise ValueError("Invalid measured PostgreSQL rehearsal scope")
     return data
 
 
@@ -246,6 +261,8 @@ def publish(
     require_distinct_device=True,
     keyring=None,
     key_check_budget=900,
+    require_measured_rehearsal=False,
+    allow_synthetic=False,
 ):
     path, primary, secondary = Path(path), Path(primary), Path(secondary)
     private_dir(path.parent)
@@ -270,6 +287,8 @@ def publish(
             require_distinct_device=require_distinct_device,
             keyring=keyring,
             key_check_budget=key_check_budget,
+            require_measured_rehearsal=require_measured_rehearsal,
+            allow_synthetic=allow_synthetic,
         )
         if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
             raise ValueError("Recovery health clock rollback")
@@ -308,6 +327,7 @@ def main(argv=None):
         "--recovery-keyring", help="independent custodian only; never on the API/worker host"
     )
     parser.add_argument("--key-check-budget-seconds", type=int, default=900)
+    parser.add_argument("--require-measured-rehearsal", action="store_true")
     args = parser.parse_args(argv)
     try:
         result = publish(
@@ -319,6 +339,7 @@ def main(argv=None):
             maximum_rehearsal_age=args.max_rehearsal_age_seconds,
             keyring=args.recovery_keyring,
             key_check_budget=args.key_check_budget_seconds,
+            require_measured_rehearsal=args.require_measured_rehearsal,
         )
     except (OSError, ValueError):
         print(
@@ -336,7 +357,12 @@ def main(argv=None):
         "verified",
         "passed",
     )
-    return 0 if healthy and result.get("key_usability", "verified") == "verified" else 2
+    return (
+        0
+        if healthy
+        and (args.recovery_keyring is None or result.get("key_usability") == "verified")
+        else 2
+    )
 
 
 if __name__ == "__main__":
