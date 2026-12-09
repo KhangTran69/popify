@@ -366,7 +366,9 @@ def summarize(value):
         try:
             reduction = float(exact_reduction)
         except OverflowError:
-            raise ValueError("The relative comparison is outside the finite measurement range.") from None
+            raise ValueError(
+                "The relative comparison is outside the finite measurement range."
+            ) from None
         if not math.isfinite(reduction):
             raise ValueError("The relative comparison is outside the finite measurement range.")
         if (
