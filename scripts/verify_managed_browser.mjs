@@ -2,6 +2,7 @@
 // by verify_staging.py. Keep CSP enabled for all application interactions.
 import assert from "node:assert/strict";
 import { checkReflow } from "./verify_reflow.mjs";
+import { checkTextSpacing } from "./verify_text_spacing.mjs";
 import { checkFocusNotObscured, checkShortSidebar } from "./verify_focus.mjs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -35,7 +36,8 @@ async function scan(page,name) {
   const violations = result.violations.map(v=>({id:v.id,impact:v.impact,targets:v.nodes.map(n=>n.target)}));
   report.push({name,viewport:page.viewportSize(),violations});
   console.log("MANAGED AXE " + JSON.stringify({name,violations}));
-  assert.deepEqual(violations.filter(v=>["critical","serious"].includes(v.impact)),[],name);
+  assert.deepEqual(violations, [], name + ": all detected WCAG A/AA violations");
+  assert.equal(await page.locator("main").count(), 1, name + ": one main landmark");
 }
 async function waitFor(page, condition, label) {
   const deadline = Date.now() + 100_000;
@@ -66,6 +68,7 @@ try {
   await admin.page.setViewportSize({width:390,height:844});
   await scan(admin.page,"mobile-admin-operator-accounts");
   await checkReflow(admin.page, "managed-admin-accounts", report, scan);
+  await checkTextSpacing(admin.page, "managed-admin-accounts", report);
   const accounts = admin.page.getByRole("region",{name:"Managed operator accounts"});
   await accounts.focus();
   assert(await accounts.evaluate(el => document.activeElement === el));
@@ -138,6 +141,7 @@ try {
   await checkFocusNotObscured(support.page, "managed-support-correction-focus", report);
   await scan(support.page,"mobile-managed-support-validation");
   await checkReflow(support.page,"managed-support-validation", report, scan);
+  await checkTextSpacing(support.page, "managed-support-validation", report);
   await support.page.getByLabel("Customer message").fill("Synthetic staging inquiry approved");
   const csrf = await form.locator('input[name="csrf_token"]').inputValue();
   await Promise.all([support.page.waitForURL(/\/cases\/\d+/),support.page.getByRole("button",{name:"Queue inquiry"}).click()]);
@@ -177,6 +181,7 @@ try {
   await reviewer.page.setViewportSize({width:390,height:844});
   await scan(reviewer.page,"mobile-managed-reviewer-pending");
   await checkReflow(reviewer.page,"managed-reviewer-pending", report, scan);
+  await checkTextSpacing(reviewer.page, "managed-reviewer-pending", report);
   const staleDecision = await reviewer.context.newPage();
   await staleDecision.goto(rejectUrl);
   const rejectButton = reviewer.page.getByRole("button",{name:"Reject",exact:true});

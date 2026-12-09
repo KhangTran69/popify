@@ -1,6 +1,7 @@
 // Real Chromium verification against the isolated, synthetic preview.
 import assert from "node:assert/strict";
 import { checkReflow } from "./verify_reflow.mjs";
+import { checkTextSpacing } from "./verify_text_spacing.mjs";
 import { checkFocusNotObscured, checkShortSidebar } from "./verify_focus.mjs";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
@@ -17,9 +18,6 @@ const child = spawn(process.env.PYTHON || "python", ["-m", "scripts.preview", "-
   stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, POPIFY_ENV: "production", COOKIE_SECURE: "false" }
 });
 const report = [];
-const fatal = new Set(["button-name", "label", "link-name", "aria-valid-attr", "aria-valid-attr-value",
-  "duplicate-id-aria", "html-has-lang", "document-title", "landmark-one-main", "color-contrast",
-  "link-in-text-block", "target-size"]);
 let browser;
 async function scan(page, name) {
   await page.addScriptTag({ path: axePath });
@@ -31,7 +29,7 @@ async function scan(page, name) {
   }));
   report.push({ name, viewport: page.viewportSize(), violations });
   console.log("AXE " + JSON.stringify({page:name,violations:violations.map(v=>({rule:v.id,impact:v.impact,count:v.targets.length}))}));
-  assert.deepEqual(violations.filter(v => fatal.has(v.id)), [], name + ": critical structural accessibility rules");
+  assert.deepEqual(violations, [], name + ": all detected WCAG A/AA violations");
   assert.equal(await page.locator("main").count(), 1, name + ": one main landmark");
 }
 try {
@@ -53,6 +51,7 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.id), "main");
   await scan(page, "login");
   await checkReflow(page, "login", report, scan);
+  await checkTextSpacing(page, "login", report);
   await page.setViewportSize({ width: 390, height: 844 });
   assert(await page.getByRole("heading", { level: 1, name: "Welcome back" }).isVisible());
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -61,6 +60,7 @@ try {
   await Promise.all([page.waitForURL(base + "/"), page.getByRole("button", { name: "Sign in to workspace" }).click()]);
   await scan(page, "dashboard");
   await checkReflow(page, "dashboard", report, scan);
+  await checkTextSpacing(page, "dashboard", report);
   await checkShortSidebar(page, "preview-short-sidebar", report);
   // Exercise the real guided run and native refresh checkbox in the synthetic preview.
   const csrf = await page.locator('form[action="/logout"] input[name="csrf_token"]').inputValue();
@@ -99,10 +99,44 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await scan(page, "mobile-manual-refresh-guided-run");
   await page.setViewportSize({ width: 1280, height: 900 });
-  for (const route of ["/recovery", "/operations", "/queues/orders", "/queues/cases", "/queues/approvals", "/support", "/demo"]) {
+  // Exercise the previously omitted queue and record templates with saved synthetic rows.
+  for (const route of ["/queues/orders", "/queues/cases", "/queues/deliveries"]) {
+    await page.goto(base + route);
+    await page.locator("table tbody a.record-link").first().click();
+    await scan(page, route + "-detail");
+    await checkReflow(page, route + "-detail", report, scan);
+  }
+  assert.equal((await page.goto(base + "/missing-synthetic-route")).status(), 404);
+  const missingHeading = page.getByRole("heading", {level:1});
+  assert(await missingHeading.evaluate(el => document.activeElement === el));
+  await scan(page, "unknown-route");
+  await checkReflow(page, "unknown-route", report, scan);
+  await page.goto(base + "/support");
+  // Submit an oversized synthetic form using ordinary browser navigation.
+  await Promise.all([page.waitForNavigation(), page.evaluate(() => {
+    const form = document.createElement("form");
+    form.method = "post";
+    form.action = "/support";
+    const field = document.createElement("input");
+    field.type = "hidden";
+    field.name = "message";
+    field.value = "synthetic-admission-test".repeat(8000);
+    form.append(field);
+    document.body.append(form);
+    form.submit();
+  })]);
+  const admissionHeading = page.getByRole("heading", {name:"Request not accepted"});
+  assert(await admissionHeading.evaluate(el => document.activeElement === el));
+  assert(!(await page.locator("main").innerText()).includes("synthetic-admission-test"));
+  await scan(page, "admission-rejection");
+  await checkReflow(page, "admission-rejection", report, scan);
+  for (const route of ["/recovery", "/operations", "/queues/orders", "/queues/cases", "/queues/approvals", "/queues/deliveries", "/queues/failures", "/support", "/demo"]) {
     await page.goto(base + route);
     await scan(page, route);
     await checkReflow(page, route, report, scan);
+    if (["/support", "/recovery", "/operations"].includes(route)) {
+      await checkTextSpacing(page, route, report);
+    }
   }
   await Promise.all([page.waitForURL(/\/demo\/scenarios\/\d+/), page.getByRole("button", { name: "Start success run" }).click()]);
   const scenario = page.url();
@@ -110,6 +144,7 @@ try {
   await page.getByRole("link", { name: "Review pending decision" }).click();
   await scan(page, "approval");
   await checkReflow(page, "approval", report, scan);
+  await checkTextSpacing(page, "approval", report);
   await page.getByRole("link", { name: "Decision and recovery" }).click();
   assert.equal(await page.evaluate(() => document.activeElement.id), "approval-actions");
   await Promise.all([page.waitForURL(scenario), page.getByRole("button", { name: "Approve mock action" }).click()]);
@@ -154,6 +189,7 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.id), "reconcile-reference");
   await checkFocusNotObscured(page, "reconciliation-correction-focus", report);
   await checkReflow(page, "reconciliation-correction", report, scan);
+  await checkTextSpacing(page, "reconciliation-correction", report);
   console.log("PASS: Chromium keyboard navigation, login, representative pages, mock approval and mobile recovery");
 } finally {
   writeFileSync(process.env.POPIFY_ACCESSIBILITY_REPORT || "accessibility-report.json", JSON.stringify(report, null, 2));

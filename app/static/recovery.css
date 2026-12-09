@@ -9,3 +9,6 @@
 @media(max-width:620px){.reviewer-path-grid{grid-template-columns:1fr;padding:12px}.journey-history{padding-left:14px;padding-right:14px}}
 
 .scenario-next p{color:#4e6259}
+
+.scenario-next{flex-wrap:wrap}
+.scenario-record,.scenario-stage,.recovery-card{min-width:0;overflow-wrap:anywhere}
