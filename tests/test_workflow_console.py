@@ -1649,12 +1649,10 @@ def test_approval_journey_rejects_unrelated_audit_correlation_collisions(monkeyp
         db.commit()
         journey = load_record_journey(db, "approval", approval)
         assert all(
-            row["event"].details.get("marker") != "linked-order-marker"
-            for row in journey["events"]
+            row["event"].details.get("marker") != "linked-order-marker" for row in journey["events"]
         )
         assert any(
-            row["event"].details.get("marker") == "own-history-marker"
-            for row in journey["events"]
+            row["event"].details.get("marker") == "own-history-marker" for row in journey["events"]
         )
 
 
