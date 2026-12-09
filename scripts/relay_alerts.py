@@ -30,6 +30,7 @@ from scripts.check_operations import (
     strict_json_loads,
     update_outbox,
 )
+from scripts.delivery_evidence import record as record_delivery
 
 
 class TemporaryDeliveryError(Exception):
@@ -220,7 +221,10 @@ class HTTPSReceiptSink:
             ):
                 raise BlockedDeliveryError("Invalid receipt size")
             try:
-                receipt = strict_json_loads(response.read(int(length)))
+                raw = response.read(int(length))
+                if len(raw) != int(length):
+                    raise TemporaryDeliveryError("Incomplete receiver receipt")
+                receipt = strict_json_loads(raw)
             except (UnicodeError, ValueError):
                 raise BlockedDeliveryError("Invalid receipt") from None
             if receipt != {"event_id": event_id, "sha256": digest}:
@@ -342,6 +346,7 @@ def relay_with_retry(
     now=None,
     max_unacknowledged_seconds=900,
     record_completion=False,
+    record_delivery_evidence=False,
 ):
     """Persist the retry before attempting delivery; never advance past a failed head.
 
@@ -353,6 +358,14 @@ def relay_with_retry(
     if not 60 <= max_unacknowledged_seconds <= 86400:
         raise ValueError("Invalid escalation threshold")
     clock = now if now is not None else time.time
+    kind = None
+    if record_delivery_evidence:
+        if isinstance(sink, HTTPSReceiptSink):
+            kind = "https"
+        elif isinstance(sink, LocalReceiptSink):
+            kind = "local"
+        else:
+            raise ValueError("Delivery evidence requires an actual receipt sink")
     path = Path(outbox)
     retry_path = path.with_name(path.name + ".retry.json")
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
@@ -406,6 +419,10 @@ def relay_with_retry(
                 atomic_write(retry_path, retry)
                 status = "blocked"
                 break
+            if kind is not None:
+                # Persist observation before removing the durable head. Failure
+                # leaves the same immutable event available for idempotent retry.
+                record_delivery(path, kind, int(clock()))
             update_outbox(path, acknowledge=event["event_id"])
             delivered += 1
             retry = {}
@@ -456,6 +473,7 @@ def main(argv=None):
     )
     parser.add_argument("--limit", type=int)
     parser.add_argument("--record-heartbeat", action="store_true")
+    parser.add_argument("--record-delivery-evidence", action="store_true")
     parser.add_argument("--max-unacknowledged-seconds", type=int, default=900)
     args = parser.parse_args(argv)
     limit = args.limit if args.limit is not None else (10 if args.https_url else 100)
@@ -485,6 +503,7 @@ def main(argv=None):
             retry_blocked=args.retry_blocked,
             max_unacknowledged_seconds=args.max_unacknowledged_seconds,
             record_completion=args.record_heartbeat,
+            record_delivery_evidence=args.record_delivery_evidence,
         )
     except (OSError, ValueError):
         print(

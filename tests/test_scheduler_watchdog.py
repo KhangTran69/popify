@@ -105,3 +105,71 @@ def test_manual_ack_and_listing_cannot_refresh_monitor(tmp_path, capsys):
         == 2
     )
     assert json.loads(capsys.readouterr().out)["status"] == "unavailable"
+
+
+def test_delivery_observation_distinguishes_idle_local_and_https(tmp_path, monkeypatch):
+    from scripts.delivery_evidence import evidence_path
+
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    path = tmp_path / "outbox.json"
+    monitor.update_outbox(path, snapshot())
+    monitor.record_heartbeat(path, "monitor", 0, now=1000)
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+    sink = LocalReceiptSink(receipts)
+    relay_with_retry(
+        path, sink, now=lambda: 1000, record_completion=True, record_delivery_evidence=True
+    )
+
+    def required(kind, now=1000):
+        return inspect(
+            path,
+            max_monitor_age=60,
+            max_relay_age=60,
+            max_pending_age=90,
+            required_delivery_kind=kind,
+            max_delivery_age=60,
+            now=now,
+        )
+
+    assert check(path)["status"] == "healthy"
+    assert required("local")["delivery_evidence"]["status"] == "unobserved"
+    assert required("local")["status"] == "unavailable"
+    monitor.update_outbox(path, snapshot("orders_overdue"))
+    relay_with_retry(
+        path, sink, now=lambda: 1000, record_completion=True, record_delivery_evidence=True
+    )
+    assert required("local")["delivery_evidence"]["status"] == "observed"
+    assert required("https")["delivery_evidence"]["status"] == "unobserved"
+    before = evidence_path(path).read_bytes()
+    relay_with_retry(
+        path, sink, now=lambda: 1061, record_completion=True, record_delivery_evidence=True
+    )
+    assert evidence_path(path).read_bytes() == before
+    assert required("local", 1061)["delivery_evidence"]["status"] == "stale"
+    assert evidence_path(path).stat().st_mode & 0o777 == 0o600
+
+
+def test_failed_delivery_evidence_publication_keeps_head(tmp_path, monkeypatch):
+    from scripts import relay_alerts
+    from scripts.delivery_evidence import evidence_path
+
+    path = tmp_path / "outbox.json"
+    events = monitor.update_outbox(path, snapshot("orders_overdue"))
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+
+    def unavailable(*args):
+        raise OSError("private state diagnostic")
+
+    monkeypatch.setattr(relay_alerts, "record_delivery", unavailable)
+    with pytest.raises(OSError):
+        relay_with_retry(
+            path,
+            LocalReceiptSink(receipts),
+            now=lambda: 1000,
+            record_delivery_evidence=True,
+        )
+    assert monitor.update_outbox(path) == events
+    assert not evidence_path(path).exists()
+    assert len(list(receipts.glob("*.json"))) == 1

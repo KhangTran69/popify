@@ -162,6 +162,7 @@ def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_pat
     requests = []
     status = [201]
     body = [receipt]
+    short = [False]
 
     class Response:
         @property
@@ -169,10 +170,10 @@ def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_pat
             return status[0]
 
         def getheader(self, key, default=None):
-            return str(len(body[0])) if key == "Content-Length" else default
+            return str(len(body[0]) + int(short[0])) if key == "Content-Length" else default
 
         def getheaders(self):
-            return [("Content-Length", str(len(body[0])))]
+            return [("Content-Length", str(len(body[0]) + int(short[0])))]
 
         def read(self, count):
             return body[0][:count]
@@ -194,6 +195,10 @@ def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_pat
     monkeypatch.setattr(relay.http.client, "HTTPSConnection", Connection)
     sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts", "synthetic-token-123456")
     sink(event)
+    short[0] = True
+    with pytest.raises(relay.TemporaryDeliveryError, match="Incomplete"):
+        sink(event)
+    short[0] = False
     status[0] = 503
     with pytest.raises(relay.TemporaryDeliveryError):
         sink(event)
@@ -204,7 +209,7 @@ def test_https_sink_requires_matching_receipt_and_never_follows_redirect(tmp_pat
     body[0] = b"{}"
     with pytest.raises(relay.BlockedDeliveryError):
         sink(event)
-    assert requests == [("POST", "/alerts", event["event_id"])] * 4
+    assert requests == [("POST", "/alerts", event["event_id"])] * 5
     with pytest.raises(ValueError):
         relay.HTTPSReceiptSink("http://receiver.example.test/alerts", "synthetic-token-123456")
 
@@ -303,11 +308,25 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
     try:
         url = f"https://127.0.0.1:{server.server_port}/alerts"
         receiver = relay.HTTPSReceiptSink(url, "synthetic-token-123456", ca_file=cert)
-        result = relay.relay_with_retry(path, receiver, limit=1, now=lambda: 1000)
+        result = relay.relay_with_retry(
+            path, receiver, limit=1, now=lambda: 1000, record_delivery_evidence=True
+        )
         assert result["status"] == "temporary_failure" and len(requests) == 1
+        from scripts.delivery_evidence import evidence_path, inspect
+
+        assert not evidence_path(path).exists()
         assert update_outbox(path)[0] == event
-        result = relay.relay_with_retry(path, receiver, limit=1, now=lambda: 1005)
+        result = relay.relay_with_retry(
+            path, receiver, limit=1, now=lambda: 1005, record_delivery_evidence=True
+        )
         assert result["delivered"] == 1 and len(requests) == 2
+        assert inspect(path, "https", 1005, 60) == {
+            "status": "observed",
+            "kind": "https",
+            "age_seconds": 0,
+        }
+        assert inspect(path, "local", 1005, 60)["status"] == "unobserved"
+        assert event["event_id"] not in evidence_path(path).read_text()
         assert requests[0] == requests[1]
         assert set(requests[0][1]) == {
             "event_id",
