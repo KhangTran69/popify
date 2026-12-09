@@ -84,3 +84,38 @@ def test_corrupt_stale_future_and_rollback_receipts_fail_closed(tmp_path):
     assert audit_health.read_status(path, 1000, 60) is None
     with pytest.raises(ValueError):
         audit_health.publish(path, lambda: "verified", now=1001)
+
+
+def test_required_anchor_preserves_failure_until_matching_comparison(tmp_path, monkeypatch, capsys):
+    key, baseline, anchor, health = [
+        tmp_path / name for name in ("key", "baseline.json", "anchor", "health.json")
+    ]
+    key.write_bytes(KEY)
+    key.chmod(0o600)
+    before = audit_checkpoint.make_checkpoint(KEY, [(1, "a")])
+    latest = audit_checkpoint.make_checkpoint(KEY, [(1, "a"), (2, "b")])
+    audit_checkpoint.publish(baseline, KEY, before)
+    anchor.write_text(latest["authentication"])
+    anchor.chmod(0o600)
+    monkeypatch.setattr(audit_health.time, "time", lambda: 1000)
+    monkeypatch.setattr(audit_checkpoint, "capture", lambda *args: before)
+    args = [
+        "--key-file", str(key), "--previous", str(baseline),
+        "--status-file", str(health), "--confirm-approved-checkpoint",
+    ]
+    state = {"audit_integrity_failed": 990}
+    assert audit_checkpoint.main(args) == 0
+    legacy = {"status": "healthy", "alerts": []}
+    check_operations.add_audit_health(legacy, health, 60, 1000, require_anchor=True)
+    state, _ = check_operations.alert_transitions(state, legacy, 1000, 900)
+    assert set(state) == {"audit_integrity_failed", "audit_health_stale"}
+    assert audit_checkpoint.main([*args, "--anchor-file", str(anchor)]) == 2
+    assert json.loads(health.read_text())["baseline_binding"] == "unavailable"
+    anchor.write_text(before["authentication"])
+    assert audit_checkpoint.main([*args, "--anchor-file", str(anchor)]) == 0
+    recovered = {"status": "healthy", "alerts": []}
+    check_operations.add_audit_health(recovered, health, 60, 1000, require_anchor=True)
+    state, events = check_operations.alert_transitions(state, recovered, 1000, 900)
+    assert not state and len(events) == 2
+    assert all(event["transition"] == "resolved" for event in events)
+    assert before["authentication"] not in health.read_text() + capsys.readouterr().out
