@@ -17,7 +17,6 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from threading import current_thread, main_thread
-from urllib.parse import urlsplit
 
 from scripts.check_operations import (
     atomic_write,
@@ -30,6 +29,7 @@ from scripts.check_operations import (
     strict_json_loads,
     update_outbox,
 )
+from scripts.delivery_evidence import https_endpoint, read_binding_key, receiver_binding
 from scripts.delivery_evidence import record as record_delivery
 
 
@@ -146,22 +146,7 @@ class HTTPSReceiptSink:
         if not 1 <= deadline_seconds <= 60:
             raise ValueError("Invalid acknowledgement deadline")
         self.deadline_seconds = deadline_seconds
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.query
-            or parsed.fragment
-            or not parsed.path.startswith("/")
-            or parsed.path.startswith("//")
-            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)
-            or not url.isascii()
-            or parsed.port == 0
-        ):
-            raise ValueError("Require an approved HTTPS receiver URL without credentials or query")
-        self.host, self.port, self.path = parsed.hostname, parsed.port or 443, parsed.path
+        self.host, self.port, self.path = https_endpoint(url)
         if not isinstance(token, str) or not re.fullmatch(
             r"[A-Za-z0-9._~+/-]{16,512}={0,2}", token
         ):
@@ -347,6 +332,7 @@ def relay_with_retry(
     max_unacknowledged_seconds=900,
     record_completion=False,
     record_delivery_evidence=False,
+    delivery_binding_key=None,
 ):
     """Persist the retry before attempting delivery; never advance past a failed head.
 
@@ -366,6 +352,11 @@ def relay_with_retry(
             kind = "local"
         else:
             raise ValueError("Delivery evidence requires an actual receipt sink")
+    binding = None
+    if delivery_binding_key is not None:
+        if kind != "https":
+            raise ValueError("Receiver binding requires recorded HTTPS delivery")
+        binding = receiver_binding(delivery_binding_key, (sink.host, sink.port, sink.path))
     path = Path(outbox)
     retry_path = path.with_name(path.name + ".retry.json")
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
@@ -422,7 +413,10 @@ def relay_with_retry(
             if kind is not None:
                 # Persist observation before removing the durable head. Failure
                 # leaves the same immutable event available for idempotent retry.
-                record_delivery(path, kind, int(clock()))
+                if binding is None:
+                    record_delivery(path, kind, int(clock()))
+                else:
+                    record_delivery(path, kind, int(clock()), binding=binding)
             update_outbox(path, acknowledge=event["event_id"])
             delivered += 1
             retry = {}
@@ -474,8 +468,11 @@ def main(argv=None):
     parser.add_argument("--limit", type=int)
     parser.add_argument("--record-heartbeat", action="store_true")
     parser.add_argument("--record-delivery-evidence", action="store_true")
+    parser.add_argument("--delivery-binding-key-file")
     parser.add_argument("--max-unacknowledged-seconds", type=int, default=900)
     args = parser.parse_args(argv)
+    if args.delivery_binding_key_file and not (args.https_url and args.record_delivery_evidence):
+        parser.error("Receiver binding requires recorded HTTPS delivery")
     limit = args.limit if args.limit is not None else (10 if args.https_url else 100)
     if args.https_url:
         if (
@@ -504,6 +501,11 @@ def main(argv=None):
             max_unacknowledged_seconds=args.max_unacknowledged_seconds,
             record_completion=args.record_heartbeat,
             record_delivery_evidence=args.record_delivery_evidence,
+            delivery_binding_key=(
+                read_binding_key(args.delivery_binding_key_file)
+                if args.delivery_binding_key_file
+                else None
+            ),
         )
     except (OSError, ValueError):
         print(

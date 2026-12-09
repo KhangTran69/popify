@@ -173,3 +173,50 @@ def test_failed_delivery_evidence_publication_keeps_head(tmp_path, monkeypatch):
     assert monitor.update_outbox(path) == events
     assert not evidence_path(path).exists()
     assert len(list(receipts.glob("*.json"))) == 1
+
+
+def test_watchdog_requires_matching_private_receiver_binding(tmp_path, monkeypatch, capsys):
+    from scripts import delivery_evidence
+
+    path = tmp_path / "outbox.json"
+    url_file = tmp_path / "approved-url"
+    key_file = tmp_path / "binding-key"
+    key = b"b" * 32
+    url = "https://receiver.example.test/alerts"
+    url_file.write_text(url + "\n")
+    key_file.write_bytes(key)
+    for private in (url_file, key_file):
+        private.chmod(0o600)
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    monitor.update_outbox(path, snapshot())
+    monitor.record_heartbeat(path, "monitor", 0, now=1000)
+    monitor.record_heartbeat(path, "relay", 0, now=1000)
+    delivery_evidence.record(path, "https", 1000)
+    args = [
+        "--outbox-file",
+        str(path),
+        "--max-monitor-age-seconds",
+        "60",
+        "--max-relay-age-seconds",
+        "60",
+        "--max-pending-age-seconds",
+        "90",
+        "--required-delivery-kind",
+        "https",
+        "--max-delivery-age-seconds",
+        "60",
+        "--expected-delivery-url-file",
+        str(url_file),
+        "--delivery-binding-key-file",
+        str(key_file),
+    ]
+    assert main(args) == 2
+    binding = delivery_evidence.receiver_binding(key, delivery_evidence.https_endpoint(url))
+    delivery_evidence.record(path, "https", 1000, binding=binding)
+    assert main(args) == 0
+    url_file.write_text(url + "-changed")
+    assert main(args) == 2
+    key_file.chmod(0o644)
+    assert main(args) == 2
+    output = capsys.readouterr().out
+    assert url not in output and binding not in output
