@@ -1513,3 +1513,19 @@ def test_browser_conflicting_decision_reports_saved_state_without_second_action(
             )
             == 1
         )
+
+
+@pytest.mark.parametrize("path", ["/queues/orders", "/recovery"])
+def test_queue_search_rejects_database_unsafe_text(path):
+    sign_in()
+    response = client.get(path, params={"q": "synthetic\x00private"})
+    assert response.status_code == 422
+    assert "synthetic" not in response.text
+
+
+def test_record_navigation_drops_database_unsafe_search_context():
+    from app.presentation import record_navigation
+
+    suffix, back = record_navigation({"from_queue": "orders", "q": "invalid\x00text"}, "order")
+    assert suffix == "?from_queue=orders"
+    assert back == "/queues/orders"

@@ -13,6 +13,7 @@ ALERT_NAMES = [
     "PopifyApiDown",
     "PopifyApiScrapeMissing",
     "PopifyHttp5xxRatioHigh",
+    "PopifyAdmissionCapacityRejected",
     "PopifyQueueWaitP95High",
     "PopifyQueueTimingInvalid",
     "PopifyWebhookAcknowledgmentP95High",
@@ -38,6 +39,11 @@ EXPECTED_RULES = {
     "PopifyHttp5xxRatioHigh": {
         "expr": 'sum(rate(commerceops_http_requests_total{status=~"5.."}[5m])) / sum(rate(commerceops_http_requests_total[5m])) > 0.05',
         "for": "10m",
+        "severity": "warning",
+    },
+    "PopifyAdmissionCapacityRejected": {
+        "expr": 'increase(popify_admission_rejections_total{job="popify-api",reason=~"login_capacity|mutation_capacity"}[5m]) > 0',
+        "for": "1m",
         "severity": "warning",
     },
     "PopifyQueueWaitP95High": {

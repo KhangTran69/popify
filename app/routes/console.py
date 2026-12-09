@@ -221,6 +221,8 @@ def recovery_workspace(
     actor=Depends(operator),
     db: Session = Depends(get_db),
 ):
+    if not valid_text_fields(q, category):
+        raise HTTPException(422, "Invalid recovery search fields")
     if category and category not in RECOVERY_CATEGORIES:
         raise HTTPException(422, "Unknown recovery category")
     rows, total, page, pages = recovery_page(db, category, q, page)
@@ -326,6 +328,8 @@ def queue_page(
     }
     if section not in configs:
         raise HTTPException(404, "Queue not found")
+    if not valid_text_fields(q, status):
+        raise HTTPException(422, "Invalid queue search fields")
     model, state, fields, options = configs[section]
     # Dynamic model/state pairs defeat static typing; the section whitelist
     # above guarantees each access below matches the configured model.
