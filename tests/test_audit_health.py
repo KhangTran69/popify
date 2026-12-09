@@ -53,7 +53,7 @@ def test_inconsistent_alert_survives_unavailable_receipt_until_verified(tmp_path
             [("audit_health_stale", "resolved"), ("audit_integrity_failed", "resolved")],
         ),
     ):
-        audit_health.publish(path, lambda: status, now=now)
+        audit_health.publish(path, lambda status=status: status, now=now)
         snapshot = {"status": "healthy", "alerts": []}
         check_operations.add_audit_health(snapshot, path, 60, now)
         state, events = check_operations.alert_transitions(state, snapshot, now, 900)
