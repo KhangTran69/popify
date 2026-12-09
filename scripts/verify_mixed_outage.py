@@ -52,9 +52,7 @@ def inspect_orders(db, keys, *, pending):
             )
         )
         assert len(processed) == 1
-        waits.append(
-            (as_utc(delivery.processed_at) - as_utc(delivery.received_at)).total_seconds()
-        )
+        waits.append((as_utc(delivery.processed_at) - as_utc(delivery.received_at)).total_seconds())
     return waits
 
 

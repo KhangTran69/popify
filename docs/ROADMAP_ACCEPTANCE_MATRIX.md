@@ -9,7 +9,8 @@ Controlling requirements: [release gates](RELEASE_GATES.md), [roadmap foundation
 - #83 `ab53471`: [48307390843](https://github.com/KhangTran69/popify/actions/runs/48307390843), 16/16 jobs and autofix, 596 tests, 89.83% coverage.
 - #84 `d78af1b`: [48307424419](https://github.com/KhangTran69/popify/actions/runs/48307424419), 16/16 jobs and autofix, 601 tests, 89.97% coverage.
 - #85 `9882044`: [48308430094](https://github.com/KhangTran69/popify/actions/runs/48308430094), 16/16 jobs and autofix, 602 tests, 89.99% coverage. The duplicate burst measured 46.754 ms new acknowledgment p95, 48.101 s order queue p95 and 40.826 s support queue p95, with zero final backlog. Overload measured 54.546 ms acknowledgment, 87.696 s order queue and 40.970 s support queue p95, with zero backlog. Coordinated disposable restore measured 5 seconds verified point age at loss and 95 seconds loss to verified service. These are synthetic CI observations, not actual RPO/RTO or merchant acceptance.
-- #86 accessibility, #87 relative-interval measurement, #88 monitor/relay custody and the consolidated mixed interruption candidate are implemented but require their own exact-head and integration checks. Do not inherit earlier CI results as new-head evidence. Record the terminal runs on their PRs.
+- #86 `de3082e`: [48309867130](https://github.com/KhangTran69/popify/actions/runs/48309867130), 16/16 jobs and autofix, 602 tests, 89.99% coverage, expanded browser/spacing verification.
+- #87 relative-interval measurement, #88 monitor/relay custody and the consolidated mixed interruption candidate are implemented but require their own exact-head and integration checks. Do not inherit earlier CI results as new-head evidence. Record the terminal runs on their PRs.
 
 ## All original release-acceptance entries
 
