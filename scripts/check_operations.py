@@ -425,6 +425,7 @@ def main(argv=None):
     )
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
     parser.add_argument("--require-runtime-grants", action="store_true")
+    parser.add_argument("--require-anchored-audit-checkpoint", action="store_true")
     parser.add_argument("--require-recovery-key-check", action="store_true")
     parser.add_argument("--require-measured-recovery-rehearsal", action="store_true")
     parser.add_argument("--require-stack-key-check", action="store_true")
@@ -463,6 +464,8 @@ def main(argv=None):
         or args.require_measured_stack_rehearsal
     ) and not args.stack_health_file:
         parser.error("Required stack checks need --stack-health-file")
+    if args.require_anchored_audit_checkpoint and not args.audit_health_file:
+        parser.error("Required audit baseline binding needs --audit-health-file")
     if not 60 <= args.repeat_seconds <= 86400:
         parser.error("repeat-seconds must be between 60 and 86400")
     if not 60 <= args.max_unacknowledged_seconds <= 86400:
@@ -795,9 +798,17 @@ def add_retention_health(snapshot, path, maximum_age, now):
         preserve_alerts(snapshot, ("retention_key_referenced",))
 
 
-def add_audit_health(snapshot, path, maximum_age, now):
+def add_audit_health(snapshot, path, maximum_age, now, *, require_anchor=False):
     receipt = read_audit_health(path, now, maximum_age)
-    if receipt is None or receipt["status"] == "unavailable":
+    if (
+        receipt is None
+        or receipt["status"] == "unavailable"
+        or (
+            require_anchor
+            and receipt["status"] == "verified"
+            and receipt.get("baseline_binding") != "matched"
+        )
+    ):
         preserve_alerts(snapshot, AUDIT_CODES[1:])
         add_operational_alert(
             snapshot,
@@ -898,7 +909,11 @@ def collect_and_publish(args):
         preserve_alerts(snapshot, STACK_CODES)
     if args.audit_health_file:
         add_audit_health(
-            snapshot, args.audit_health_file, args.max_audit_health_age_seconds, int(time.time())
+            snapshot,
+            args.audit_health_file,
+            args.max_audit_health_age_seconds,
+            int(time.time()),
+            require_anchor=args.require_anchored_audit_checkpoint,
         )
     else:
         preserve_alerts(snapshot, AUDIT_CODES)

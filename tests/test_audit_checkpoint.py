@@ -60,3 +60,20 @@ def test_duplicate_and_oversized_snapshot_refused(monkeypatch):
     monkeypatch.setattr(module, "MAX_ROW_BYTES", 1)
     with pytest.raises(ValueError, match="row exceeds"):
         make_checkpoint(KEY, [(1, "ab")])
+
+
+def test_independent_anchor_rejects_valid_older_checkpoint(tmp_path):
+    before = make_checkpoint(KEY, [(1, "a")])
+    after = make_checkpoint(KEY, [(1, "a"), (2, "b")])
+    path, anchor = tmp_path / "checkpoint.json", tmp_path / "anchor"
+    publish(path, KEY, before)
+    anchor.write_text(after["authentication"] + "\n")
+    anchor.chmod(0o600)
+    assert read_checkpoint(path, KEY) == before
+    with pytest.raises(ValueError, match="custody anchor"):
+        read_checkpoint(path, KEY, anchor_file=anchor)
+    anchor.write_text(before["authentication"] + "\n")
+    assert read_checkpoint(path, KEY, anchor_file=anchor) == before
+    anchor.write_text("a" * 64 + "\n\n")
+    with pytest.raises(ValueError):
+        read_checkpoint(path, KEY, anchor_file=anchor)

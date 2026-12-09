@@ -14,19 +14,27 @@ LIMIT = 4096
 
 
 def validate_receipt(data):
+    fields = {"version", "checked_at_epoch", "status"}
+    if isinstance(data, dict) and data.get("version") == 2:
+        fields.add("baseline_binding")
     if (
         not isinstance(data, dict)
-        or set(data) != {"version", "checked_at_epoch", "status"}
+        or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] != 1
+        or data["version"] not in (1, 2)
         or not valid_epoch(data["checked_at_epoch"])
         or data["status"] not in ("verified", "inconsistent", "unavailable")
     ):
         raise ValueError("Invalid audit health receipt")
+    if data["version"] == 2 and (
+        data["baseline_binding"] not in ("matched", "unavailable")
+        or ((data["baseline_binding"] == "unavailable") != (data["status"] == "unavailable"))
+    ):
+        raise ValueError("Invalid audit baseline binding")
     return data
 
 
-def publish(path, check, *, now=None):
+def publish(path, check, *, now=None, require_anchor=False):
     """Serialize the comparison, not only its final write."""
     path = Path(path)
     private_dir(path.parent)
@@ -42,7 +50,12 @@ def publish(path, check, *, now=None):
         ):
             raise ValueError("Audit health clock rollback")
         status = check()
-        receipt = validate_receipt({"version": 1, "checked_at_epoch": started, "status": status})
+        receipt = {"version": 1, "checked_at_epoch": started, "status": status}
+        if require_anchor:
+            receipt.update(
+                version=2, baseline_binding="unavailable" if status == "unavailable" else "matched"
+            )
+        validate_receipt(receipt)
         with tempfile.TemporaryDirectory(prefix=".audit-health-", dir=path.parent) as directory:
             candidate = Path(directory) / "status.json"
             write_private(candidate, receipt)

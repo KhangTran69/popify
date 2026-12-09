@@ -153,9 +153,13 @@ def read_private(path, maximum):
     return raw
 
 
-def read_checkpoint(path, key):
+def read_checkpoint(path, key, *, anchor_file=None):
     value = strict_json(read_private(path, MAX_MANIFEST_BYTES).decode("ascii"))
     verify_manifest(key, value)
+    if anchor_file is not None:
+        anchor = read_private(anchor_file, 65).decode("ascii").removesuffix("\n")
+        if not DIGEST.fullmatch(anchor) or not hmac.compare_digest(anchor, value["authentication"]):
+            raise ValueError("Audit checkpoint differs from the supplied custody anchor")
     return value
 
 
@@ -172,12 +176,12 @@ def publish(path, key, value):
         sync_dir(path.parent)
 
 
-def compare_for_health(key_file, previous_path):
+def compare_for_health(key_file, previous_path, *, anchor_file=None):
     try:
         key = read_private(key_file, 32)
         if len(key) != 32:
             raise ValueError("Invalid checkpoint key")
-        previous = read_checkpoint(previous_path, key)
+        previous = read_checkpoint(previous_path, key, anchor_file=anchor_file)
         from app.db import engine
 
         return compare(key, previous, capture(engine, key))["status"]
@@ -189,10 +193,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--key-file", required=True)
     parser.add_argument("--previous")
+    parser.add_argument(
+        "--anchor-file", help="Private independently supplied checkpoint authentication"
+    )
     parser.add_argument("--output")
     parser.add_argument("--status-file", help="publish only an aggregate comparison receipt")
     parser.add_argument("--confirm-approved-checkpoint", required=True, action="store_true")
     args = parser.parse_args(argv)
+    if args.anchor_file and not args.previous:
+        parser.error("A custody anchor requires a prior checkpoint")
     if args.status_file:
         if not args.previous or args.output:
             parser.error(
@@ -201,11 +210,16 @@ def main(argv=None):
         if Path(args.status_file).resolve() in {
             Path(args.key_file).resolve(),
             Path(args.previous).resolve(),
+            *([Path(args.anchor_file).resolve()] if args.anchor_file else []),
         }:
             parser.error("Health receipt must not replace the key or checkpoint")
         try:
             receipt = publish_health(
-                args.status_file, lambda: compare_for_health(args.key_file, args.previous)
+                args.status_file,
+                lambda: compare_for_health(
+                    args.key_file, args.previous, anchor_file=args.anchor_file
+                ),
+                require_anchor=bool(args.anchor_file),
             )
         except (OSError, ValueError):
             print(json.dumps({"status": "unavailable"}))
@@ -218,7 +232,11 @@ def main(argv=None):
         key = read_private(args.key_file, 32)
         if len(key) != 32:
             raise ValueError("Invalid checkpoint key")
-        previous = read_checkpoint(args.previous, key) if args.previous else None
+        previous = (
+            read_checkpoint(args.previous, key, anchor_file=args.anchor_file)
+            if args.previous
+            else None
+        )
         from app.db import engine
 
         current = capture(engine, key)
