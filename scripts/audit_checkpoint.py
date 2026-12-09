@@ -195,7 +195,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.status_file:
         if not args.previous or args.output:
-            parser.error("Health recording requires a prior checkpoint and no new checkpoint output")
+            parser.error(
+                "Health recording requires a prior checkpoint and no new checkpoint output"
+            )
         if Path(args.status_file).resolve() in {
             Path(args.key_file).resolve(),
             Path(args.previous).resolve(),

@@ -321,7 +321,9 @@ def test_required_stack_key_and_point_preserve_known_failure(tmp_path):
     }
     store(path, result)
     snapshot = {"status": "healthy", "alerts": []}
-    check_operations.add_stack_health(snapshot, path, 60, 1000, require_key=True, require_point=True)
+    check_operations.add_stack_health(
+        snapshot, path, 60, 1000, require_key=True, require_point=True
+    )
     assert {item["code"] for item in snapshot["alerts"]} == {
         "stack_key_check_unavailable",
         "stack_point_witness_unavailable",
@@ -346,6 +348,8 @@ def test_required_stack_key_and_point_preserve_known_failure(tmp_path):
         },
     )
     recovered = {"status": "healthy", "alerts": []}
-    check_operations.add_stack_health(recovered, path, 60, 1000, require_key=True, require_point=True)
+    check_operations.add_stack_health(
+        recovered, path, 60, 1000, require_key=True, require_point=True
+    )
     state, events = check_operations.alert_transitions(state, recovered, 1000, 900)
     assert not state and all(item["transition"] == "resolved" for item in events)

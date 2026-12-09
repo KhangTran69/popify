@@ -49,7 +49,12 @@ def read_point_witness(path, digest, now, *, allow_synthetic=False):
 
 def validate_receipt(data):
     fields = {
-        "version", "checked_at_epoch", "integrity", "redundancy", "rehearsal", "key_usability"
+        "version",
+        "checked_at_epoch",
+        "integrity",
+        "redundancy",
+        "rehearsal",
+        "key_usability",
     }
     if isinstance(data, dict) and data.get("version") == 2:
         fields |= {"point_scope", "point_age_seconds"}

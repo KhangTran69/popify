@@ -451,7 +451,9 @@ def main(argv=None):
         parser.error("Recovery and WAL thresholds must be between 60 and 86400 seconds")
     if args.require_recovery_key_check and not args.recovery_health_file:
         parser.error("Required recovery key check needs --recovery-health-file")
-    if (args.require_stack_key_check or args.require_stack_point_witness) and not args.stack_health_file:
+    if (
+        args.require_stack_key_check or args.require_stack_point_witness
+    ) and not args.stack_health_file:
         parser.error("Required stack checks need --stack-health-file")
     if not 60 <= args.repeat_seconds <= 86400:
         parser.error("repeat-seconds must be between 60 and 86400")
@@ -675,7 +677,14 @@ def add_required_stack_point(snapshot, result, now, required, *, allow_synthetic
 
 
 def add_stack_health(
-    snapshot, path, maximum_age, now, *, require_key=False, require_point=False, allow_synthetic=False
+    snapshot,
+    path,
+    maximum_age,
+    now,
+    *,
+    require_key=False,
+    require_point=False,
+    allow_synthetic=False,
 ):
     result = read_stack_health(path, now, maximum_age)
     if result is None:
@@ -723,9 +732,7 @@ def add_stack_health(
     elif result["key_usability"] != "verified":
         preserve_alerts(snapshot, ("stack_key_unusable",))
     add_required_key_check(snapshot, result, "stack", require_key)
-    add_required_stack_point(
-        snapshot, result, now, require_point, allow_synthetic=allow_synthetic
-    )
+    add_required_stack_point(snapshot, result, now, require_point, allow_synthetic=allow_synthetic)
 
 
 def add_retention_health(snapshot, path, maximum_age, now):
