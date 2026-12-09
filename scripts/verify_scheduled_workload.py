@@ -190,7 +190,11 @@ def run():
                     "support",
                     key,
                     partial(
-                        submit_support, client, key, paired=False, duplicate_race=args.duplicate_race
+                        submit_support,
+                        client,
+                        key,
+                        paired=False,
+                        duplicate_race=args.duplicate_race,
                     ),
                 )
                 for i, key in enumerate(independent_keys)

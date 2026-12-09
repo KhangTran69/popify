@@ -115,12 +115,20 @@ class RequestBodyLimitMiddleware:
         login = scope["path"] == "/login"
         if login and not self._login_slots.acquire(blocking=False):
             return await admission_response(
-                scope, "login_capacity", 503, "Sign-in service busy; retry later", {"Retry-After": "1"}
+                scope,
+                "login_capacity",
+                503,
+                "Sign-in service busy; retry later",
+                {"Retry-After": "1"},
             )(scope, receive, send)
         try:
             if not self._slots.acquire(blocking=False):
                 return await admission_response(
-                    scope, "mutation_capacity", 503, "Service busy; retry later", {"Retry-After": "1"}
+                    scope,
+                    "mutation_capacity",
+                    503,
+                    "Service busy; retry later",
+                    {"Retry-After": "1"},
                 )(scope, receive, send)
             try:
                 return await self._bounded_request(scope, receive, send)
@@ -160,7 +168,9 @@ class RequestBodyLimitMiddleware:
                         continue
                     chunk = message.get("body", b"")
                     if len(body) + len(chunk) > limit:
-                        return await reject("body_size", 413, "Request body exceeds the allowed size")
+                        return await reject(
+                            "body_size", 413, "Request body exceeds the allowed size"
+                        )
                     body.extend(chunk)
                     if not message.get("more_body", False):
                         break

@@ -16,7 +16,13 @@ _admission_rejections = dict.fromkeys(
     (
         (kind, reason)
         for kind in ("login", "orders", "support", "worker", "other")
-        for reason in ("login_capacity", "mutation_capacity", "invalid_length", "body_size", "body_timeout")
+        for reason in (
+            "login_capacity",
+            "mutation_capacity",
+            "invalid_length",
+            "body_size",
+            "body_timeout",
+        )
     ),
     0,
 )
@@ -137,7 +143,9 @@ def render() -> str:
         lines.append(f'popify_invalid_queue_wait_samples_total{{kind="{kind}"}} {count}')
     lines.append("# TYPE popify_admission_rejections_total counter")
     for (kind, reason), count in sorted(admission_rejections.items()):
-        lines.append(f'popify_admission_rejections_total{{kind="{kind}",reason="{reason}"}} {count}')
+        lines.append(
+            f'popify_admission_rejections_total{{kind="{kind}",reason="{reason}"}} {count}'
+        )
     ack_metric = "popify_shopify_webhook_acknowledgment_seconds"
     lines.append(f"# TYPE {ack_metric} histogram")
     for upper_bound, cumulative_count in webhook_ack_buckets.items():

@@ -336,7 +336,11 @@ def test_admission_error_is_accessible_and_does_not_echo_form(boundary_client):
 
     def count():
         return int(
-            next(line.removeprefix(prefix) for line in render().splitlines() if line.startswith(prefix))
+            next(
+                line.removeprefix(prefix)
+                for line in render().splitlines()
+                if line.startswith(prefix)
+            )
         )
 
     before = count()
