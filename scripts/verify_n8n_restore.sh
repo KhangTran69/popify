@@ -147,7 +147,7 @@ echo "SYNTHETIC RECOVERY OBJECTIVES $(python3 -m scripts.recovery_objectives --s
 # this CI runner is only a same-device simulation, not verified offsite custody.
 mkdir -m 700 "$work/stack-survivor" "$work/stack-health"
 cp -a "$work/stack-offsite" "$work/stack-survivor/independent-copy"
-python3 - "$work/stack-health/rehearsal.json" "$stack_set_digest" "$recovery_started" <<'PY'
+python3 - "$work/stack-health/rehearsal.json" "$stack_set_digest" "$recovery_started" "$stack_target_epoch" <<'PY'
 import sys
 import time
 from pathlib import Path
@@ -155,6 +155,9 @@ from scripts.recovery_chain import write_private
 write_private(Path(sys.argv[1]), {"version": 1, "catalog_sha256": sys.argv[2],
                             "completed_at_epoch": int(time.time()),
                             "status": "passed", "duration_seconds": max(0, int(time.time())-int(sys.argv[3]))})
+write_private(Path(sys.argv[1]).with_name("point.json"),
+              {"version": 1, "catalog_sha256": sys.argv[2], "scope": "synthetic",
+               "verified_point_epoch": int(sys.argv[4])})
 PY
 # Withhold only the disposable secondary copy to exercise an actual failed health receipt.
 mv "$work/stack-survivor/independent-copy" "$work/stack-survivor/withheld-copy"
@@ -177,7 +180,8 @@ mv "$work/stack-survivor/withheld-copy" "$work/stack-survivor/independent-copy"
 python3 -m scripts.stack_health "$work/stack-offsite" "$work/stack-survivor/independent-copy" \
   --expected-sha256 "$stack_set_digest" --rehearsal-file "$work/stack-health/rehearsal.json" \
   --status-file "$work/stack-health/status.json" --max-rehearsal-age-seconds 3600 \
-  --recovery-keyring "$work/replacement-only" --confirm-disposable > "$work/stack-health/aggregate.json"
+  --recovery-keyring "$work/replacement-only" --point-witness-file "$work/stack-health/point.json" \
+  --confirm-disposable > "$work/stack-health/aggregate.json"
 python3 - "$work/stack-health/aggregate.json" <<'PY'
 import json
 import sys
@@ -185,6 +189,7 @@ with open(sys.argv[1]) as source:
     result = json.load(source)
 assert (result["integrity"], result["redundancy"], result["rehearsal"],
         result["key_usability"]) == ("verified", "verified", "passed", "verified")
+assert result["point_scope"] == "synthetic" and 0 <= result["point_age_seconds"] <= 86400
 PY
 # Pass only the aggregate synthetic receipts to the actual monitor code inside
 # the isolated API image. A missing receipt must not clear a known failure.
@@ -205,7 +210,8 @@ with tempfile.TemporaryDirectory() as directory:
     previous = {}
     for filename, expected in (("failed.json", "opened"), ("missing.json", None), ("recovered.json", "resolved")):
         snapshot = {"status": "healthy", "alerts": []}
-        add_stack_health(snapshot, root / filename, 3600, now)
+        add_stack_health(snapshot, root / filename, 3600, now,
+                         require_key=True, require_point=True, allow_synthetic=True)
         previous, events = alert_transitions(previous, snapshot, now, 900)
         transitions = [event["transition"] for event in events if event["code"] == "stack_redundancy_failed"]
         assert transitions == ([expected] if expected else [])

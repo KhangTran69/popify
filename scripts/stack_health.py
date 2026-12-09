@@ -18,18 +18,51 @@ from scripts.archive_custody import private_dir, sync_dir
 from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_chain import load_private, write_private
 from scripts.recovery_health import valid_epoch, verify_rehearsal
+from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.stack_recovery import verify_stack, verify_stack_keys
 
 RECEIPT_LIMIT = 4096
 
 
+def read_point_witness(path, digest, now, *, allow_synthetic=False):
+    """Bind a supplied verified PostgreSQL point time to the exact stack catalog."""
+    try:
+        path = Path(path)
+        private_dir(path.parent)
+        data = load_private(path, RECEIPT_LIMIT)
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"version", "catalog_sha256", "scope", "verified_point_epoch"}
+            or type(data["version"]) is not int
+            or data["version"] != 1
+            or data["catalog_sha256"] != digest
+            or data["scope"] not in ("synthetic", "operator_supplied")
+            or (data["scope"] == "synthetic" and not allow_synthetic)
+            or not valid_epoch(data["verified_point_epoch"])
+            or data["verified_point_epoch"] > now
+        ):
+            raise ValueError("Invalid recovery point witness")
+        return data["scope"], now - data["verified_point_epoch"]
+    except (OSError, ValueError):
+        return "unavailable", None
+
+
 def validate_receipt(data):
+    fields = {
+        "version",
+        "checked_at_epoch",
+        "integrity",
+        "redundancy",
+        "rehearsal",
+        "key_usability",
+    }
+    if isinstance(data, dict) and data.get("version") == 2:
+        fields |= {"point_scope", "point_age_seconds"}
     if (
         not isinstance(data, dict)
-        or set(data)
-        != {"version", "checked_at_epoch", "integrity", "redundancy", "rehearsal", "key_usability"}
+        or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] != 1
+        or data["version"] not in (1, 2)
         or not valid_epoch(data["checked_at_epoch"])
         or data["integrity"] not in ("verified", "failed")
         or data["redundancy"] not in ("verified", "failed")
@@ -41,6 +74,21 @@ def validate_receipt(data):
         )
     ):
         raise ValueError("Invalid full-stack recovery health receipt")
+    if data["version"] == 2:
+        scope, age = data["point_scope"], data["point_age_seconds"]
+        if (
+            scope not in ("synthetic", "operator_supplied", "unavailable")
+            or (scope == "unavailable" and age is not None)
+            or (
+                scope != "unavailable"
+                and (
+                    not valid_epoch(age)
+                    or age > data["checked_at_epoch"]
+                    or data["integrity"] != "verified"
+                )
+            )
+        ):
+            raise ValueError("Invalid recovery point evidence in health receipt")
     return data
 
 
@@ -55,6 +103,8 @@ def assess(
     require_distinct_device=True,
     keyring=None,
     key_check_budget=900,
+    point_witness=None,
+    allow_synthetic_point=False,
 ):
     now = int(time.time()) if now is None else now
     if (
@@ -99,6 +149,13 @@ def assess(
             else:
                 status["key_usability"] = "verified"
     status["rehearsal"] = verify_rehearsal(rehearsal, digest, now, maximum_rehearsal_age)
+    if point_witness is not None:
+        scope, age = "unavailable", None
+        if status["integrity"] == "verified":
+            scope, age = read_point_witness(
+                point_witness, digest, now, allow_synthetic=allow_synthetic_point
+            )
+        status.update(version=2, point_scope=scope, point_age_seconds=age)
     return validate_receipt(status)
 
 
@@ -114,6 +171,8 @@ def publish(
     require_distinct_device=True,
     keyring=None,
     key_check_budget=900,
+    point_witness=None,
+    allow_synthetic_point=False,
 ):
     path, primary, secondary = Path(path), Path(primary), Path(secondary)
     private_dir(path.parent)
@@ -137,6 +196,8 @@ def publish(
             require_distinct_device=require_distinct_device,
             keyring=keyring,
             key_check_budget=key_check_budget,
+            point_witness=point_witness,
+            allow_synthetic_point=allow_synthetic_point,
         )
         if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
             raise ValueError("Full-stack health clock rollback")
@@ -173,6 +234,7 @@ def main(argv=None):
         "--recovery-keyring", help="isolated custodian only, never on API/n8n hosts"
     )
     parser.add_argument("--key-check-budget-seconds", type=int, default=900)
+    parser.add_argument("--point-witness-file", help="private catalog-bound PostgreSQL point time")
     parser.add_argument(
         "--confirm-disposable",
         action="store_true",
@@ -194,6 +256,8 @@ def main(argv=None):
             keyring=args.recovery_keyring,
             key_check_budget=args.key_check_budget_seconds,
             require_distinct_device=not args.confirm_disposable,
+            point_witness=args.point_witness_file,
+            allow_synthetic_point=args.confirm_disposable,
         )
     except (OSError, ValueError):
         print(
@@ -207,6 +271,13 @@ def main(argv=None):
         0
         if all(result[k] == "verified" for k in ("integrity", "redundancy", "key_usability"))
         and result["rehearsal"] == "passed"
+        and (
+            args.point_witness_file is None
+            or (
+                result["point_age_seconds"] is not None
+                and result["point_age_seconds"] <= RPO_LIMIT_SECONDS
+            )
+        )
         else 2
     )
 
