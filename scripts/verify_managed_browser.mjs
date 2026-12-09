@@ -29,7 +29,7 @@ async function signIn(role) {
 async function scan(page,name) {
   // DevTools evaluation instruments the page without relaxing its CSP for app scripts.
   await page.evaluate(axeSource);
-  const result = await page.evaluate(() => window.axe.run({runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21a","wcag21aa"]}}));
+  const result = await page.evaluate(() => window.axe.run({runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21a","wcag21aa","wcag22aa"]}}));
   const violations = result.violations.map(v=>({id:v.id,impact:v.impact,targets:v.nodes.map(n=>n.target)}));
   report.push({name,viewport:page.viewportSize(),violations});
   console.log("MANAGED AXE " + JSON.stringify({name,violations}));

@@ -25,9 +25,49 @@ MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
 
 
 def apply(connection, path):
-    for statement in path.read_text().split(";"):
-        if statement.strip():
-            connection.exec_driver_sql(statement)
+    connection.exec_driver_sql(path.read_text(encoding="utf-8"))
+
+
+def verify_audit_append_only(target):
+    """Prove the runtime database path cannot rewrite or remove persisted audit facts."""
+    correlation = "synthetic-append-only-" + uuid.uuid4().hex
+    with target.begin() as connection:
+        audit_id = connection.execute(
+            text(
+                """
+                INSERT INTO audit_events
+                    (correlation_id, entity_type, entity_id, event, actor, details, created_at)
+                VALUES
+                    (:correlation, 'verification', 1, 'synthetic_evidence', 'verifier',
+                     '{}', now())
+                RETURNING id
+                """
+            ),
+            {"correlation": correlation},
+        ).scalar_one()
+    for statement in (
+        "UPDATE audit_events SET actor = 'tampered' WHERE id = :id",
+        "DELETE FROM audit_events WHERE id = :id",
+        "TRUNCATE audit_events",
+    ):
+        try:
+            with target.begin() as connection:
+                connection.execute(text(statement), {"id": audit_id})
+        except DBAPIError as exc:
+            assert getattr(exc.orig, "sqlstate", None) == "55000", exc
+        else:
+            raise AssertionError(f"Audit mutation unexpectedly succeeded: {statement}")
+    with target.connect() as connection:
+        assert connection.execute(
+            text(
+                """
+                SELECT event, actor
+                FROM audit_events
+                WHERE id = :id AND correlation_id = :correlation
+                """
+            ),
+            {"id": audit_id, "correlation": correlation},
+        ).one() == ("synthetic_evidence", "verifier")
 
 
 def verify_api_schema_startup(target, *, expected_current):
@@ -268,7 +308,11 @@ def verify_identity_and_execution_upgrade(target, migrations):
                     ActionExecution.idempotency_key == f"approval:{pending.id}"
                 )
             )
+        verify_audit_append_only(target)
     print("PASS: populated 0009 upgrade preserves revocation, approval evidence and idempotency")
+    print(
+        "PASS: PostgreSQL rejects audit updates, deletes and truncation after fresh and upgrade paths"
+    )
 
 
 def run():
@@ -407,6 +451,8 @@ def run():
                     ).scalar_one()
                     == 0
                 )
+        verify_audit_append_only(isolated_engines[0])
+        verify_audit_append_only(isolated_engines[1])
         concurrent = create_engine(
             settings.database_url, connect_args={"options": f"-csearch_path={schemas[2]}"}
         )

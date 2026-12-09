@@ -49,8 +49,10 @@ def test_signed_webhook_duplicate_and_bad_signature(monkeypatch):
     }
     r = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
     assert r.status_code == 202
+    delivery_id = r.json()["delivery_id"]
     r = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
-    assert r.status_code == 200 and r.json()["duplicate"] is True
+    assert r.status_code == 200
+    assert r.json() == {"received": True, "duplicate": True, "delivery_id": delivery_id}
     changed = json.dumps({**json.loads(raw), "name": "#DIFFERENT"}).encode()
     conflict = client.post(
         "/webhooks/shopify/orders",

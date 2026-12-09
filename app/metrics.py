@@ -41,7 +41,7 @@ def set_gauge(name: str, value: float, **labels: str) -> None:
 def observe_duration(name: str, seconds: float, **labels: str) -> None:
     """Track a summed duration plus its sample count (Prometheus summary style)."""
     inc_counter(name + "_seconds_total", seconds, **labels)
-    inc_counter(name + "_count", 1.0, **labels)
+    inc_counter(name + "_seconds_count", 1.0, **labels)
 
 
 def record_queue_wait(kind: str, seconds: float) -> None:
@@ -131,7 +131,12 @@ def record_request(method: str, route: str, status: int, duration_ms: float) -> 
         route=route,
         status=str(status),
     )
-    observe_duration("commerceops_http_request_duration", duration_ms / 1000.0, method=method)
+    observe_duration(
+        "commerceops_http_request_duration",
+        duration_ms / 1000.0,
+        method=method,
+        route=route,
+    )
     if method == "POST" and route == "/webhooks/shopify/orders" and status == 202:
         # This route returns 202 only after a new signed delivery is committed.
         _record_webhook_acknowledgment(duration_ms / 1000.0)

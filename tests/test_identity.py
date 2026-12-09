@@ -122,6 +122,26 @@ def test_shared_login_budget_and_revocation(identity_db):
         assert session_account(db, token) is None
 
 
+def test_trusted_gateway_isolates_login_failures_by_forwarded_address(identity_db, monkeypatch):
+    monkeypatch.setattr(settings, "trusted_proxy_cidrs", "172.28.10.0/24")
+    gateway = ("172.28.10.2", 50000)
+    attacker = TestClient(main.app, follow_redirects=False, client=gateway)
+    victim = TestClient(main.app, follow_redirects=False, client=gateway)
+    for username in ("test-admin", "test-support", "test-reviewer", "test-auditor", "test-support"):
+        response = attacker.post(
+            "/login",
+            headers={"X-Forwarded-For": "203.0.113.20"},
+            data={"username": username, "password": "wrong-password", "csrf_token": csrf(attacker)},
+        )
+        assert response.status_code == 401
+    response = victim.post(
+        "/login",
+        headers={"X-Forwarded-For": "203.0.113.21"},
+        data={"username": "test-admin", "password": PASSWORD, "csrf_token": csrf(victim)},
+    )
+    assert response.status_code == 303
+
+
 def test_authenticated_operations_and_role_ui(identity_db):
     client = TestClient(main.app, follow_redirects=False)
     login(client, "auditor")

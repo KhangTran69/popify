@@ -79,6 +79,31 @@ def test_http_method_labels_are_bounded_and_do_not_leak_request_tokens():
     assert "SYNTHETIC-UNRECOGNIZED" not in body
 
 
+def test_request_duration_samples_retain_the_bounded_route_label():
+    duration_prefix = (
+        "commerceops_http_request_duration_seconds_count"
+        '{method="POST",route="/api/n8n/process-next"} '
+    )
+    request_prefix = (
+        'commerceops_http_requests_total{method="POST",route="/api/n8n/process-next",status="200"} '
+    )
+
+    def sample_value(body, prefix):
+        line = next(
+            (line for line in body.splitlines() if line.startswith(prefix)),
+            None,
+        )
+        if line is None:
+            return 0.0
+        return float(line.removeprefix(prefix))
+
+    before = render()
+    record_request("POST", "/api/n8n/process-next", 200, 12)
+    after = render()
+    assert sample_value(after, duration_prefix) == (sample_value(before, duration_prefix) + 1)
+    assert sample_value(after, request_prefix) == sample_value(before, request_prefix) + 1
+
+
 def test_webhook_histogram_separates_the_500_millisecond_boundary():
     def bucket(limit):
         prefix = f'popify_shopify_webhook_acknowledgment_seconds_bucket{{le="{limit}"}} '

@@ -2,6 +2,7 @@ import os
 import re
 import secrets
 from collections.abc import Mapping
+from ipaddress import ip_network
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -38,6 +39,7 @@ class Settings(BaseSettings):
     operator_session_minutes: int = Field(default=480, ge=15, le=480)
     operator_max_sessions: int = Field(default=5, ge=1, le=5)
     operator_origin: str = ""
+    trusted_proxy_cidrs: str = ""
     allow_external_ai: bool = False
     operator_username: str = "operator"
     operator_password: str = "demo-change-me"
@@ -112,6 +114,35 @@ class Settings(BaseSettings):
         if ":" in host:
             host = "[" + host + "]"
         return "https://" + host + (f":{port}" if port and port != 443 else "")
+
+    @field_validator("trusted_proxy_cidrs")
+    @classmethod
+    def validate_trusted_proxy_cidrs(cls, value):
+        if not value.strip():
+            return ""
+        parts = [part.strip() for part in value.split(",")]
+        if not 1 <= len(parts) <= 16 or any(not part for part in parts):
+            raise ValueError("TRUSTED_PROXY_CIDRS must contain 1 to 16 CIDR networks")
+        try:
+            networks = [ip_network(part, strict=True) for part in parts]
+        except ValueError:
+            raise ValueError(
+                "TRUSTED_PROXY_CIDRS entries must be canonical CIDR networks"
+            ) from None
+        for version, maximum in ((4, 2**32 - 1), (6, 2**128 - 1)):
+            ranges = sorted(
+                (int(network.network_address), int(network.broadcast_address))
+                for network in networks
+                if network.version == version
+            )
+            covered_through = -1
+            for start, end in ranges:
+                if start > covered_through + 1:
+                    break
+                covered_through = max(covered_through, end)
+            if ranges and ranges[0][0] == 0 and covered_through == maximum:
+                raise ValueError("TRUSTED_PROXY_CIDRS cannot trust every address")
+        return ",".join(str(network) for network in networks)
 
     @field_validator("shopify_store_domain")
     @classmethod

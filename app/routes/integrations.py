@@ -95,7 +95,10 @@ def acknowledge_existing_delivery(db, existing, *, shop, topic, event_id, payloa
         correlation_id=existing.webhook_id,
     )
     db.commit()
-    return JSONResponse({"received": True, "duplicate": True}, status_code=200)
+    return JSONResponse(
+        {"received": True, "duplicate": True, "delivery_id": existing.id},
+        status_code=200,
+    )
 
 
 def validate_event_replay(db, shop, topic, event_id, payload):
