@@ -15,6 +15,7 @@ from scripts.check_operations import (
     validate_heartbeat,
     validate_outbox,
 )
+from scripts.watchdog_history import record, schedule
 
 
 def heartbeat_status(path, component, now, maximum_age):
@@ -80,14 +81,43 @@ def main(argv=None):
     parser.add_argument("--max-monitor-age-seconds", type=int, required=True)
     parser.add_argument("--max-relay-age-seconds", type=int, required=True)
     parser.add_argument("--max-pending-age-seconds", type=int, required=True)
+    parser.add_argument("--history-file")
+    parser.add_argument("--history-scope", choices=("synthetic", "operator_supplied"))
+    parser.add_argument("--history-start-epoch", type=int)
+    parser.add_argument("--history-end-epoch", type=int)
+    parser.add_argument("--history-interval-seconds", type=int)
     args = parser.parse_args(argv)
+    fields = (
+        args.history_scope,
+        args.history_start_epoch,
+        args.history_end_epoch,
+        args.history_interval_seconds,
+    )
+    if (args.history_file and any(value is None for value in fields)) or (
+        not args.history_file and any(value is not None for value in fields)
+    ):
+        parser.error("History recording requires a file and complete observation window")
     try:
+        now = int(time.time())
+        if args.history_file:
+            outbox = Path(args.outbox_file)
+            protected = [
+                outbox,
+                outbox.with_name(outbox.name + ".monitor.heartbeat.json"),
+                outbox.with_name(outbox.name + ".relay.heartbeat.json"),
+            ]
+            if Path(args.history_file).resolve() in {path.resolve() for path in protected}:
+                raise ValueError("History must not replace scheduler evidence")
+            window = schedule(*fields)
         result = inspect(
             args.outbox_file,
             max_monitor_age=args.max_monitor_age_seconds,
             max_relay_age=args.max_relay_age_seconds,
             max_pending_age=args.max_pending_age_seconds,
+            now=now,
         )
+        if args.history_file:
+            record(args.history_file, window, now, result["status"])
     except (OSError, ValueError):
         print(json.dumps({"status": "unavailable"}))
         return 2
