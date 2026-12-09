@@ -85,12 +85,7 @@ def compile_histogram(data):
         }:
             raise ValueError("Only aggregate bin counts are accepted")
         start = item["start_seconds"]
-        if (
-            type(start) is not int
-            or not 0 <= start <= 600
-            or start % width
-            or start <= previous
-        ):
+        if type(start) is not int or not 0 <= start <= 600 or start % width or start <= previous:
             raise ValueError("Arrival bins must be unique and ordered")
         previous = start
         for field, output in (

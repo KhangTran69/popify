@@ -170,9 +170,7 @@ def summarize_stratified(value):
     )
     baseline_total = pooled["baseline"]["total_cases"]
     observed_total = pooled["observed"]["total_cases"]
-    same_mix = all(
-        before * observed_total == after * baseline_total for before, after in pairs
-    )
+    same_mix = all(before * observed_total == after * baseline_total for before, after in pairs)
     status = (
         "privacy_suppressed"
         if sparse
