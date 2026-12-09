@@ -454,6 +454,10 @@ jobs:
                   assert event and event.actor == "ci-staging-support"
           print("PASS: real staging browser actions persisted correct roles, one approved execution and no rejected execution")
           PY
+      - name: Verify runtime-only credentials and restricted private staging replacement
+        env:
+          POPIFY_CONFIRM_DISPOSABLE: "1"
+        run: python -m scripts.verify_split_staging
       - uses: actions/upload-artifact@v7
         if: always()
         with:
