@@ -1,7 +1,7 @@
 // Test page-level reflow without hiding overflow or forbidding scrollable data tables.
 import assert from "node:assert/strict";
 
-export async function checkReflow(page, name, report) {
+export async function checkReflow(page, name, report, scan) {
   const original = page.viewportSize();
   try {
     await page.setViewportSize({width:320,height:800});
@@ -13,7 +13,8 @@ export async function checkReflow(page, name, report) {
     assert(dimensions.documentWidth <= dimensions.width + 2 &&
       dimensions.bodyWidth <= dimensions.width + 2, name + ": page-level horizontal overflow at 320 CSS pixels");
     assert(await page.getByRole("main").isVisible(), name + ": main landmark unavailable");
-    report.push({name:name+"-reflow",viewport:page.viewportSize(),violations:[],reflow:dimensions});
+    report.push({name:name+"-reflow",kind:"layout",viewport:page.viewportSize(),reflow:dimensions});
+    await scan(page, name+"-320-axe");
   } finally {
     await page.setViewportSize(original);
   }
