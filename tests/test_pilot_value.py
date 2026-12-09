@@ -1,0 +1,119 @@
+import json
+
+import pytest
+
+from scripts.pilot_value import main, parse_evidence, summarize
+
+
+def cohort(durations, *, total=4, assessed=4, errors=1):
+    return {
+        "total_cases": total,
+        "active_handling_seconds": durations,
+        "cases_assessed_for_errors": assessed,
+        "cases_with_errors": errors,
+    }
+
+
+def synthetic():
+    return {
+        "scope": "synthetic",
+        "baseline": cohort([80, 100, 100, 120]),
+        "observed": cohort([60, 70, 80, 90], errors=0),
+        "target_percent": 20,
+    }
+
+
+def test_complete_comparison_uses_active_time_and_explicit_error_denominator():
+    report = summarize(synthetic())
+    assert report["baseline"]["median_active_handling_seconds"] == 100
+    assert report["observed"]["median_active_handling_seconds"] == 75
+    comparison = report["comparison"]
+    assert comparison["status"] == "complete"
+    assert comparison["median_active_handling_time_reduction_percent"] == 25
+    assert comparison["error_rate_change_percentage_points"] == -25
+    assert comparison["meets_supplied_target"] is True
+    assert report["gate_decision"] == "not_evaluated"
+    assert report["scope"] == "synthetic"
+    assert "active_handling_seconds" not in report["baseline"]
+
+
+def test_incomplete_cohort_does_not_claim_improvement():
+    evidence = synthetic()
+    evidence["observed"] = cohort([60, 70, 80], assessed=2, errors=1)
+    report = summarize(evidence)
+    assert report["observed"]["cases_missing_time"] == 1
+    assert report["observed"]["cases_missing_error_assessment"] == 2
+    assert report["observed"]["error_rate_percent"] == 50
+    comparison = report["comparison"]
+    assert comparison["status"] == "insufficient_evidence"
+    assert comparison["median_active_handling_time_reduction_percent"] is None
+    assert comparison["error_rate_change_percentage_points"] is None
+    assert comparison["meets_supplied_target"] is None
+
+
+def test_empty_and_no_target_have_no_implied_gate_decision():
+    evidence = synthetic()
+    del evidence["target_percent"]
+    report = summarize(evidence)
+    assert report["comparison"]["meets_supplied_target"] is None
+    evidence["observed"] = cohort([], total=0, assessed=0, errors=0)
+    report = summarize(evidence)
+    assert report["observed"]["median_active_handling_seconds"] is None
+    assert report["observed"]["error_rate_percent"] is None
+    assert report["comparison"]["status"] == "insufficient_evidence"
+
+
+def test_worse_observed_results_are_not_reported_as_improvement():
+    evidence = synthetic()
+    evidence["observed"] = cohort([150, 150, 150, 150], errors=2)
+    comparison = summarize(evidence)["comparison"]
+    assert comparison["median_active_handling_time_reduction_percent"] == -50
+    assert comparison["error_rate_change_percentage_points"] == 25
+    assert comparison["meets_supplied_target"] is False
+
+
+@pytest.mark.parametrize("duration", [True, 0, -1, "100", float("nan"), float("inf")])
+def test_invalid_durations_are_refused(duration):
+    evidence = synthetic()
+    evidence["observed"]["active_handling_seconds"][0] = duration
+    with pytest.raises(ValueError):
+        summarize(evidence)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("total_cases", 2),
+        ("total_cases", True),
+        ("cases_assessed_for_errors", 5),
+        ("cases_with_errors", 5),
+        ("customer_email", "synthetic@example.test"),
+    ],
+)
+def test_inconsistent_or_unrecognized_fields_are_refused(field, value):
+    evidence = synthetic()
+    evidence["observed"][field] = value
+    with pytest.raises(ValueError):
+        summarize(evidence)
+
+
+def test_duplicate_fields_and_non_json_are_refused():
+    with pytest.raises(ValueError, match="Duplicate"):
+        parse_evidence(b'{"scope":"synthetic","scope":"operator_supplied"}')
+    with pytest.raises(ValueError):
+        parse_evidence(b"not JSON")
+
+
+def test_cli_exports_aggregates_and_sanitizes_invalid_input(tmp_path, capsys):
+    source = tmp_path / "evidence.json"
+    source.write_text(json.dumps(synthetic()), encoding="utf-8")
+    assert main([str(source)]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["scope"] == "synthetic"
+    evidence = synthetic()
+    evidence["observed"]["unexpected"] = "sensitive-example-value"
+    source.write_text(json.dumps(evidence), encoding="utf-8")
+    assert main([str(source)]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "sensitive-example-value" not in captured.err

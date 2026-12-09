@@ -1,0 +1,156 @@
+"""Compare anonymized, explicitly supplied active handling-time and error cohorts.
+
+This offline calculator neither collects merchant data nor determines whether
+a merchant pilot or commercialization gate is approved.
+"""
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+MAX_INPUT_BYTES = 1_000_000
+COHORT_KEYS = {
+    "total_cases",
+    "active_handling_seconds",
+    "cases_assessed_for_errors",
+    "cases_with_errors",
+}
+
+
+def number(value):
+    if type(value) not in (int, float):
+        raise ValueError("Measurements and targets must be numbers.")
+    try:
+        result = float(value)
+    except OverflowError:
+        raise ValueError("Measurements must be finite.") from None
+    if not math.isfinite(result):
+        raise ValueError("Measurements must be finite.")
+    return result
+
+
+def count(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("Case counts must be nonnegative integers.")
+    return value
+
+
+def median(values):
+    if not values:
+        return None
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    # Avoid overflowing the sum of two finite positive measurements.
+    return ordered[middle - 1] / 2 + ordered[middle] / 2
+
+
+def summarize_cohort(value):
+    if not isinstance(value, dict) or set(value) != COHORT_KEYS:
+        raise ValueError("Cohorts must contain only the four documented aggregate fields.")
+    total = count(value["total_cases"])
+    assessed = count(value["cases_assessed_for_errors"])
+    errors = count(value["cases_with_errors"])
+    durations = value["active_handling_seconds"]
+    if not isinstance(durations, list) or len(durations) > total or errors > assessed or assessed > total:
+        raise ValueError("Cohort counts and measurement coverage are inconsistent.")
+    measured = [number(item) for item in durations]
+    if any(item <= 0 for item in measured):
+        raise ValueError("Active handling durations must be positive.")
+    return {
+        "total_cases": total,
+        "cases_with_measured_time": len(measured),
+        "cases_missing_time": total - len(measured),
+        "median_active_handling_seconds": median(measured),
+        "cases_assessed_for_errors": assessed,
+        "cases_missing_error_assessment": total - assessed,
+        "cases_with_errors": errors,
+        "error_rate_percent": 100 * (errors / assessed) if assessed else None,
+        "complete": total > 0 and len(measured) == assessed == total,
+    }
+
+
+def summarize(value):
+    required = {"scope", "baseline", "observed"}
+    if not isinstance(value, dict) or not required <= set(value) <= required | {"target_percent"}:
+        raise ValueError("Use only the documented evidence fields; identifiers are not accepted.")
+    if value["scope"] not in ("synthetic", "operator_supplied"):
+        raise ValueError("Evidence scope must be synthetic or operator_supplied.")
+    target = number(value["target_percent"]) if "target_percent" in value else None
+    if target is not None and not 0 <= target <= 100:
+        raise ValueError("The supplied improvement target must be between 0 and 100 percent.")
+    baseline = summarize_cohort(value["baseline"])
+    observed = summarize_cohort(value["observed"])
+    complete = baseline["complete"] and observed["complete"]
+    reduction = error_change = meets_target = None
+    if complete:
+        reduction = 100 * (
+            1 - observed["median_active_handling_seconds"] / baseline["median_active_handling_seconds"]
+        )
+        if not math.isfinite(reduction):
+            raise ValueError("The relative comparison is outside the finite measurement range.")
+        error_change = observed["error_rate_percent"] - baseline["error_rate_percent"]
+        if target is not None:
+            meets_target = reduction >= target
+    return {
+        "scope": value["scope"],
+        "baseline": baseline,
+        "observed": observed,
+        "comparison": {
+            "status": "complete" if complete else "insufficient_evidence",
+            "median_active_handling_time_reduction_percent": reduction,
+            "error_rate_change_percentage_points": error_change,
+            "supplied_target_percent": target,
+            "meets_supplied_target": meets_target,
+        },
+        "gate_decision": "not_evaluated",
+        "interpretation": (
+            "Descriptive comparison only; scope, representativeness, active-time method, "
+            "error rubric, authorization and commercial value require separate review."
+        ),
+    }
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate evidence fields are not accepted.")
+        result[key] = value
+    return result
+
+
+def parse_evidence(raw):
+    if len(raw) > MAX_INPUT_BYTES:
+        raise ValueError("Evidence exceeds the local input size limit.")
+    try:
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        raise ValueError("Evidence must be a bounded UTF-8 JSON document.") from None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path, help="Local anonymized aggregate JSON file")
+    args = parser.parse_args(argv)
+    try:
+        with args.input.open("rb") as stream:
+            evidence = parse_evidence(stream.read(MAX_INPUT_BYTES + 1))
+        report = summarize(evidence)
+        encoded = json.dumps(report, allow_nan=False, indent=2, sort_keys=True)
+    except OSError:
+        print("Could not read the evidence file.", file=sys.stderr)
+        return 2
+    except ValueError:
+        # Never echo unknown fields, raw measurements, file contents, or identifiers.
+        print("Invalid or incomplete evidence structure; review the documented input contract.", file=sys.stderr)
+        return 2
+    print(encoded)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
