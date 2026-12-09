@@ -346,7 +346,9 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
         expected = receiver_binding(binding_key, https_endpoint(url))
         assert inspect(path, "https", 1005, 60, expected_binding=expected)["status"] == "observed"
         different = receiver_binding(binding_key, https_endpoint(url + "-changed"))
-        assert inspect(path, "https", 1005, 60, expected_binding=different)["status"] == "unobserved"
+        assert (
+            inspect(path, "https", 1005, 60, expected_binding=different)["status"] == "unobserved"
+        )
         assert url not in evidence_path(path).read_text()
         assert expected not in json.dumps(inspect(path, "https", 1005, 60))
         assert requests[0] == requests[1]

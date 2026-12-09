@@ -107,7 +107,10 @@ def inspect(outbox, kind, now, maximum_age, *, expected_binding=None):
         or not valid_epoch(now)
         or type(maximum_age) is not int
         or not 60 <= maximum_age <= 366 * 86400
-        or (expected_binding is not None and (kind != "https" or not valid_binding(expected_binding)))
+        or (
+            expected_binding is not None
+            and (kind != "https" or not valid_binding(expected_binding))
+        )
     ):
         raise ValueError("Invalid required delivery evidence configuration")
     try:
