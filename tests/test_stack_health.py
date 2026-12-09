@@ -416,7 +416,9 @@ def test_stack_health_refuses_output_over_inputs_or_custody(tmp_path, monkeypatc
     }
     before = (witness.read_bytes(), rehearsal.read_bytes())
     monkeypatch.setattr(
-        stack_health, "verify_stack", lambda *args: pytest.fail("unsafe output reached verification")
+        stack_health,
+        "verify_stack",
+        lambda *args: pytest.fail("unsafe output reached verification"),
     )
     with pytest.raises(ValueError, match="Health output"):
         stack_health.publish(

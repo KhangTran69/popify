@@ -465,9 +465,7 @@ def test_required_postgres_measured_monitor_rejects_legacy_pass(tmp_path):
 
 @pytest.mark.parametrize("destination", ["primary", "secondary", "keyring", "rehearsal", "lock"])
 def test_health_output_cannot_overlap_recovery_evidence(tmp_path, monkeypatch, destination):
-    primary, secondary, keyring = [
-        tmp_path / name for name in ("primary", "secondary", "keyring")
-    ]
+    primary, secondary, keyring = [tmp_path / name for name in ("primary", "secondary", "keyring")]
     for directory in (primary, secondary, keyring):
         directory.mkdir(mode=0o700)
     rehearsal = tmp_path / "rehearsal.json"
@@ -481,7 +479,9 @@ def test_health_output_cannot_overlap_recovery_evidence(tmp_path, monkeypatch, d
         "lock": tmp_path / ".lifecycle.lock",
     }
     monkeypatch.setattr(
-        recovery_health, "verify_set", lambda *args: pytest.fail("unsafe output reached verification")
+        recovery_health,
+        "verify_set",
+        lambda *args: pytest.fail("unsafe output reached verification"),
     )
     with pytest.raises(ValueError, match="Health output"):
         recovery_health.publish(
