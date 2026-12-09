@@ -56,7 +56,7 @@ REMOTE_SEVERITIES = {
     **{
         f"{queue}_{state}": "warning"
         for queue in ("orders", "support", "actions")
-        for state in ("overdue", "exhausted")
+        for state in ("overdue", "exhausted", "invalid_timestamps")
     },
     "human_review_overdue": "warning",
     "started_execution_unresolved": "critical",
