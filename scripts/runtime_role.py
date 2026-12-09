@@ -51,30 +51,46 @@ def privilege(connection, function, role_oid, object_oid, permission):
     # Function names come only from the fixed calls below; all arguments are bound.
     return connection.execute(
         text(
-            f"SELECT pg_catalog.{function}("
-            "CAST(:role AS oid), CAST(:object AS oid), :permission)"
+            f"SELECT pg_catalog.{function}(CAST(:role AS oid), CAST(:object AS oid), :permission)"
         ),
         {"role": role_oid, "object": object_oid, "permission": permission},
     ).scalar_one()
 
 
 def inspect_role(connection, role, schema):
-    role_info = connection.execute(
-        text(
-            """
+    role_info = (
+        connection.execute(
+            text(
+                """
             SELECT oid, rolcanlogin, rolsuper, rolcreaterole, rolcreatedb,
                    rolreplication, rolbypassrls,
                    EXISTS (SELECT 1 FROM pg_auth_members WHERE member = pg_roles.oid) AS member
             FROM pg_roles WHERE rolname = :role
             """
-        ),
-        {"role": role},
-    ).mappings().one_or_none()
-    if role_info is None or not role_info["rolcanlogin"] or any(
-        role_info[flag]
-        for flag in ("rolsuper", "rolcreaterole", "rolcreatedb", "rolreplication", "rolbypassrls", "member")
+            ),
+            {"role": role},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if (
+        role_info is None
+        or not role_info["rolcanlogin"]
+        or any(
+            role_info[flag]
+            for flag in (
+                "rolsuper",
+                "rolcreaterole",
+                "rolcreatedb",
+                "rolreplication",
+                "rolbypassrls",
+                "member",
+            )
+        )
     ):
-        raise RuntimeError("Runtime login must exist, be unprivileged, and have no role memberships.")
+        raise RuntimeError(
+            "Runtime login must exist, be unprivileged, and have no role memberships."
+        )
     role_oid = role_info["oid"]
     database = connection.execute(
         text("SELECT oid, datdba FROM pg_database WHERE datname = current_database()")
@@ -99,26 +115,33 @@ def inspect_role(connection, role, schema):
         for permission in ("CREATE", "USAGE WITH GRANT OPTION")
     ):
         raise RuntimeError("Runtime login has excessive schema privileges.")
-    rows = connection.execute(
-        text(
-            """
+    rows = (
+        connection.execute(
+            text(
+                """
             SELECT oid, relname, relkind, relowner FROM pg_class
             WHERE relnamespace = :namespace AND relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
             """
-        ),
-        {"namespace": namespace.oid},
-    ).mappings().all()
+            ),
+            {"namespace": namespace.oid},
+        )
+        .mappings()
+        .all()
+    )
     inventory = {row["relname"]: row for row in rows}
     expected = {**dict.fromkeys(TABLE_GRANTS, "r"), **dict.fromkeys(SEQUENCES, "S")}
     if {name: row["relkind"] for name, row in inventory.items()} != expected:
         raise RuntimeError("Application object inventory differs from the known grant contract.")
-    if any(row["relowner"] == role_oid for row in rows) or connection.execute(
-        text(
-            "SELECT EXISTS (SELECT 1 FROM pg_proc "
-            "WHERE pronamespace = :namespace AND proowner = :role)"
-        ),
-        {"namespace": namespace.oid, "role": role_oid},
-    ).scalar_one():
+    if (
+        any(row["relowner"] == role_oid for row in rows)
+        or connection.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM pg_proc "
+                "WHERE pronamespace = :namespace AND proowner = :role)"
+            ),
+            {"namespace": namespace.oid, "role": role_oid},
+        ).scalar_one()
+    ):
         raise RuntimeError("Runtime login must not own application tables, sequences or functions.")
     return role_oid, namespace.oid, inventory
 
@@ -173,9 +196,13 @@ def configure_runtime_role(connection, role, schema, *, apply=False):
         raise RuntimeError("Runtime role verification requires PostgreSQL.")
     connection.exec_driver_sql("SET LOCAL search_path = pg_catalog")
     role_oid, namespace_oid, inventory = inspect_role(connection, role, schema)
-    versions = connection.exec_driver_sql(
-        f"SELECT version FROM {quoted_schema}.schema_migrations ORDER BY version"
-    ).scalars().all()
+    versions = (
+        connection.exec_driver_sql(
+            f"SELECT version FROM {quoted_schema}.schema_migrations ORDER BY version"
+        )
+        .scalars()
+        .all()
+    )
     if versions != [path.name for path in migration_paths()]:
         raise RuntimeError("Apply the current migration bundle before configuring runtime grants.")
     missing = missing_grants(connection, role_oid, inventory)
