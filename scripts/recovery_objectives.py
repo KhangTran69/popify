@@ -10,10 +10,13 @@ RTO_LIMIT_SECONDS = 4 * 3600
 def evaluate(*, scope, last_verified_epoch, loss_epoch, restored_epoch):
     if scope not in ("synthetic", "operator_supplied"):
         raise ValueError("Invalid recovery evidence scope")
-    if any(
-        type(value) is not int or not 0 <= value <= 2**53 - 1
-        for value in (last_verified_epoch, loss_epoch, restored_epoch)
-    ) or not last_verified_epoch <= loss_epoch <= restored_epoch:
+    if (
+        any(
+            type(value) is not int or not 0 <= value <= 2**53 - 1
+            for value in (last_verified_epoch, loss_epoch, restored_epoch)
+        )
+        or not last_verified_epoch <= loss_epoch <= restored_epoch
+    ):
         raise ValueError("Recovery evidence chronology is invalid")
     point_age = loss_epoch - last_verified_epoch
     outage_duration = restored_epoch - loss_epoch
