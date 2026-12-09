@@ -30,8 +30,6 @@ from scripts.check_operations import (
     strict_json_loads,
     update_outbox,
 )
-
-
 from scripts.delivery_evidence import record as record_delivery
 
 
