@@ -61,13 +61,33 @@ def test_queue_wait_histogram_is_cumulative():
     assert 'commerceops_queue_wait_seconds_count{kind="hist-test"} 2' in body
 
 
-def test_queue_wait_clamps_clock_skew_to_zero():
+def test_invalid_queue_wait_is_not_counted_as_instant_success():
     from app.metrics import record_queue_wait, render
 
-    record_queue_wait("clock-skew-test", -5)
+    def invalid_count():
+        prefix = 'popify_invalid_queue_wait_samples_total{kind="other"} '
+        return int(
+            next(
+                line.removeprefix(prefix)
+                for line in render().splitlines()
+                if line.startswith(prefix)
+            )
+        )
+
+    before = invalid_count()
+    for invalid in (-5, float("nan"), float("inf"), float("-inf")):
+        record_queue_wait("clock-skew-test", invalid)
     body = render()
-    assert 'commerceops_queue_wait_seconds_bucket{kind="clock-skew-test",le="1"} 1' in body
-    assert 'commerceops_queue_wait_seconds_sum{kind="clock-skew-test"} 0' in body
+    assert invalid_count() == before + 4
+    assert 'kind="clock-skew-test"' not in body
+
+
+def test_process_uptime_uses_monotonic_clock(monkeypatch):
+    from app import metrics
+
+    monkeypatch.setattr(metrics.time, "monotonic", lambda: metrics._started_at + 7)
+    monkeypatch.setattr(metrics.time, "time", lambda: -1000)
+    assert "commerceops_process_uptime_seconds 7.000" in render()
 
 
 def test_http_method_labels_are_bounded_and_do_not_leak_request_tokens():

@@ -669,3 +669,21 @@ def test_event_identity_rejects_conflicting_payload_under_new_delivery_id(monkey
         for delivery in deliveries:
             assert process_delivery(db, delivery.id)["status"] == "processed"
         assert db.scalar(select(func.count()).select_from(Order)) == 2
+
+
+def test_delivery_failure_logs_do_not_export_caller_identifier(caplog):
+    marker = "synthetic-private-delivery-identifier"
+    with TestingSession() as db:
+        delivery = Delivery(
+            webhook_id=marker,
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={"id": "synthetic"},  # Missing required timestamp.
+        )
+        db.add(delivery)
+        db.commit()
+        assert process_delivery(db, delivery.id)["status"] == "failed"
+        evidence = db.scalar(select(Audit).where(Audit.event == "delivery_processing_failed"))
+        assert evidence.correlation_id == marker
+    assert "delivery_processing_failed" in caplog.text
+    assert marker not in caplog.text
