@@ -64,6 +64,10 @@ log = logging.getLogger("commerceops")
 async def lifespan(app):
     validate_runtime_configuration(settings, engine.dialect.name, os.environ)
     with engine.connect() as connection:
+        if settings.require_restricted_runtime:
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '5s'")
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '3s'")
         connection.execute(select(1))
         if (
             settings.managed_identity
@@ -80,6 +84,15 @@ async def lifespan(app):
                 raise RuntimeError(
                     "Database migration ledger does not match the application bundle."
                 )
+        if settings.require_restricted_runtime:
+            from scripts.runtime_role import verify_current_runtime_role
+
+            try:
+                verify_current_runtime_role(connection)
+            except (SQLAlchemyError, RuntimeError, ValueError):
+                raise RuntimeError(
+                    "Cannot verify restricted database runtime login at API startup."
+                ) from None
     yield
 
 
