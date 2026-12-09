@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db import SessionLocal, configure_monitor_transaction
 from app.operations import operational_snapshot
 from scripts.archive_custody import validate_json_depth
+from scripts.audit_health import read_status as read_audit_health
 from scripts.recovery_health import read_status
 from scripts.recovery_retention import read_health as read_retention_health
 from scripts.stack_health import read_status as read_stack_health
@@ -69,6 +70,7 @@ RECOVERY_CODES = (
     "recovery_rehearsal_failed",
     "recovery_key_unusable",
 )
+AUDIT_CODES = ("audit_health_stale", "audit_integrity_failed")
 WAL_CODES = ("wal_archive_unavailable", "wal_archive_failed", "wal_archive_stale")
 RETENTION_CODES = (
     "retention_health_stale",
@@ -416,6 +418,8 @@ def main(argv=None):
         "--stack-health-file", help="private aggregate full-stack recovery health receipt"
     )
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
+    parser.add_argument("--audit-health-file", help="private aggregate audit comparison receipt")
+    parser.add_argument("--max-audit-health-age-seconds", type=int, default=3600)
     parser.add_argument(
         "--require-wal-archive", action="store_true", help="require active PostgreSQL archive mode"
     )
@@ -434,6 +438,7 @@ def main(argv=None):
     if (
         not 60 <= args.max_recovery_health_age_seconds <= 86400
         or not 60 <= args.max_wal_archive_age_seconds <= 86400
+        or not 60 <= args.max_audit_health_age_seconds <= 86400
     ):
         parser.error("Recovery and WAL thresholds must be between 60 and 86400 seconds")
     if not 60 <= args.repeat_seconds <= 86400:
@@ -705,6 +710,27 @@ def add_retention_health(snapshot, path, maximum_age, now):
         preserve_alerts(snapshot, ("retention_key_referenced",))
 
 
+def add_audit_health(snapshot, path, maximum_age, now):
+    receipt = read_audit_health(path, now, maximum_age)
+    if receipt is None or receipt["status"] == "unavailable":
+        preserve_alerts(snapshot, AUDIT_CODES[1:])
+        add_operational_alert(
+            snapshot,
+            "audit_health_stale",
+            "critical",
+            "Independent audit comparison is unavailable or stale.",
+            "Check the approved custodian schedule and preserve existing checkpoints.",
+        )
+    elif receipt["status"] == "inconsistent":
+        add_operational_alert(
+            snapshot,
+            "audit_integrity_failed",
+            "critical",
+            "Previously observed audit evidence differs from the independent checkpoint.",
+            "Preserve all evidence and request independent security review.",
+        )
+
+
 def collect_and_publish(args):
     try:
         with SessionLocal() as db:
@@ -761,6 +787,12 @@ def collect_and_publish(args):
         )
     else:
         preserve_alerts(snapshot, STACK_CODES)
+    if args.audit_health_file:
+        add_audit_health(
+            snapshot, args.audit_health_file, args.max_audit_health_age_seconds, int(time.time())
+        )
+    else:
+        preserve_alerts(snapshot, AUDIT_CODES)
     if not args.require_wal_archive:
         preserve_alerts(snapshot, WAL_CODES)
     if args.state_file or args.outbox_file:

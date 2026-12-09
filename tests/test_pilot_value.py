@@ -199,3 +199,32 @@ def test_reporting_floor_cannot_be_misrepresented_as_synthetic_policy():
     evidence["minimum_reportable_cases"] = 2
     with pytest.raises(ValueError):
         summarize(evidence)
+
+
+@pytest.mark.parametrize("measured,assessed", [(3, 4), (4, 3), (3, 3)])
+def test_small_missing_coverage_cells_cannot_be_reconstructed(measured, assessed):
+    evidence = operator_evidence()
+    evidence["observed"] = cohort([75] * measured, total=4, assessed=assessed, errors=2)
+    report = summarize(evidence)
+    observed = report["observed"]
+    assert observed["privacy_suppressed"] is True
+    for key in (
+        "total_cases",
+        "cases_with_measured_time",
+        "cases_missing_time",
+        "cases_assessed_for_errors",
+        "cases_missing_error_assessment",
+        "median_active_handling_seconds",
+        "error_rate_percent",
+    ):
+        assert observed[key] is None
+    assert report["comparison"]["status"] == "privacy_suppressed"
+    assert report["comparison"]["median_active_handling_time_reduction_percent"] is None
+
+
+def test_reportable_missing_coverage_still_cannot_claim_comparison():
+    evidence = operator_evidence()
+    evidence["observed"] = cohort([75, 75], total=4, assessed=2, errors=1)
+    report = summarize(evidence)
+    assert report["observed"]["cases_missing_time"] == 2
+    assert report["comparison"]["status"] == "insufficient_evidence"
