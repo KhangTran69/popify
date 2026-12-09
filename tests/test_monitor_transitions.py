@@ -379,3 +379,75 @@ def test_monitor_and_archive_metadata_explicit_depth_bound():
     for reader in (strict_json, strict_json_loads):
         with pytest.raises(ValueError, match="nesting"):
             reader(payload)
+
+
+def test_monitor_rejects_hardlinked_state_and_lock_without_discarding_events(tmp_path):
+    import os
+
+    import pytest
+
+    from scripts.check_operations import update_outbox
+
+    path = tmp_path / "outbox.json"
+    original = update_outbox(path, snapshot("orders_overdue"))
+    before = path.read_bytes()
+    alias = tmp_path / "state-alias"
+    os.link(path, alias)
+    with pytest.raises(ValueError, match="owner-only regular state file"):
+        update_outbox(path, snapshot("support_overdue"))
+    assert alias.read_bytes() == before == path.read_bytes()
+    alias.unlink()
+    lock = path.with_name(path.name + ".lock")
+    os.link(lock, alias)
+    with pytest.raises(ValueError, match="owner-only regular state file"):
+        update_outbox(path)
+    assert path.read_bytes() == before
+    alias.unlink()
+    assert update_outbox(path) == original
+
+
+def test_private_state_read_rejects_change_during_read(tmp_path, monkeypatch):
+    import os
+
+    import pytest
+
+    from scripts import check_operations as monitor
+
+    path = tmp_path / "state.json"
+    path.write_bytes(b"{}")
+    path.chmod(0o600)
+    original = monitor.private_regular
+    calls = 0
+
+    def mutate_after_read(fd, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            path.write_bytes(b"[]")
+        return original(fd, **kwargs)
+
+    monkeypatch.setattr(monitor, "private_regular", mutate_after_read)
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        with pytest.raises(ValueError, match="changed while reading"):
+            monitor.read_private_bytes(fd, 1024)
+    finally:
+        os.close(fd)
+
+
+def test_private_state_read_counts_bytes_not_unicode_characters(tmp_path):
+    import os
+
+    import pytest
+
+    from scripts.check_operations import read_private_bytes
+
+    path = tmp_path / "state.json"
+    path.write_text("é" * 10, encoding="utf-8")
+    path.chmod(0o600)
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        with pytest.raises(ValueError, match="file size"):
+            read_private_bytes(fd, 10)
+    finally:
+        os.close(fd)

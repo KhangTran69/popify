@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import SessionLocal, configure_monitor_transaction
 from app.operations import operational_snapshot
-from scripts.archive_custody import validate_json_depth
+from scripts.archive_custody import fingerprint, validate_json_depth
 from scripts.audit_health import read_status as read_audit_health
 from scripts.recovery_health import read_status
 from scripts.recovery_objectives import RPO_LIMIT_SECONDS
@@ -169,11 +169,31 @@ def private_directory(path):
         raise ValueError("Use an existing owner-only state directory")
 
 
-def private_regular(fd):
+def private_regular(fd, *, single_link=False):
     info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+        or (single_link and info.st_nlink != 1)
+    ):
         raise ValueError("Use an owner-only regular state file")
     return info
+
+
+def read_private_bytes(fd, maximum, *, single_link=True):
+    """Read a bounded stable private file without following another descriptor."""
+    before = private_regular(fd, single_link=single_link)
+    if not 1 <= before.st_size <= maximum:
+        raise ValueError("Invalid private state file size")
+    with os.fdopen(fd, "rb", closefd=False) as source:
+        raw = source.read(maximum + 1)
+    after = private_regular(fd, single_link=single_link)
+    if len(raw) != before.st_size or len(raw) > maximum:
+        raise ValueError("Private state file changed while reading")
+    if fingerprint(before) != fingerprint(after):
+        raise ValueError("Private state file changed while reading")
+    return raw
 
 
 STATE_LOCK_WAIT_SECONDS = 2
@@ -186,7 +206,7 @@ def exclusive_file_lock(lock_path, *, wait_seconds):
     lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         # Inspect the descriptor before creating a seekable text stream.
-        private_regular(lock_fd)
+        private_regular(lock_fd, single_link=True)
         deadline = time.monotonic() + wait_seconds
         while True:
             try:
@@ -197,6 +217,10 @@ def exclusive_file_lock(lock_path, *, wait_seconds):
                 if remaining <= 0:
                     raise ValueError("Monitor lock is busy") from None
                 time.sleep(min(0.05, remaining))
+        current = private_regular(lock_fd, single_link=True)
+        named = lock_path.lstat()
+        if (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino):
+            raise ValueError("Monitor lock changed while acquiring")
         yield
     finally:
         os.close(lock_fd)
@@ -214,11 +238,7 @@ def locked_state(path):
             previous = None
         else:
             try:
-                info = private_regular(fd)
-                if info.st_size > 512_000:
-                    raise ValueError("Invalid monitor state file")
-                with os.fdopen(fd, "r", closefd=False) as source:
-                    previous = strict_json_loads(source.read(512_001))
+                previous = strict_json_loads(read_private_bytes(fd, 512_000))
                     if previous is None:
                         raise ValueError("Invalid monitor state file")
             finally:
