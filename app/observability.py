@@ -102,6 +102,25 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
                 ),
             ]
         )
+    review = queues["pending_review"]
+    oldest_review = review["oldest_seconds"]
+    snapshot.extend(
+        [
+            (
+                "popify_human_review_invalid_timestamp_items",
+                float(review["invalid_timestamps"]),
+                None,
+            ),
+            (
+                "popify_human_review_overdue",
+                float(
+                    oldest_review is not None
+                    and oldest_review >= settings.human_review_alert_seconds
+                ),
+                None,
+            ),
+        ]
+    )
     for kind in ("uncertain_actions", "started_executions"):
         snapshot.append(("popify_recovery_attention_items", float(queues[kind]), {"kind": kind}))
     for item in workflow_activity(db):

@@ -245,3 +245,60 @@ def test_invalid_pending_timestamps_do_not_mask_valid_waits_or_resolve_alerts():
         _, events = alert_transitions(state, corrected, 201, 900)
         assert {"code": "actions_overdue", "transition": "resolved"} in events
     engine.dispose()
+
+
+def test_review_timing_integrity_preserves_overdue_incident_and_exposes_aggregate(monkeypatch):
+    from app.config import settings
+    from app.observability import render_metrics
+    from scripts.check_operations import alert_transitions
+    from scripts.relay_alerts import remote_event_bytes
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    now = utcnow()
+    monkeypatch.setattr(settings, "human_review_alert_seconds", 60)
+    with Session(engine) as db:
+        future = Approval(
+            kind="support",
+            subject_type="case",
+            subject_id=1,
+            proposed_action="send_reply",
+            status="pending",
+            created_at=now + timedelta(hours=1),
+        )
+        overdue = Approval(
+            kind="support",
+            subject_type="case",
+            subject_id=2,
+            proposed_action="send_reply",
+            status="pending",
+            created_at=now - timedelta(seconds=90),
+        )
+        db.add_all([future, overdue])
+        db.commit()
+        snapshot = operational_snapshot(db)
+        review = snapshot["queues"]["pending_review"]
+        assert review["count"] == 2 and review["invalid_timestamps"] == 1
+        assert review["oldest_seconds"] >= 90
+        state, events = alert_transitions({}, snapshot, 100, 900)
+        assert "human_review_overdue" in state
+        for event in events:
+            remote_event_bytes({**event, "event_id": "a" * 32, "observed_at_epoch": 100})
+        metrics = render_metrics(db)
+        assert "popify_human_review_invalid_timestamp_items 1.0" in metrics
+        assert "popify_human_review_overdue 1.0" in metrics
+        overdue.status = "rejected"
+        db.commit()
+        snapshot = operational_snapshot(db)
+        assert snapshot["queues"]["pending_review"]["oldest_seconds"] is None
+        state, events = alert_transitions(state, snapshot, 101, 900)
+        assert "human_review_overdue" in state
+        assert not any(e["code"] == "human_review_overdue" for e in events)
+        future.created_at = now
+        db.commit()
+        snapshot = operational_snapshot(db)
+        _, events = alert_transitions(state, snapshot, 102, 900)
+        assert {"code": "human_review_overdue", "transition": "resolved"} in events
+        assert {"code": "human_review_invalid_timestamps", "transition": "resolved"} in events
+        assert "popify_human_review_invalid_timestamp_items 0.0" in render_metrics(db)
+    engine.dispose()

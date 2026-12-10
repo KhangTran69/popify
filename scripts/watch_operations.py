@@ -17,6 +17,7 @@ from scripts.check_operations import (
 )
 from scripts.delivery_evidence import evidence_path, expected_receiver_binding
 from scripts.delivery_evidence import inspect as inspect_delivery
+from scripts.relay_alerts import retry_matches_event, retry_record
 from scripts.watchdog_history import record, schedule
 
 
@@ -34,6 +35,21 @@ def heartbeat_status(path, component, now, maximum_age):
         "age_seconds": age,
         "exit_code": data["exit_code"],
     }
+
+
+def relay_retry_status(outbox, pending):
+    """Observe durable retry state without taking the relay's long-lived lock."""
+    path = outbox.with_name(outbox.name + ".retry.json")
+    try:
+        with locked_state(path) as (_, previous):
+            retry = retry_record(previous)
+    except (OSError, ValueError):
+        return {"status": "unavailable", "attempts": None}
+    if not pending or retry.get("event_id") != pending[0]["event_id"]:
+        return {"status": "clear", "attempts": 0}
+    if not retry_matches_event(retry, pending[0]):
+        return {"status": "unavailable", "attempts": None}
+    return {"status": retry["reason"], "attempts": retry["attempts"]}
 
 
 def inspect(
@@ -68,15 +84,18 @@ def inspect(
     try:
         with locked_state(outbox) as (_, data):
             validate_outbox(data)
-        if any(event["observed_at_epoch"] > now for event in data["pending"]):
-            raise ValueError("Future alert event")
-        handoff = handoff_summary(data["pending"], now, max_pending_age)
+            if any(event["observed_at_epoch"] > now for event in data["pending"]):
+                raise ValueError("Future alert event")
+            handoff = handoff_summary(data["pending"], now, max_pending_age)
+            retry = relay_retry_status(outbox, data["pending"])
     except (OSError, ValueError):
         handoff = {"status": "unavailable", "pending_count": None, "oldest_pending_seconds": None}
+        retry = {"status": "unavailable", "attempts": None}
     failed = (
         monitor["status"] != "fresh"
         or relay["status"] != "fresh"
         or handoff["status"] in ("overdue", "unavailable")
+        or retry["status"] in ("temporary", "blocked", "unavailable")
     )
     delivery = None
     if (
@@ -94,6 +113,7 @@ def inspect(
         "monitor": monitor,
         "relay": relay,
         "handoff": handoff,
+        "relay_retry": retry,
         **({"delivery_evidence": delivery} if delivery is not None else {}),
     }
 
@@ -138,6 +158,7 @@ def main(argv=None):
                 evidence_path(outbox),
                 outbox.with_name(outbox.name + ".retry.json"),
                 outbox.with_name(outbox.name + ".relay.lock"),
+                outbox.with_name(outbox.name + ".poll.lock"),
                 outbox.with_name(outbox.name + ".monitor.heartbeat.json"),
                 outbox.with_name(outbox.name + ".relay.heartbeat.json"),
             ]
