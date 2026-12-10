@@ -32,7 +32,11 @@ ERRORS = {"ok": False, "error": True, "unassessed": None}
 
 def evidence(state):
     """Strip only capture state; preserve every preregistered case in its cohort."""
-    if not isinstance(state, dict) or type(state.get("version")) is not int or state["version"] != 1:
+    if (
+        not isinstance(state, dict)
+        or type(state.get("version")) is not int
+        or state["version"] != 1
+    ):
         raise ValueError("Invalid capture version")
     required = {"version", "scope", "sessions"}
     if not required <= set(state) <= required | {"target_percent", "minimum_reportable_cases"}:
@@ -152,8 +156,7 @@ def init_capture(
                 "measurement_revision": measurement_revision,
                 "error_rubric_revision": error_rubric_revision,
                 "cases": [
-                    {"state": "unobserved", "intervals": None, "error": None}
-                    for _ in range(count)
+                    {"state": "unobserved", "intervals": None, "error": None} for _ in range(count)
                 ],
             }
             for phase in PHASES
