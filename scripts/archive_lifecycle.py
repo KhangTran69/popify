@@ -52,6 +52,7 @@ def custody_lock(directory):
             dir_fd=directory_fd,
         )
         try:
+
             def check_identity():
                 info = os.fstat(fd)
                 named = os.stat(".lifecycle.lock", dir_fd=directory_fd, follow_symlinks=False)
