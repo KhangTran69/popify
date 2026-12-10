@@ -71,3 +71,20 @@ The offline calculator also accepts a `sessions` variant, illustrated by `tests/
 The mixed outage fixture supplements normal and overload traffic exercises with actual HTTP receipt durability under stopped workers, an API restart and subsequent scheduled drain. Report outage-inclusive elapsed times separately; this is not representative production availability or capacity evidence.
 
 The value calculator compares exact medians from the decoded numeric observations; session observations retain exact millisecond arithmetic internally. The supplied improvement target is evaluated before conversion to the displayed numeric percentage. An exactly matching target passes; a smaller improvement does not gain a rounding tolerance. This preserves the distinction between the descriptive calculation and a merchant-approved goal; no default target, scope approval or raw observation export is introduced.
+
+### Capture preregistered active-handling observations locally
+
+After an independently approved observation protocol, the new offline capture command can preregister the same count of observations per fixed work category in both phases. It has no network or application connection. Use a dedicated existing owner-only directory outside the repository; never put identifiers, messages, references or merchant data into the terminal commands or Git. Start with a synthetic dry run:
+
+```sh
+mkdir -m 700 /path/to/private-capture
+python -m scripts.pilot_capture /path/to/private-capture init --scope synthetic \
+  --stratum order_review=2 --stratum damaged_item=2 \
+  --measurement-revision 1 --error-rubric-revision 1
+python -m scripts.pilot_capture /path/to/private-capture record order_review baseline
+python -m scripts.pilot_capture /path/to/private-capture status
+```
+
+Run record only when the observer starts the actual case; the timer starts in active mode after a durable recording marker. Enter waiting for externally blocked time, pause for unobserved gaps, active to resume, and finish-ok, finish-error or finish-unassessed according to the previously agreed rubric. Only relative monotonic milliseconds are stored. Every planned case must be completed or explicitly marked missing using the missing command with its fixed category and phase; optional --error ok/error/unassessed records an independent error assessment even if timing is missing. An interrupted recording is never restarted as a new timed observation: mark the original slot missing first. No unfinished slot can be silently dropped or retimed. Once all slots are finalized, use export, then python -m scripts.pilot_value /path/to/private-capture/evidence.json --require-session-evidence. Initialization and export refuse overwriting existing files; private state changes are locked and durably published.
+
+For an approved operator-supplied exercise use --scope operator_supplied, the approved --minimum-reportable-cases and --confirm-approved-protocol; a supplied target remains optional. The confirmation flag does not establish actual consent, privacy approval, representativeness, uniqueness, observation accuracy or business acceptance. Only the aggregate calculator report is suitable for review under its existing disclosure controls; retain raw timing evidence privately according to the separately approved retention policy. This capture method is intentionally sequential and balanced by category, and does not claim to support simultaneous observers or unmatched work mixes.
