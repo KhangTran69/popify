@@ -87,7 +87,9 @@ def reconcile_approval_execution(
     if not valid_confirmation(db, approval) or (
         latest and not valid_history(db, approval, execution)
     ):
-        raise ValueError("The saved reconciliation history is inconsistent; inspect it before appending.")
+        raise ValueError(
+            "The saved reconciliation history is inconsistent; inspect it before appending."
+        )
     asserted_outcome = outcome
     if latest:
         same_request = (

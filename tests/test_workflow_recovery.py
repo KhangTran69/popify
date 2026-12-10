@@ -768,7 +768,9 @@ def test_inconsistent_nonexecution_cannot_release_another_action(damage):
         assert not valid_confirmation(db, original)
         snapshot = operational_snapshot(db)
         assert snapshot["queues"]["inconsistent_reconciliations"] == 1
-        assert any(alert["code"] == "reconciliation_integrity_failed" for alert in snapshot["alerts"])
+        assert any(
+            alert["code"] == "reconciliation_integrity_failed" for alert in snapshot["alerts"]
+        )
         assert 'popify_recovery_attention_items{kind="inconsistent_reconciliations"} 1.0' in (
             render_metrics(db)
         )
