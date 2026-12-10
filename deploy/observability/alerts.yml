@@ -105,3 +105,17 @@ groups:
           severity: warning
         annotations:
           summary: Optional wake-up dispatch failed; scheduled polling remains the durable path.
+      - alert: PopifyHumanReviewTimestampInvalid
+        expr: 'popify_human_review_invalid_timestamp_items{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Pending human reviews have invalid timestamps; inspect saved evidence.
+      - alert: PopifyHumanReviewOverdue
+        expr: 'popify_human_review_overdue{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Human review exceeded its configured threshold; assign an authorized reviewer.

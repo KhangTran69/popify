@@ -1,7 +1,7 @@
 from copy import deepcopy
 from datetime import timedelta
 
-from sqlalchemy import String, cast, exists, func, literal, select
+from sqlalchemy import String, cast, func, literal, select
 from sqlalchemy.orm import aliased
 
 from app import services as services_api
@@ -16,9 +16,9 @@ from app.models import (
     ActionExecution,
     Approval,
     Case,
-    ExecutionReconciliation,
     utcnow,
 )
+from app.reconciliation_guard import confirmed_reconciliation, valid_confirmation
 from app.services.approvals import (
     ACTION_CONTRACTS,
     create_approval,
@@ -40,31 +40,16 @@ def subject_execution_keys(subject_type, subject_id, excluding=None):
 
 
 def prior_terminal_execution(db, approval):
-    latest_reconciliation = aliased(ExecutionReconciliation)
-    successor = aliased(ExecutionReconciliation)
-    confirmed_nonexecution = exists(
-        select(1)
-        .select_from(latest_reconciliation)
-        .where(
-            latest_reconciliation.action_execution_id == ActionExecution.id,
-            latest_reconciliation.outcome == "confirmed_not_executed",
-            ~exists(
-                select(1)
-                .select_from(successor)
-                .where(successor.previous_reconciliation_id == latest_reconciliation.id)
-            ),
-        )
-    )
+    prior = aliased(Approval)
     return db.scalar(
         select(ActionExecution)
+        .join(prior, ActionExecution.idempotency_key == literal("approval:") + cast(prior.id, String))
         .where(
-            ActionExecution.idempotency_key.in_(
-                subject_execution_keys(
-                    approval.subject_type, approval.subject_id, excluding=approval.id
-                )
-            ),
+            prior.subject_type == approval.subject_type,
+            prior.subject_id == approval.subject_id,
+            prior.id != approval.id,
             ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
-            ~confirmed_nonexecution,
+            ~confirmed_reconciliation(ActionExecution, prior, "reconciled_not_executed"),
         )
         .order_by(ActionExecution.id.desc())
     )
@@ -88,6 +73,8 @@ def refresh_approval(db, approval_id, actor):
             "Only a pending, stale, or confirmed-not-executed approval can be refreshed."
         )
     lock_approval_sources(db, approval)
+    if reconciled_not_executed and not valid_confirmation(db, approval):
+        raise ValueError("The saved non-execution assertion is inconsistent; inspect its history.")
     prior_execution = prior_terminal_execution(db, approval)
     if not reconciled_not_executed:
         prior_execution = prior_execution or db.scalar(

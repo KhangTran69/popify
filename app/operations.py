@@ -145,13 +145,17 @@ def queue_summary(db):
         )
         or 0
     )
-    pending_count, oldest_pending = db.execute(
-        select(func.count(), func.min(Approval.created_at)).where(
-            Approval.status == "pending", Approval.replacement_approval_id.is_(None)
-        )
+    invalid_review_time = or_(Approval.created_at.is_(None), Approval.created_at > now)
+    pending_count, oldest_pending, invalid_pending = db.execute(
+        select(
+            func.count(),
+            func.min(Approval.created_at).filter(~invalid_review_time),
+            func.count().filter(invalid_review_time),
+        ).where(Approval.status == "pending", Approval.replacement_approval_id.is_(None))
     ).one()
     result["pending_review"] = {
         "count": pending_count,
+        "invalid_timestamps": invalid_pending,
         "oldest_seconds": max(0, int((now - as_utc(oldest_pending)).total_seconds()))
         if oldest_pending
         else None,
@@ -237,6 +241,14 @@ def operational_snapshot(db, *, preview=False):
                 f"{name.title()} has exhausted work.",
                 "Review recorded failures in Recovery before manually retrying.",
             )
+    if queues["pending_review"]["invalid_timestamps"]:
+        alert(
+            "human_review_invalid_timestamps",
+            "warning",
+            "Pending human decisions have missing or future timestamps.",
+            "Inspect saved review evidence and clocks; do not bypass review.",
+        )
+        preserve_codes.append("human_review_overdue")
     if (
         queues["pending_review"]["oldest_seconds"] is not None
         and queues["pending_review"]["oldest_seconds"] >= settings.human_review_alert_seconds

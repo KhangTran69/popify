@@ -714,3 +714,68 @@ def test_stale_reconciliation_correction_requires_new_review():
     with TestingSession() as db:
         assert db.get(Approval, approval_id).execution_status == "ambiguous"
         assert db.scalar(select(func.count()).select_from(ExecutionReconciliation)) == 1
+
+
+@pytest.mark.parametrize("damage", ["missing_audit", "wrong_approval", "gap", "wrong_state"])
+def test_inconsistent_nonexecution_cannot_release_another_action(damage):
+    from app.models import Audit
+    from app.reconciliation_guard import valid_confirmation
+    from app.recovery import recovery_page
+    from app.services import prior_terminal_execution
+
+    original_id = make_ambiguous_approval(2871)
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        assertion = reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_not_executed",
+            "Independent synthetic ledger confirmed no execution.",
+            "SYNTH-2871",
+            "operator",
+        )
+        assert valid_confirmation(db, original)
+        alternate = service_create_approval(
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
+        )
+        decide_approval(db, alternate.id, "approved", "operator")
+        assert prior_terminal_execution(db, alternate) is None
+        execution = db.get(ActionExecution, assertion.action_execution_id)
+        if damage == "missing_audit":
+            event = db.scalar(
+                select(Audit).where(
+                    Audit.entity_type == "approval",
+                    Audit.entity_id == original_id,
+                    Audit.event == "execution_outcome_reconciled",
+                )
+            )
+            db.delete(event)
+        elif damage == "wrong_approval":
+            assertion.approval_id = alternate.id
+        elif damage == "gap":
+            assertion.revision = 2
+        else:
+            execution.state = "succeeded"
+        db.flush()
+        assert not valid_confirmation(db, original)
+        assert prior_terminal_execution(db, alternate).id == execution.id
+        with pytest.raises(ValueError, match="assertion is inconsistent"):
+            refresh_approval(db, original_id, "operator")
+        execute_approved(db, alternate)
+        db.flush()
+        assert alternate.execution_status == "blocked_prior_outcome"
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        assert any(row["record_id"] == original_id and row["inconsistent"] for row in rows)
+        assert any(row["record_id"] == alternate.id and row["prior_terminal"] for row in rows)
+        assert not db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{alternate.id}"
+            )
+        )
+        db.rollback()

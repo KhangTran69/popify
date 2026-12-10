@@ -517,3 +517,63 @@ def test_local_receipt_replays_after_interrupted_link_publication(tmp_path):
     assert relay_pending(path, sink, limit=1) == 1
     assert receipt.read_bytes() == temporary.read_bytes() == before
     assert update_outbox(path) == events[1:]
+
+
+@pytest.mark.parametrize("retry_enabled", [False, True])
+def test_receipt_cannot_acknowledge_changed_event_content(tmp_path, retry_enabled):
+    from scripts.check_operations import atomic_write, locked_state
+    from scripts.relay_alerts import relay_with_retry
+
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+    sink = LocalReceiptSink(receipts)
+
+    def accepted_then_changed(event):
+        sink(event)
+        with locked_state(path) as (target, data):
+            data["pending"][0]["action"] = "Different saved action"
+            atomic_write(target, data)
+
+    with pytest.raises(ValueError, match="changed before acknowledgement"):
+        if retry_enabled:
+            relay_with_retry(path, accepted_then_changed, now=lambda: 1000)
+        else:
+            relay_pending(path, accepted_then_changed)
+    saved = update_outbox(path)
+    assert saved[0] == {**events[0], "action": "Different saved action"}
+    assert saved[1:] == events[1:]
+    receipt = receipts / (events[0]["event_id"] + ".json")
+    assert json.loads(receipt.read_text()) == events[0]
+    if retry_enabled:
+        with pytest.raises(ValueError, match="no longer matches durable retry"):
+            relay_with_retry(path, lambda event: pytest.fail("must not resend"), now=lambda: 1005)
+    assert update_outbox(path) == saved
+
+
+def test_legacy_retry_state_can_resume_and_upgrade_without_changing_event(tmp_path):
+    from scripts.check_operations import atomic_write
+    from scripts.relay_alerts import TemporaryDeliveryError, event_digest, relay_with_retry
+
+    path = tmp_path / "outbox.json"
+    event = sample_outbox(path)[0]
+    retry_path = path.with_name(path.name + ".retry.json")
+    atomic_write(
+        retry_path,
+        {
+            "version": 1,
+            "event_id": event["event_id"],
+            "attempts": 1,
+            "next_attempt_epoch": 1005,
+            "reason": "temporary",
+        },
+    )
+
+    def unavailable(_event):
+        raise TemporaryDeliveryError("synthetic")
+
+    assert relay_with_retry(path, unavailable, now=lambda: 1005)["attempts"] == 2
+    retry = json.loads(retry_path.read_text())
+    assert retry["version"] == 2 and retry["event_sha256"] == event_digest(event)
+    assert update_outbox(path)[0] == event

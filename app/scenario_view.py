@@ -7,6 +7,7 @@ persisted-state interpretation. This module never mutates an approval.
 from app.models import Approval, utcnow
 from app.outcome import approval_outcome_issue
 from app.preview_scenarios import SCENARIO_GUIDANCE, unresolved_related_approvals
+from app.reconciliation_guard import valid_confirmation
 from app.record_journey import journey_event
 from app.services import approval_freshness_differences, as_utc, prior_terminal_execution
 
@@ -15,6 +16,8 @@ def build_scenario_view(db, scenario):
     current = scenario["current"]
     execution = scenario["executions"].get(f"approval:{current.id}")
     outcome_issue = approval_outcome_issue(current, execution)
+    if not valid_confirmation(db, current):
+        outcome_issue = "inconsistent_reconciliation"
     reconciliation = scenario["reconciliations"].get(current.id)
     blocker_id = unresolved_related_approvals(db, [current.id]).get(current.id)
     if not blocker_id:
@@ -29,12 +32,12 @@ def build_scenario_view(db, scenario):
         next_step = "A related execution has unresolved evidence. Review its original approval; any completed result remains recorded."
     elif blocking_approval:
         next_step = "A related execution is recorded as completed or still in progress. Inspect its approval before taking further action."
+    elif outcome_issue:
+        next_step = "Decision and execution records disagree. Inspect the saved history and ask a maintainer to investigate."
     elif current.status == "pending" and freshness_differences:
         next_step = "The reviewed evidence is stale. Compare the saved snapshot with current facts before creating a replacement approval."
     elif current.status == "pending":
         next_step = "Review the evidence and approve or reject the pending decision."
-    elif outcome_issue:
-        next_step = "Decision and execution records disagree. Inspect the saved history and ask a maintainer to investigate."
     elif current.status == "rejected":
         next_step = "This scenario is complete; the rejected action has no execution record."
     elif status == "succeeded":
@@ -98,6 +101,8 @@ def build_scenario_view(db, scenario):
             "Approval status says succeeded, but no successful persisted execution record exists."
             if outcome_issue == "success_without_execution"
             else "The approval is rejected but an execution record also exists."
+            if outcome_issue == "rejected_with_execution"
+            else "The saved reconciliation chain or audit does not establish a consistent assertion."
         )
     elif current.status == "rejected":
         outcome_detail = (
