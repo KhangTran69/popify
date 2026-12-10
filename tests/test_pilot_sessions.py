@@ -120,3 +120,19 @@ def test_session_cli_requires_private_operator_input_and_preserves_suppression(t
     path.write_text(json.dumps(value))
     assert main([str(path), "--require-session-evidence"]) == 2
     assert json.loads(capsys.readouterr().out)["measurement_protocol_status"] == "different"
+
+
+@pytest.mark.parametrize("observed_ms,expected", [(40_000, True), (40_001, False)])
+def test_session_target_comparison_is_exact_at_millisecond_resolution(observed_ms, expected):
+    value = fixture()
+    value["target_percent"] = 20
+    value["sessions"]["order_review"]["observed"]["cases"] = [
+        case(observed_ms),
+        case(observed_ms),
+    ]
+    report = summarize(value)
+    assert report["comparison"]["meets_supplied_target"] is expected
+    assert report["gate_decision"] == "not_evaluated"
+    assert report["measurement_protocol_status"] == "matched"
+    if expected:
+        assert report["comparison"]["median_active_handling_time_reduction_percent"] == 20

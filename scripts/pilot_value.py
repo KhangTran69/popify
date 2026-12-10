@@ -8,6 +8,7 @@ import argparse
 import json
 import math
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 from scripts.local_evidence import read_scoped_json
@@ -22,7 +23,7 @@ COHORT_KEYS = {
 
 
 def number(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, Fraction)):
         raise ValueError("Measurements and targets must be numbers.")
     try:
         result = float(value)
@@ -51,6 +52,16 @@ def median(values):
     return lower + (upper - lower) / 2
 
 
+def exact_measurements(values):
+    """Keep decoded decimal values and derived millisecond fractions exact."""
+    measured = []
+    for item in values:
+        if number(item) <= 0:
+            raise ValueError("Active handling durations must be positive.")
+        measured.append(Fraction(str(item)))
+    return measured
+
+
 def summarize_cohort(value):
     if not isinstance(value, dict) or set(value) != COHORT_KEYS:
         raise ValueError("Cohorts must contain only the four documented aggregate fields.")
@@ -65,14 +76,13 @@ def summarize_cohort(value):
         or assessed > total
     ):
         raise ValueError("Cohort counts and measurement coverage are inconsistent.")
-    measured = [number(item) for item in durations]
-    if any(item <= 0 for item in measured):
-        raise ValueError("Active handling durations must be positive.")
+    measured = exact_measurements(durations)
+    exact_middle = median(measured)
     return {
         "total_cases": total,
         "cases_with_measured_time": len(measured),
         "cases_missing_time": total - len(measured),
-        "median_active_handling_seconds": median(measured),
+        "median_active_handling_seconds": float(exact_middle) if exact_middle is not None else None,
         "cases_assessed_for_errors": assessed,
         "cases_missing_error_assessment": total - assessed,
         "cases_with_errors": errors,
@@ -258,7 +268,7 @@ def session_cohort(value):
                 active += end - start
             previous_end = end
         if active:
-            durations.append(active / 1000)
+            durations.append(Fraction(active, 1000))
     return {
         "total_cases": len(cases),
         "active_handling_seconds": durations,
@@ -349,9 +359,16 @@ def summarize(value):
     suppressed = baseline.get("privacy_suppressed") or observed.get("privacy_suppressed")
     reduction = error_change = meets_target = None
     if complete and not suppressed:
-        baseline_median = baseline["median_active_handling_seconds"]
-        observed_median = observed["median_active_handling_seconds"]
-        reduction = 100 * (1 - observed_median / baseline_median)
+        # Compare exact input medians, rather than their rounded report values.
+        baseline_median = median(exact_measurements(value["baseline"]["active_handling_seconds"]))
+        observed_median = median(exact_measurements(value["observed"]["active_handling_seconds"]))
+        exact_reduction = 100 * (baseline_median - observed_median) / baseline_median
+        try:
+            reduction = float(exact_reduction)
+        except OverflowError:
+            raise ValueError(
+                "The relative comparison is outside the finite measurement range."
+            ) from None
         if not math.isfinite(reduction):
             raise ValueError("The relative comparison is outside the finite measurement range.")
         if (
@@ -360,7 +377,7 @@ def summarize(value):
         ):
             error_change = observed["error_rate_percent"] - baseline["error_rate_percent"]
         if target is not None:
-            meets_target = reduction >= target
+            meets_target = exact_reduction >= Fraction(str(value["target_percent"]))
     return {
         "scope": value["scope"],
         "baseline": baseline,
