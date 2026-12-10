@@ -459,6 +459,8 @@ def main(argv=None):
     parser.add_argument(
         "--stack-health-file", help="private aggregate full-stack recovery health receipt"
     )
+    parser.add_argument("--recovery-generation-binding-file")
+    parser.add_argument("--stack-generation-binding-file")
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
     parser.add_argument("--require-runtime-grants", action="store_true")
     parser.add_argument("--require-anchored-audit-checkpoint", action="store_true")
@@ -491,13 +493,16 @@ def main(argv=None):
     ):
         parser.error("Recovery and WAL thresholds must be between 60 and 86400 seconds")
     if (
-        args.require_recovery_key_check or args.require_measured_recovery_rehearsal
+        args.require_recovery_key_check
+        or args.require_measured_recovery_rehearsal
+        or args.recovery_generation_binding_file
     ) and not args.recovery_health_file:
         parser.error("Required recovery checks need --recovery-health-file")
     if (
         args.require_stack_key_check
         or args.require_stack_point_witness
         or args.require_measured_stack_rehearsal
+        or args.stack_generation_binding_file
     ) and not args.stack_health_file:
         parser.error("Required stack checks need --stack-health-file")
     if args.require_anchored_audit_checkpoint and not args.audit_health_file:
@@ -622,9 +627,16 @@ def check_wal_archiver(db, snapshot, maximum_age):
 
 
 def add_recovery_health(
-    snapshot, path, maximum_age, now, *, require_key=False, require_measured_rehearsal=False
+    snapshot,
+    path,
+    maximum_age,
+    now,
+    *,
+    require_key=False,
+    require_measured_rehearsal=False,
+    expected_binding_file=None,
 ):
-    result = read_status(path, now, maximum_age)
+    result = read_status(path, now, maximum_age, expected_binding_file=expected_binding_file)
     if result is None:
         preserve_alerts(snapshot, RECOVERY_CODES[1:])
         add_operational_alert(
@@ -729,8 +741,9 @@ def add_stack_health(
     require_point=False,
     allow_synthetic=False,
     require_measured_rehearsal=False,
+    expected_binding_file=None,
 ):
-    result = read_stack_health(path, now, maximum_age)
+    result = read_stack_health(path, now, maximum_age, expected_binding_file=expected_binding_file)
     if result is None:
         preserve_alerts(snapshot, STACK_CODES[1:])
         add_operational_alert(
@@ -911,6 +924,7 @@ def collect_and_publish(args):
             int(time.time()),
             require_key=args.require_recovery_key_check,
             require_measured_rehearsal=args.require_measured_recovery_rehearsal,
+            expected_binding_file=args.recovery_generation_binding_file,
         )
     else:
         preserve_alerts(snapshot, RECOVERY_CODES)
@@ -932,6 +946,7 @@ def collect_and_publish(args):
             require_key=args.require_stack_key_check,
             require_point=args.require_stack_point_witness,
             require_measured_rehearsal=args.require_measured_stack_rehearsal,
+            expected_binding_file=args.stack_generation_binding_file,
         )
     else:
         preserve_alerts(snapshot, STACK_CODES)

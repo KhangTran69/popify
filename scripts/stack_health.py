@@ -16,7 +16,8 @@ from pathlib import Path
 
 from scripts.archive_custody import private_dir, sync_dir
 from scripts.archive_lifecycle import custody_lock
-from scripts.recovery_chain import load_private, write_private
+from scripts.recovery_binding import generation_binding, public_status, require_binding
+from scripts.recovery_chain import load_private, valid_digest, write_private
 from scripts.recovery_health import (
     measured_rehearsal,
     protect_health_destination,
@@ -61,15 +62,17 @@ def validate_receipt(data):
         "rehearsal",
         "key_usability",
     }
-    if isinstance(data, dict) and data.get("version") in (2, 3):
+    if isinstance(data, dict) and data.get("version") in (2, 3, 4):
         fields |= {"point_scope", "point_age_seconds"}
-    if isinstance(data, dict) and data.get("version") == 3:
+    if isinstance(data, dict) and data.get("version") in (3, 4):
         fields.add("rehearsal_scope")
+    if isinstance(data, dict) and data.get("version") == 4:
+        fields.add("generation_binding")
     if (
         not isinstance(data, dict)
         or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] not in (1, 2, 3)
+        or data["version"] not in (1, 2, 3, 4)
         or not valid_epoch(data["checked_at_epoch"])
         or data["integrity"] not in ("verified", "failed")
         or data["redundancy"] not in ("verified", "failed")
@@ -81,7 +84,7 @@ def validate_receipt(data):
         )
     ):
         raise ValueError("Invalid full-stack recovery health receipt")
-    if data["version"] in (2, 3):
+    if data["version"] in (2, 3, 4):
         scope, age = data["point_scope"], data["point_age_seconds"]
         if (
             scope not in ("synthetic", "operator_supplied", "unavailable")
@@ -96,11 +99,13 @@ def validate_receipt(data):
             )
         ):
             raise ValueError("Invalid recovery point evidence in health receipt")
-    if data["version"] == 3 and (
+    if data["version"] in (3, 4) and (
         data["rehearsal_scope"] not in ("synthetic", "operator_supplied", "unavailable")
         or ((data["rehearsal_scope"] == "unavailable") != (data["rehearsal"] == "unavailable"))
     ):
         raise ValueError("Invalid measured rehearsal scope")
+    if data["version"] == 4 and not valid_digest(data["generation_binding"]):
+        raise ValueError("Invalid recovery generation binding")
     return data
 
 
@@ -194,11 +199,19 @@ def publish(
     point_witness=None,
     allow_synthetic_point=False,
     require_measured_rehearsal=False,
+    binding_key_file=None,
 ):
     path, primary, secondary = Path(path), Path(primary), Path(secondary)
     protect_health_destination(
-        path, roots=(primary, secondary, keyring), inputs=(rehearsal, point_witness)
+        path,
+        roots=(primary, secondary, keyring),
+        inputs=(rehearsal, point_witness, binding_key_file),
     )
+    binding = None
+    if binding_key_file is not None:
+        if not require_measured_rehearsal:
+            raise ValueError("Bound generation requires measured rehearsal mode")
+        binding = generation_binding(binding_key_file, "stack", digest)
     private_dir(path.parent)
     # Same ordered custody locks as rotation/quarantine/replication. Monitoring
     # never observes a partially published or concurrently replaced generation.
@@ -224,6 +237,8 @@ def publish(
             allow_synthetic_point=allow_synthetic_point,
             require_measured_rehearsal=require_measured_rehearsal,
         )
+        if binding is not None:
+            result.update(version=4, generation_binding=binding)
         if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
             raise ValueError("Full-stack health clock rollback")
         with tempfile.TemporaryDirectory(prefix=".stack-health-", dir=path.parent) as temporary:
@@ -234,17 +249,18 @@ def publish(
         return result
 
 
-def read_status(path, now, maximum_age):
+def read_status(path, now, maximum_age, *, expected_binding_file=None):
     try:
         path = Path(path)
         private_dir(path.parent)
         data = validate_receipt(load_private(path, RECEIPT_LIMIT, single_link=True))
+        require_binding(data, expected_binding_file)
         age = now - data["checked_at_epoch"]
         if not 0 <= age <= maximum_age:
             raise ValueError("Full-stack health receipt is stale")
     except (OSError, ValueError):
         return None
-    return {**data, "age_seconds": age}
+    return {**public_status(data), "age_seconds": age}
 
 
 def main(argv=None):
@@ -261,6 +277,7 @@ def main(argv=None):
     parser.add_argument("--key-check-budget-seconds", type=int, default=900)
     parser.add_argument("--point-witness-file", help="private catalog-bound PostgreSQL point time")
     parser.add_argument("--require-measured-rehearsal", action="store_true")
+    parser.add_argument("--generation-binding-key-file", help="private custodian binding key")
     parser.add_argument(
         "--confirm-disposable",
         action="store_true",
@@ -285,6 +302,7 @@ def main(argv=None):
             point_witness=args.point_witness_file,
             allow_synthetic_point=args.confirm_disposable,
             require_measured_rehearsal=args.require_measured_rehearsal,
+            binding_key_file=args.generation_binding_key_file,
         )
     except (OSError, ValueError):
         print(
@@ -293,7 +311,7 @@ def main(argv=None):
             )
         )
         return 2
-    print(json.dumps(result, sort_keys=True))
+    print(json.dumps(public_status(result), sort_keys=True))
     return (
         0
         if all(result[k] == "verified" for k in ("integrity", "redundancy", "key_usability"))
