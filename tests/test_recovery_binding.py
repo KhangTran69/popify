@@ -47,10 +47,18 @@ def test_generation_binding_preserves_incidents_until_matching_receipt(tmp_path,
     if kind == "stack":
         healthy.update(point_scope="operator_supplied", point_age_seconds=1)
     monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
-    save(receipt, {**healthy, "integrity": "failed", "redundancy": "failed",
-                   "key_usability": "unavailable",
-                   **({"point_scope": "unavailable", "point_age_seconds": None}
-                      if kind == "stack" else {})})
+    save(
+        receipt,
+        {
+            **healthy,
+            "integrity": "failed",
+            "redundancy": "failed",
+            "key_usability": "unavailable",
+            **(
+                {"point_scope": "unavailable", "point_age_seconds": None} if kind == "stack" else {}
+            ),
+        },
+    )
     initial = {"status": "healthy", "alerts": []}
     project(initial, receipt, 60, 1000, expected_binding_file=selected)
     events = check_operations.update_outbox(outbox, initial)
@@ -59,8 +67,11 @@ def test_generation_binding_preserves_incidents_until_matching_receipt(tmp_path,
         check_operations.update_outbox(outbox, acknowledge=event["event_id"])
     for wrong in (
         {**healthy, "generation_binding": first_binding},
-        {key: value for key, value in {**healthy, "version": 3}.items()
-         if key != "generation_binding"},
+        {
+            key: value
+            for key, value in {**healthy, "version": 3}.items()
+            if key != "generation_binding"
+        },
     ):
         save(receipt, wrong)
         assert module.read_status(receipt, 1000, 60, expected_binding_file=selected) is None
@@ -78,8 +89,10 @@ def test_generation_binding_preserves_incidents_until_matching_receipt(tmp_path,
     recovered = {"status": "healthy", "alerts": []}
     project(recovered, receipt, 60, 1000, expected_binding_file=selected)
     events = check_operations.update_outbox(outbox, recovered)
-    assert any(event["code"] == prefix + "_chain_failed" and event["transition"] == "resolved"
-               for event in events)
+    assert any(
+        event["code"] == prefix + "_chain_failed" and event["transition"] == "resolved"
+        for event in events
+    )
 
 
 @pytest.mark.parametrize("kind", ["postgres", "stack"])
@@ -95,23 +108,46 @@ def test_publisher_binds_exact_digest_and_redacts_cli_status(tmp_path, monkeypat
     monkeypatch.setattr(module, function, lambda *_: {"synthetic": True})
     digest = "a" * 64
     receipt, witness = tmp_path / "health", tmp_path / "rehearsal"
-    save(witness, {"version": 2, "catalog_sha256": digest, "scope": "operator_supplied",
-                   "last_verified_epoch": 990, "loss_epoch": 991,
-                   "restored_epoch": 1000, "status": "passed"})
-    options = {"maximum_rehearsal_age": 60, "now": 1000, "require_distinct_device": False,
-               "binding_key_file": key}
+    save(
+        witness,
+        {
+            "version": 2,
+            "catalog_sha256": digest,
+            "scope": "operator_supplied",
+            "last_verified_epoch": 990,
+            "loss_epoch": 991,
+            "restored_epoch": 1000,
+            "status": "passed",
+        },
+    )
+    options = {
+        "maximum_rehearsal_age": 60,
+        "now": 1000,
+        "require_distinct_device": False,
+        "binding_key_file": key,
+    }
     with pytest.raises(ValueError, match="measured rehearsal"):
         module.publish(receipt, primary, secondary, digest, witness, **options)
     assert not receipt.exists()
-    result = module.publish(receipt, primary, secondary, digest, witness,
-                            require_measured_rehearsal=True, **options)
+    result = module.publish(
+        receipt, primary, secondary, digest, witness, require_measured_rehearsal=True, **options
+    )
     assert result["version"] == 4
     binding = generation_binding(key, kind, digest)
     assert result["generation_binding"] == binding
     assert digest not in receipt.read_text()
     expected = tmp_path / "expected"
-    args = ["--kind", kind, "--expected-sha256", digest, "--key-file", str(key),
-            "--output", str(expected), "--confirm-approved-generation"]
+    args = [
+        "--kind",
+        kind,
+        "--expected-sha256",
+        digest,
+        "--key-file",
+        str(key),
+        "--output",
+        str(expected),
+        "--confirm-approved-generation",
+    ]
     assert main(args) == 0
     assert read_expected(expected) == binding
     assert main(args) == 2
@@ -120,3 +156,36 @@ def test_publisher_binds_exact_digest_and_redacts_cli_status(tmp_path, monkeypat
     assert module.read_status(receipt, 1000, 60, expected_binding_file=expected)
     expected.chmod(0o644)
     assert module.read_status(receipt, 1000, 60, expected_binding_file=expected) is None
+
+
+@pytest.mark.parametrize("kind", ["postgres", "stack"])
+def test_bound_health_command_never_prints_generation_token(tmp_path, monkeypatch, capsys, kind):
+    module = recovery_health if kind == "postgres" else stack_health
+    receipt = {
+        "version": 4,
+        "integrity": "verified",
+        "redundancy": "verified",
+        "rehearsal": "passed",
+        "key_usability": "verified",
+        "generation_binding": "a" * 64,
+    }
+    monkeypatch.setattr(module, "publish", lambda *args, **kwargs: receipt)
+    assert module.main(
+        [
+            str(tmp_path / "primary"),
+            str(tmp_path / "secondary"),
+            "--expected-sha256",
+            "b" * 64,
+            "--rehearsal-file",
+            str(tmp_path / "rehearsal"),
+            "--status-file",
+            str(tmp_path / "health"),
+            "--max-rehearsal-age-seconds",
+            "60",
+            "--require-measured-rehearsal",
+            "--generation-binding-key-file",
+            str(tmp_path / "key"),
+        ]
+    ) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report == {key: value for key, value in receipt.items() if key != "generation_binding"}
