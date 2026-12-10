@@ -78,8 +78,8 @@ def test_generation_binding_preserves_incidents_until_matching_receipt(tmp_path,
         unknown = {"status": "healthy", "alerts": []}
         project(unknown, receipt, 60, 1000, expected_binding_file=selected)
         assert [item["code"] for item in unknown["alerts"]] == [prefix + "_health_stale"]
-        assert prefix + "_chain_failed" in unknown["unconfirmed_alert_codes"]
         pending = check_operations.update_outbox(outbox, unknown)
+        assert prefix + "_chain_failed" in unknown["unconfirmed_alert_codes"]
         assert not any(event["transition"] == "resolved" for event in pending)
         assert current_binding not in json.dumps(unknown)
     save(receipt, healthy)
