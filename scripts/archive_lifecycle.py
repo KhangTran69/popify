@@ -38,18 +38,43 @@ ROTATION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
 @contextmanager
 def custody_lock(directory):
     """Serialize custodian lifecycle operations in an owner-only directory."""
-    private_dir(directory)
-    fd = os.open(
-        directory / ".lifecycle.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
-    )
+    directory = Path(directory)
+    before = private_dir(directory)
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise ValueError("Invalid custody lock")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        opened = os.fstat(directory_fd)
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise ValueError("Custody directory changed before lock acquisition")
+        fd = os.open(
+            ".lifecycle.lock",
+            os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK,
+            0o600,
+            dir_fd=directory_fd,
+        )
+        try:
+            def check_identity():
+                info = os.fstat(fd)
+                named = os.stat(".lifecycle.lock", dir_fd=directory_fd, follow_symlinks=False)
+                current = private_dir(directory)
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o077
+                    or info.st_nlink != 1
+                    or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)
+                    or (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)
+                ):
+                    raise ValueError("Invalid or replaced custody lock")
+
+            check_identity()
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check_identity()
+            yield
+            check_identity()
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(directory_fd)
 
 
 def prune_redundant(

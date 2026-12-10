@@ -207,7 +207,7 @@ def publish(
         for directory in sorted(parents):
             locks.enter_context(custody_lock(directory))
         if path.exists() or path.is_symlink():
-            previous = validate_receipt(load_private(path, RECEIPT_LIMIT))
+            previous = validate_receipt(load_private(path, RECEIPT_LIMIT, single_link=True))
         else:
             previous = None
         result = assess(
@@ -238,7 +238,7 @@ def read_status(path, now, maximum_age):
     try:
         path = Path(path)
         private_dir(path.parent)
-        data = validate_receipt(load_private(path, RECEIPT_LIMIT))
+        data = validate_receipt(load_private(path, RECEIPT_LIMIT, single_link=True))
         age = now - data["checked_at_epoch"]
         if not 0 <= age <= maximum_age:
             raise ValueError("Full-stack health receipt is stale")
