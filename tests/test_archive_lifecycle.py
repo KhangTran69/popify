@@ -253,9 +253,8 @@ def test_custody_lock_rejects_shared_inode(tmp_path):
     lock.touch(mode=0o600)
     alias = tmp_path / "alias"
     os.link(lock, alias)
-    with pytest.raises(ValueError, match="custody lock"):
-        with custody_lock(tmp_path):
-            pytest.fail("shared lock must not authorize a custody operation")
+    with pytest.raises(ValueError, match="custody lock"), custody_lock(tmp_path):
+        pytest.fail("shared lock must not authorize a custody operation")
     assert lock.samefile(alias)
 
 
@@ -271,15 +270,13 @@ def test_custody_lock_rejects_replacement_during_acquisition(tmp_path, monkeypat
         lock.touch(mode=0o600)
 
     monkeypatch.setattr(archive_lifecycle.fcntl, "flock", replaced)
-    with pytest.raises(ValueError, match="replaced custody lock"):
-        with custody_lock(tmp_path):
-            pytest.fail("replaced lock must not authorize a custody operation")
+    with pytest.raises(ValueError, match="replaced custody lock"), custody_lock(tmp_path):
+        pytest.fail("replaced lock must not authorize a custody operation")
     assert not lock.samefile(tmp_path / "old-lock")
 
 
 def test_custody_lock_reports_replacement_during_operation(tmp_path):
     lock = tmp_path / ".lifecycle.lock"
-    with pytest.raises(ValueError, match="replaced custody lock"):
-        with custody_lock(tmp_path):
-            lock.rename(tmp_path / "old-lock")
-            lock.touch(mode=0o600)
+    with pytest.raises(ValueError, match="replaced custody lock"), custody_lock(tmp_path):
+        lock.rename(tmp_path / "old-lock")
+        lock.touch(mode=0o600)
