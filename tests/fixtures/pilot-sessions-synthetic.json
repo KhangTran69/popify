@@ -1,0 +1,99 @@
+{
+  "scope": "synthetic",
+  "sessions": {
+    "order_review": {
+      "baseline": {
+        "measurement_revision": 1,
+        "error_rubric_revision": 1,
+        "cases": [
+          {
+            "intervals": [
+              {
+                "start_ms": 0,
+                "end_ms": 50000,
+                "kind": "active"
+              },
+              {
+                "start_ms": 50000,
+                "end_ms": 110000,
+                "kind": "waiting"
+              },
+              {
+                "start_ms": 115000,
+                "end_ms": 165000,
+                "kind": "active"
+              }
+            ],
+            "error": false
+          },
+          {
+            "intervals": [
+              {
+                "start_ms": 0,
+                "end_ms": 50000,
+                "kind": "active"
+              },
+              {
+                "start_ms": 50000,
+                "end_ms": 110000,
+                "kind": "waiting"
+              },
+              {
+                "start_ms": 115000,
+                "end_ms": 165000,
+                "kind": "active"
+              }
+            ],
+            "error": true
+          }
+        ]
+      },
+      "observed": {
+        "measurement_revision": 1,
+        "error_rubric_revision": 1,
+        "cases": [
+          {
+            "intervals": [
+              {
+                "start_ms": 0,
+                "end_ms": 35000,
+                "kind": "active"
+              },
+              {
+                "start_ms": 35000,
+                "end_ms": 95000,
+                "kind": "waiting"
+              },
+              {
+                "start_ms": 100000,
+                "end_ms": 135000,
+                "kind": "active"
+              }
+            ],
+            "error": false
+          },
+          {
+            "intervals": [
+              {
+                "start_ms": 0,
+                "end_ms": 35000,
+                "kind": "active"
+              },
+              {
+                "start_ms": 35000,
+                "end_ms": 95000,
+                "kind": "waiting"
+              },
+              {
+                "start_ms": 100000,
+                "end_ms": 135000,
+                "kind": "active"
+              }
+            ],
+            "error": false
+          }
+        ]
+      }
+    }
+  }
+}

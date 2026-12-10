@@ -5,9 +5,11 @@ import secrets
 import threading
 from ipaddress import ip_address, ip_network
 
+from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.config import settings
+from app.metrics import record_admission_rejection
 
 WEBHOOK_BODY_LIMIT = 1_000_000
 FORM_API_BODY_LIMIT = 128 * 1024
@@ -60,6 +62,44 @@ def trusted_client_address(request) -> str:
     return str(forwarded)
 
 
+def admission_response(scope, reason, status, detail, headers=None):
+    path = scope["path"]
+    kind = (
+        "login"
+        if path == "/login"
+        else "orders"
+        if path == "/webhooks/shopify/orders"
+        else "support"
+        if path == "/api/support"
+        else "worker"
+        if path.startswith("/api/n8n/")
+        else "other"
+    )
+    record_admission_rejection(kind, reason)
+    request = Request(scope)
+    if not path.startswith(("/api/", "/webhooks/")) and "text/html" in request.headers.get(
+        "accept", ""
+    ):
+        # This middleware runs before session authentication. Do not render
+        # operator state, submitted content, or a mutation-replay link.
+        from app.templating import templates
+
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {
+                "request": request,
+                "title": "Request not accepted",
+                "message": detail + ". No form action was processed.",
+                "return_href": "/login" if path == "/login" else "/",
+                "return_label": "Return to sign in" if path == "/login" else "Back to overview",
+            },
+            status_code=status,
+            headers=headers,
+        )
+    return JSONResponse({"detail": detail}, status_code=status, headers=headers)
+
+
 class RequestBodyLimitMiddleware:
     """Bound mutation bodies before form or JSON parsing, including streamed bodies."""
 
@@ -74,17 +114,21 @@ class RequestBodyLimitMiddleware:
 
         login = scope["path"] == "/login"
         if login and not self._login_slots.acquire(blocking=False):
-            return await JSONResponse(
-                {"detail": "Sign-in service busy; retry later"},
-                status_code=503,
-                headers={"Retry-After": "1"},
+            return await admission_response(
+                scope,
+                "login_capacity",
+                503,
+                "Sign-in service busy; retry later",
+                {"Retry-After": "1"},
             )(scope, receive, send)
         try:
             if not self._slots.acquire(blocking=False):
-                return await JSONResponse(
-                    {"detail": "Service busy; retry later"},
-                    status_code=503,
-                    headers={"Retry-After": "1"},
+                return await admission_response(
+                    scope,
+                    "mutation_capacity",
+                    503,
+                    "Service busy; retry later",
+                    {"Retry-After": "1"},
                 )(scope, receive, send)
             try:
                 return await self._bounded_request(scope, receive, send)
@@ -101,17 +145,17 @@ class RequestBodyLimitMiddleware:
             else FORM_API_BODY_LIMIT
         )
 
-        async def reject(status, detail):
-            await JSONResponse({"detail": detail}, status_code=status)(scope, receive, send)
+        async def reject(reason, status, detail):
+            await admission_response(scope, reason, status, detail)(scope, receive, send)
 
         lengths = [
             value for name, value in scope.get("headers", []) if name.lower() == b"content-length"
         ]
         if lengths:
             if len(lengths) != 1 or not lengths[0].isdigit() or len(lengths[0]) > 20:
-                return await reject(400, "Invalid Content-Length")
+                return await reject("invalid_length", 400, "Invalid Content-Length")
             if int(lengths[0]) > limit:
-                return await reject(413, "Request body exceeds the allowed size")
+                return await reject("body_size", 413, "Request body exceeds the allowed size")
 
         body = bytearray()
         try:
@@ -124,12 +168,14 @@ class RequestBodyLimitMiddleware:
                         continue
                     chunk = message.get("body", b"")
                     if len(body) + len(chunk) > limit:
-                        return await reject(413, "Request body exceeds the allowed size")
+                        return await reject(
+                            "body_size", 413, "Request body exceeds the allowed size"
+                        )
                     body.extend(chunk)
                     if not message.get("more_body", False):
                         break
         except TimeoutError:
-            return await reject(408, "Request body timed out")
+            return await reject("body_timeout", 408, "Request body timed out")
 
         # Replay the exact bytes; signed webhook verification must see the original body.
         buffered = bytes(body)

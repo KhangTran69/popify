@@ -193,11 +193,14 @@ jobs:
           docker compose stop n8n
           N8N_DISPATCH_ENABLED=true docker compose up -d --no-deps --force-recreate --wait --wait-timeout 120 api
           docker compose exec -T api python -m scripts.verify_outage queue --confirm-disposable
+          docker compose exec -T api python -m scripts.verify_mixed_outage queue --confirm-disposable
           N8N_DISPATCH_ENABLED=true docker compose restart api
           N8N_DISPATCH_ENABLED=true docker compose up -d --no-deps --wait --wait-timeout 120 api
           docker compose exec -T api python -m scripts.verify_outage pending --confirm-disposable
+          docker compose exec -T api python -m scripts.verify_mixed_outage pending --confirm-disposable
           docker compose start n8n
           docker compose exec -T api python -m scripts.verify_outage recovered --confirm-disposable
+          docker compose exec -T api python -m scripts.verify_mixed_outage recovered --confirm-disposable
           N8N_DISPATCH_ENABLED=false docker compose up -d --no-deps --force-recreate --wait --wait-timeout 120 api
       - name: Verify database outage and readiness recovery
         run: |
@@ -232,7 +235,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [steady, overload, mixed, sustained, sustained-dispatch]
+        profile: [steady, overload, mixed, sustained, sustained-dispatch, bursty, concurrent-bursty, duplicate-bursty]
     steps:
       - uses: actions/checkout@v7
       - name: Configure disposable mock stack
@@ -248,6 +251,14 @@ jobs:
           set -o pipefail
           if [ "${{ matrix.profile }}" = sustained-dispatch ]; then
             docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile sustained --expect-dispatch | tee scheduled-workload.log
+          elif [ "${{ matrix.profile }}" = duplicate-bursty ]; then
+            docker compose cp tests/fixtures/bursty-arrivals.json api:/tmp/bursty-arrivals.json
+            docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --arrival-plan /tmp/bursty-arrivals.json --arrival-parallelism 2 --duplicate-race | tee scheduled-workload.log
+          elif [ "${{ matrix.profile }}" = bursty ] || [ "${{ matrix.profile }}" = concurrent-bursty ]; then
+            docker compose cp tests/fixtures/bursty-arrivals.json api:/tmp/bursty-arrivals.json
+            parallelism=1
+            if [ "${{ matrix.profile }}" = concurrent-bursty ]; then parallelism=4; fi
+            docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --arrival-plan /tmp/bursty-arrivals.json --arrival-parallelism "$parallelism" | tee scheduled-workload.log
           else
             docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile ${{ matrix.profile }} | tee scheduled-workload.log
           fi
@@ -454,6 +465,10 @@ jobs:
                   assert event and event.actor == "ci-staging-support"
           print("PASS: real staging browser actions persisted correct roles, one approved execution and no rejected execution")
           PY
+      - name: Verify runtime-only credentials and restricted private staging replacement
+        env:
+          POPIFY_CONFIRM_DISPOSABLE: "1"
+        run: python -m scripts.verify_split_staging
       - uses: actions/upload-artifact@v7
         if: always()
         with:

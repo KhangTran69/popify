@@ -77,3 +77,84 @@ The disposable pilot verifier also reports explicitly selected initial signed or
 Synthetic order cohort reporting counts unprocessed and inconsistent selected receipts in its overall outcome denominator instead of silently excluding them. A clean mock outcome additionally requires the persisted execution action, evidence hash and attempt to match both the reviewed snapshot and the success audit; contradictory or unattributed decision events are excluded from clean outcomes and timing samples. The managed verifier includes four explicit order receipts with successful, rejected, uncertain and pending outcomes, alongside the established five-inquiry support recovery cohort. These are small deterministic regression cohorts, not representative merchant workloads or a handling-time baseline.
 
 For a reconciled predecessor, cohort reporting requires the complete ordered reconciliation chain and exactly one matching audit per assertion, including actor, outcome, previous revision, execution identity and correlation. Missing or contradictory reconciliation evidence cannot turn a replacement action into a clean success; the disposable PostgreSQL verifier removes one audit in a rolled-back transaction and checks both exclusion and restored attribution. A concurrent managed administrator HTTP exercise verifies that only one role change can commit for the same observed account history version.
+
+### Active handling-time and error comparison
+
+The offline `python -m scripts.pilot_value <local-aggregate.json>` command prepares descriptive M9/M12 evidence without accessing the application database or external services. Its input accepts only two anonymized cohorts, with the total cases, measured active handling durations in seconds (one per measured case), count assessed against the agreed error rubric, and number of assessed cases with errors. It reports measurement coverage, medians, error rates, relative median reduction, and percentage-point error-rate change. It refuses unknown fields and suppresses comparative claims when either cohort is empty or incomplete. The optional comparison target must be supplied explicitly; the original proposed 20% target is not an approved commitment. Example for a disposable synthetic demonstration:
+
+```json
+{
+  "scope": "synthetic",
+  "target_percent": 20,
+  "baseline": {
+    "total_cases": 3,
+    "active_handling_seconds": [80, 100, 120],
+    "cases_assessed_for_errors": 3,
+    "cases_with_errors": 1
+  },
+  "observed": {
+    "total_cases": 3,
+    "active_handling_seconds": [60, 75, 90],
+    "cases_assessed_for_errors": 3,
+    "cases_with_errors": 0
+  }
+}
+```
+
+Use synthetic inputs until a separately authorized pilot establishes the measurement method, comparable workloads, active-time baseline, error rubric and data handling rules. `operator_supplied` labels a future anonymous aggregate input; it does not prove authorization or representativeness. Do not include participant, customer, merchant or case identifiers, raw messages, feedback text, or elapsed queue durations. No synthetic comparison proves actual business value or constitutes a continue/defer/cancel decision.
+
+For `operator_supplied` evidence, the input must also contain an explicitly selected `minimum_reportable_cases` integer of at least two, agreed under the approved privacy procedure. This is a disclosure control, not a pilot acceptance threshold. If total cases, measured durations or assessed cases fall below that minimum, the calculator suppresses that cohort's numeric results and any comparison. If either binary error cell (errors or nonerrors) is smaller than the minimum, it suppresses the error count, rate and comparative rate change while preserving an otherwise eligible handling-time comparison. Synthetic fixtures retain their original reporting behavior. Keep inputs and outputs local to the approved operator: exact medians and overlapping cohorts can still reveal information, so this suppression rule is not an anonymization guarantee or permission to publish reports. The privacy owner must approve cohort selection, repeated reporting, access and retention before any real evidence is collected or shared.
+
+The combined restricted-runtime and dependency candidate must verify both legacy and opt-in startup paths, the actual managed HTTP lifecycle under the restricted login, migration-owner and excessive-grant rejection, locked dependency installation/audit, and the unchanged workload and encrypted recovery checks. This is repository-level evidence only; approval of actual split-role staging, credential custody and formal decision gates remains separate.
+
+The independent scheduler watchdog distinguishes successful idle relay runs from missing or stale monitor/relay completion receipts, even if the outbox is empty. Its exit 2 requires a separately owned escalation path. Verify the actual scheduler, independent receiver and failure detection on the approved host; a local receipt is not external delivery evidence. The synthetic full-stack objective report measures verified PostgreSQL restore-point age and loss-to-verified-service duration against the existing limits, without satisfying operational RPO/RTO or authorizing release.
+
+The optional identifier-free arrival-plan exercise accepts only ordered synthetic arrival offsets and a bounded drain deadline, uses the same real HTTP and scheduled worker verifier, and applies the original normal queue and acknowledgement limits. Existing fixed profile criteria remain unchanged. Automated browser reflow at 320 CSS pixels is an additional regression check, not a replacement for manual zoom, text-resize and assistive-technology testing. See [pilot readiness](PILOT_READINESS.md) for the outstanding external evidence and decision materials.
+
+Keyed audit checkpoint verification detects missing or changed previously captured audit rows using a bounded read-only PostgreSQL snapshot and independently held authenticated checkpoint. The disposable migration verifier exercises an out-of-sequence commit and owner alteration of one synthetic row. Review separately approved external custody, key management, scope, completeness and retention; this is not proof of immutable off-host logging, approval, or nonrepudiation.
+
+Audit comparison health can now feed the existing durable monitor and relay, preserving a known integrity failure through missing/unavailable observations. Pilot value reports also suppress a cohort with a small nonzero unmeasured or unassessed remainder, so totals and coverage cannot disclose it by subtraction. Independent custody, privacy review and operational evidence remain required.
+
+Optional required recovery-evidence monitoring now identifies omitted key verification and missing or stale catalog-bound PostgreSQL point witnesses. The original 24-hour RPO and 4-hour RTO remain unchanged. The disposable recovery exercise emits a synthetic witness from its already verified recovery marker; independent operator-supplied witness provenance and complete deployed recovery evidence remain outstanding.
+
+The offline operating-cost and maintenance-capacity assessment provides M15/M18 decision inputs without guessing expenses, labor, availability or budget. It distinguishes estimates from operator-supplied observations and requires complete same-period categories before calculating a balance. It does not establish sustainable operation or add an acceptance threshold. The pilot-readiness document includes concrete independent security, manual accessibility, representative workload, pilot measurement and ownership review procedures.
+
+The private mock staging configuration explicitly rejects incompatible runtime settings at startup. Restricted readiness and the optional durable grant-monitor probe now verify the live grant contract after startup; the disposable PostgreSQL verifier demonstrates drift and restored readiness, without repairing grants or modifying production configuration. Actual deployed privilege review, admission/traffic handling, independent alerts and security acceptance remain separate.
+
+The optional measured rehearsal requirement binds actual loss-to-verified-service and last verified PostgreSQL point chronology to the exact catalog, tests the original RPO/RTO thresholds and refuses ordinary acceptance of synthetic evidence. The disposable full-stack rehearsal records its observed chronology after service verification. A real host-loss rehearsal, independently verified coverage and operator review remain required; no decision gate is approved by this check.
+
+Scheduled workload evidence now records observed arrival-start timing relative to intended synthetic arrivals, and refuses invalid negative or nonfinite latency measurements. All existing normal, overload and mixed performance thresholds are unchanged. Narrow-screen reflow checks record layout separately and run the existing axe checks at 320 CSS pixels, including managed administrator and authorization-error journeys. Synthetic automated evidence is not representative deployed workload or manual WCAG review.
+
+Bounded private watchdog observation history supports M15/M18 operational stability evidence. Missing elapsed slots remain unobserved; later healthy polls do not erase failures in the same slot. This records sampled watchdog state, not continuous service availability, and imposes no new release threshold.
+
+PostgreSQL recovery health supports the same measured chronology requirement as full-stack health; the disposable exact-generation PITR and replacement-key drills use observed point/loss/completion times. Ordinary required checks reject synthetic or legacy scope. Actual approved source-loss and service recovery evidence remain separate, with unchanged 24-hour RPO and four-hour RTO limits.
+
+Optional verified-delivery observations distinguish an idle relay heartbeat from a completed receipt. The watchdog can require a recent observation of the selected local/HTTPS delivery kind without sending probe alerts. Loopback TLS validation remains synthetic; actual approved receiver identity, durable acceptance, independent escalation and staffed response require separate evidence.
+
+Audit comparisons can additionally require a separately supplied authenticated checkpoint anchor. Legacy pass receipts cannot clear a required anchored verification incident; mismatches are unavailable observations. Actual independently selected immutable baseline custody, access controls and independent review remain required.
+
+Queue timing metrics no longer treat invalid negative/nonfinite samples as instant work. The private data-quality alert identifies discarded observations, and the existing normal-queue objective uses the exact 120-second cumulative bucket (95% of measured waits), excluding unrelated scrape targets. The synthetic and operational thresholds are unchanged. Worker failure logs omit caller-controlled identifiers while preserving durable business evidence.
+
+Comparable pilot-value preparation can require fixed disjoint work strata, complete evidence and matching proportional mix before pooled comparative results are reported; privacy suppression applies before comparative release. The aggregate workload input compiles bounded, reportable counts into disposable synthetic arrivals and preserves the established burst profile. Neither proves actual merchant comparability or representative deployed capacity. The original 500 ms, 120-second and overload/mixed acceptance requirements and proposed 20% improvement remain unchanged.
+
+Recovery health output is refused when it overlaps protected generation directories, a recovery keyring, input rehearsal/point witness or lifecycle lock. Browser verification also exercises keyboard focus visibility and navigation at short desktop height and selected managed/mobile focus transitions. Manual WCAG 2.2 AA review and deployed recovery evidence remain required.
+
+The scheduled workload matrix additionally exercises bounded concurrent synthetic arrivals using the existing burst plan. The serial burst, steady, overload, mixed, sustained and dispatch profiles remain present and unchanged in acceptance criteria. The concurrent profile records actual observed arrival task overlap and paired scheduling delays while retaining the original 500 ms acknowledgment and normal 120-second queue objectives; no new deployed performance target is imposed.
+
+Optional delivery evidence can be bound to the exact normalized HTTPS receiver endpoint using a separate private key; a receiver change or legacy unbound observation cannot satisfy the configured required check. Synthetic loopback exercises do not establish actual receiver approval or staffed escalation.
+
+The offline aggregate evidence tools require bounded stable regular-file input and private owner-only custody for operator-supplied evidence. Required comparable-mix evaluation exits nonzero for incomplete, different or suppressed strata while keeping aggregate output privacy-safe. No real evidence, approval, performance threshold or custody assertion is inferred.
+
+The operator reconciliation form supports accessible field correction without losing valid unsubmitted explanation/reference values, unless the observed saved assertion has changed. Invalid or stale correction submissions do not append evidence or execute an action. Automated browser and regression checks do not replace independent manual accessibility or operational acceptance.
+
+A separate duplicate-bursty scheduled profile exercises simultaneous identical intake and replay requests with bounded concurrency, preserving the existing seven profiles. It verifies stable receipt identity, scheduled drainage, unique evidence and no unapproved execution. New order acknowledgments retain the original 500 ms p95 limit; duplicate timing is separately descriptive. The original normal-queue and overload/mixed criteria are unchanged.
+
+Admission-capacity failures are measured separately from accepted webhook timing and have a private diagnostic alert. Operator HTML rejection and routing-error pages remain accessible and contain no submitted content. Invalid queue search text is rejected before database querying. Existing request bounds and all business acceptance thresholds remain unchanged.
+
+A relative-interval pilot-value input can derive active handling durations while excluding waiting and gaps. The comparison requires supplied matching measurement and error-rubric revisions, disjoint work strata, complete coverage and existing privacy controls; it does not establish that the supplied observations are authentic or independently comparable. The proposed 20% target remains unapproved. Repository fixtures are synthetic only.
+
+Durable monitor and relay state inputs now refuse multiply linked mutable files and detect unstable bounded reads. Stable identical local receipt replay remains available after interrupted link publication. This strengthens local alert integrity; actual independent custody, approved external delivery and staffed escalation remain required.
+
+The mixed interruption exercise adds a signed concurrent replay burst during actual disposable n8n/API interruption and scheduled recovery. It retains the previous single-order recovery and all eight scheduled workload profiles. Review exact-head CI before accepting the implementation. The [roadmap acceptance matrix](ROADMAP_ACCEPTANCE_MATRIX.md) distinguishes repository evidence, independent review and external release decisions.
+
+Approval and isolated-preview audit histories additionally require persisted subject membership when presenting correlated events. Correlation-key collision tests preserve the linked case/order and approval evidence while excluding unrelated records; a stale order link cannot expose current order audit context. This does not replace independent audit custody or integrity review.

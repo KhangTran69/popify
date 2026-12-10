@@ -165,3 +165,24 @@ def test_readiness_detects_incomplete_schema(monkeypatch):
     assert client.get("/ready").status_code == 503
     assert client.get("/ready").json() == {"status": "not_ready"}
     engine.dispose()
+
+
+def test_restricted_readiness_refuses_non_postgresql_connection(monkeypatch):
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
+    )
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+
+    def override():
+        with sessions() as db:
+            yield db
+
+    monkeypatch.setitem(main.app.dependency_overrides, get_db, override)
+    monkeypatch.setattr(settings, "managed_identity", False)
+    monkeypatch.setattr(settings, "require_restricted_runtime", True)
+    client = TestClient(main.app)
+    assert client.get("/live").status_code == 200
+    assert client.get("/ready").status_code == 503
+    assert client.get("/ready").json() == {"status": "not_ready"}
+    engine.dispose()

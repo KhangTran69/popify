@@ -91,6 +91,11 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
                 ("popify_queue_due_items", float(summary["due"]), {"queue": queue}),
                 ("popify_queue_exhausted_items", float(summary["exhausted"]), {"queue": queue}),
                 (
+                    "popify_queue_invalid_timestamp_items",
+                    float(summary["invalid_timestamps"]),
+                    {"queue": queue},
+                ),
+                (
                     "popify_queue_oldest_due_seconds",
                     float(summary["oldest_due_seconds"] or 0),
                     {"queue": queue},

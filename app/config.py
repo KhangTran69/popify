@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     shopify_admin_token: str = ""
     shopify_api_version: str = "2026-10"
     managed_identity: bool = False
+    require_restricted_runtime: bool = False
+    private_mock_staging: bool = False
     operator_session_minutes: int = Field(default=480, ge=15, le=480)
     operator_max_sessions: int = Field(default=5, ge=1, le=5)
     operator_origin: str = ""
@@ -168,6 +170,33 @@ def validate_runtime_configuration(
     environment = environ.get("POPIFY_ENV", "production").lower()
     if not config.preview_mode and environment not in {"development", "production"}:
         raise RuntimeError("POPIFY_ENV must be development or production.")
+    if config.private_mock_staging and (
+        config.preview_mode
+        or environment != "production"
+        or not config.managed_identity
+        or database_dialect != "postgresql"
+        or not config.operator_origin
+        or not config.trusted_proxy_cidrs
+        or config.llm_mode != "mock"
+        or config.allow_external_ai
+        or config.openai_api_key
+        or config.shopify_admin_token
+        or config.shopify_webhook_secret
+        or config.mock_action_failures
+        or config.mock_action_ambiguous
+        or config.n8n_base_url not in ("", "http://n8n:5678")
+        or (config.n8n_dispatch_enabled and not config.n8n_base_url)
+    ):
+        raise RuntimeError("Private mock staging configuration violates the isolation contract.")
+    if config.require_restricted_runtime and (
+        config.preview_mode
+        or environment != "production"
+        or not config.managed_identity
+        or database_dialect != "postgresql"
+    ):
+        raise RuntimeError(
+            "Restricted runtime requires production managed identity and PostgreSQL."
+        )
     if not config.preview_mode and environment == "production":
         if not config.managed_identity or database_dialect != "postgresql":
             raise RuntimeError("Production requires managed operator identity and PostgreSQL.")
@@ -226,6 +255,8 @@ def load_settings():
             database_url=os.environ["DATABASE_URL"],
             preview_mode=True,
             managed_identity=False,
+            require_restricted_runtime=False,
+            private_mock_staging=False,
             allow_external_ai=False,
             app_secret=secrets.token_urlsafe(32),
             shopify_webhook_secret="",

@@ -1,0 +1,171 @@
+"""Independent local watchdog for completed monitor and relay schedules.
+
+No database query, provider call, alert acknowledgement or state repair.
+Route exit 2 through an independently owned scheduler escalation path.
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+from scripts.check_operations import (
+    handoff_summary,
+    locked_state,
+    validate_heartbeat,
+    validate_outbox,
+)
+from scripts.delivery_evidence import evidence_path, expected_receiver_binding
+from scripts.delivery_evidence import inspect as inspect_delivery
+from scripts.watchdog_history import record, schedule
+
+
+def heartbeat_status(path, component, now, maximum_age):
+    try:
+        with locked_state(path) as (_, data):
+            validate_heartbeat(data, component)
+        age = now - data["completed_at_epoch"]
+        if age < 0:
+            raise ValueError("Future heartbeat")
+    except (OSError, ValueError):
+        return {"status": "unavailable", "age_seconds": None, "exit_code": None}
+    return {
+        "status": "stale" if age > maximum_age else "failed" if data["exit_code"] == 2 else "fresh",
+        "age_seconds": age,
+        "exit_code": data["exit_code"],
+    }
+
+
+def inspect(
+    outbox,
+    *,
+    max_monitor_age,
+    max_relay_age,
+    max_pending_age,
+    now=None,
+    required_delivery_kind=None,
+    max_delivery_age=None,
+    delivery_binding=None,
+):
+    if any(
+        type(age) is not int or not 60 <= age <= 86400
+        for age in (max_monitor_age, max_relay_age, max_pending_age)
+    ):
+        raise ValueError("Watchdog ages must be between 60 and 86400 seconds")
+    now = int(time.time()) if now is None else now
+    if type(now) is not int or not 0 <= now <= 2**53 - 1:
+        raise ValueError("Invalid watchdog clock")
+    outbox = Path(outbox)
+    monitor = heartbeat_status(
+        outbox.with_name(outbox.name + ".monitor.heartbeat.json"),
+        "monitor",
+        now,
+        max_monitor_age,
+    )
+    relay = heartbeat_status(
+        outbox.with_name(outbox.name + ".relay.heartbeat.json"), "relay", now, max_relay_age
+    )
+    try:
+        with locked_state(outbox) as (_, data):
+            validate_outbox(data)
+        if any(event["observed_at_epoch"] > now for event in data["pending"]):
+            raise ValueError("Future alert event")
+        handoff = handoff_summary(data["pending"], now, max_pending_age)
+    except (OSError, ValueError):
+        handoff = {"status": "unavailable", "pending_count": None, "oldest_pending_seconds": None}
+    failed = (
+        monitor["status"] != "fresh"
+        or relay["status"] != "fresh"
+        or handoff["status"] in ("overdue", "unavailable")
+    )
+    delivery = None
+    if (
+        required_delivery_kind is not None
+        or max_delivery_age is not None
+        or delivery_binding is not None
+    ):
+        delivery = inspect_delivery(
+            outbox, required_delivery_kind, now, max_delivery_age, expected_binding=delivery_binding
+        )
+        failed = failed or delivery["status"] != "observed"
+    attention = monitor["exit_code"] == 1 or relay["exit_code"] == 1 or handoff["pending_count"]
+    return {
+        "status": "unavailable" if failed else "attention" if attention else "healthy",
+        "monitor": monitor,
+        "relay": relay,
+        "handoff": handoff,
+        **({"delivery_evidence": delivery} if delivery is not None else {}),
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--outbox-file", required=True)
+    parser.add_argument("--max-monitor-age-seconds", type=int, required=True)
+    parser.add_argument("--max-relay-age-seconds", type=int, required=True)
+    parser.add_argument("--max-pending-age-seconds", type=int, required=True)
+    parser.add_argument("--required-delivery-kind", choices=("local", "https"))
+    parser.add_argument("--max-delivery-age-seconds", type=int)
+    parser.add_argument("--expected-delivery-url-file")
+    parser.add_argument("--delivery-binding-key-file")
+    parser.add_argument("--history-file")
+    parser.add_argument("--history-scope", choices=("synthetic", "operator_supplied"))
+    parser.add_argument("--history-start-epoch", type=int)
+    parser.add_argument("--history-end-epoch", type=int)
+    parser.add_argument("--history-interval-seconds", type=int)
+    args = parser.parse_args(argv)
+    if (args.required_delivery_kind is None) != (args.max_delivery_age_seconds is None):
+        parser.error("Required delivery evidence needs both kind and maximum age")
+    binding_files = (args.expected_delivery_url_file, args.delivery_binding_key_file)
+    if any(binding_files) and (not all(binding_files) or args.required_delivery_kind != "https"):
+        parser.error("Bound receiver evidence needs both private files and required HTTPS kind")
+    fields = (
+        args.history_scope,
+        args.history_start_epoch,
+        args.history_end_epoch,
+        args.history_interval_seconds,
+    )
+    if (args.history_file and any(value is None for value in fields)) or (
+        not args.history_file and any(value is not None for value in fields)
+    ):
+        parser.error("History recording requires a file and complete observation window")
+    try:
+        now = int(time.time())
+        if args.history_file:
+            outbox = Path(args.outbox_file)
+            protected = [
+                outbox,
+                evidence_path(outbox),
+                outbox.with_name(outbox.name + ".retry.json"),
+                outbox.with_name(outbox.name + ".relay.lock"),
+                outbox.with_name(outbox.name + ".monitor.heartbeat.json"),
+                outbox.with_name(outbox.name + ".relay.heartbeat.json"),
+            ]
+            protected += [path.with_name(path.name + ".lock") for path in protected]
+            protected += [Path(path) for path in binding_files if path is not None]
+            if Path(args.history_file).resolve() in {path.resolve() for path in protected}:
+                raise ValueError("History must not replace scheduler evidence")
+            window = schedule(*fields)
+        result = inspect(
+            args.outbox_file,
+            max_monitor_age=args.max_monitor_age_seconds,
+            max_relay_age=args.max_relay_age_seconds,
+            max_pending_age=args.max_pending_age_seconds,
+            now=now,
+            required_delivery_kind=args.required_delivery_kind,
+            max_delivery_age=args.max_delivery_age_seconds,
+            delivery_binding=(
+                expected_receiver_binding(*binding_files) if all(binding_files) else None
+            ),
+        )
+        if args.history_file:
+            record(args.history_file, window, now, result["status"])
+    except (OSError, ValueError):
+        print(json.dumps({"status": "unavailable"}))
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return {"healthy": 0, "attention": 1, "unavailable": 2}[result["status"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,222 @@
+import json
+
+import pytest
+
+from scripts import check_operations as monitor
+from scripts.relay_alerts import LocalReceiptSink, relay_with_retry
+from scripts.watch_operations import inspect, main
+
+
+def snapshot(*codes):
+    return {
+        "status": "attention" if codes else "healthy",
+        "alerts": [
+            {"code": code, "severity": "warning", "message": "Synthetic", "action": "Inspect"}
+            for code in codes
+        ],
+    }
+
+
+def check(path, now=1000):
+    return inspect(path, max_monitor_age=60, max_relay_age=60, max_pending_age=90, now=now)
+
+
+def test_missing_empty_and_stalled_scheduler_are_distinct(tmp_path, monkeypatch):
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    outbox = tmp_path / "outbox.json"
+    assert check(outbox)["status"] == "unavailable"
+    monitor.update_outbox(outbox, snapshot())
+    monitor.record_heartbeat(outbox, "monitor", 0, now=1000)
+    assert check(outbox)["relay"]["status"] == "unavailable"
+    relay_with_retry(outbox, lambda event: None, now=lambda: 1000, record_completion=True)
+    assert check(outbox)["status"] == "healthy"
+    assert check(outbox, 1060)["status"] == "healthy"
+    assert check(outbox, 1061)["monitor"]["status"] == "stale"
+    assert check(outbox, 1061)["relay"]["status"] == "stale"
+
+
+def test_real_monitor_and_relay_publish_completion(tmp_path, monkeypatch, capsys):
+    outbox = tmp_path / "outbox.json"
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+
+    def unavailable():
+        raise RuntimeError("sensitive diagnostic")
+
+    monkeypatch.setattr(monitor, "SessionLocal", unavailable)
+    assert monitor.main(["--outbox-file", str(outbox), "--record-heartbeat"]) == 2
+    assert check(outbox)["monitor"]["status"] == "failed"
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+    result = relay_with_retry(
+        outbox, LocalReceiptSink(receipts), now=lambda: 1000, record_completion=True
+    )
+    assert result["pending_count"] == 0
+    assert check(outbox)["relay"]["status"] == "fresh"
+    assert check(outbox)["status"] == "unavailable"
+    assert "sensitive diagnostic" not in capsys.readouterr().out
+
+
+def test_older_unacknowledged_events_escalate_even_with_fresh_schedulers(tmp_path, monkeypatch):
+    monkeypatch.setattr(monitor.time, "time", lambda: 900)
+    outbox = tmp_path / "outbox.json"
+    pending = monitor.update_outbox(outbox, snapshot("orders_overdue"))
+    monitor.record_heartbeat(outbox, "monitor", 1, now=1000)
+    monitor.record_heartbeat(outbox, "relay", 1, now=1000)
+    report = check(outbox)
+    assert report["status"] == "unavailable"
+    assert report["handoff"]["status"] == "overdue"
+    assert pending[0]["event_id"] not in json.dumps(report)
+    assert monitor.update_outbox(outbox) == pending
+
+
+def test_clock_rollback_future_and_corrupt_heartbeat_fail_closed(tmp_path):
+    outbox = tmp_path / "outbox.json"
+    monitor.update_outbox(outbox, snapshot())
+    monitor.record_heartbeat(outbox, "monitor", 0, now=1001)
+    assert check(outbox)["monitor"]["status"] == "unavailable"
+    with pytest.raises(ValueError, match="rollback"):
+        monitor.record_heartbeat(outbox, "monitor", 0, now=1000)
+    path = tmp_path / "outbox.json.monitor.heartbeat.json"
+    path.write_text('{"version":1,"version":1}')
+    assert check(outbox, 1001)["monitor"]["status"] == "unavailable"
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_manual_ack_and_listing_cannot_refresh_monitor(tmp_path, capsys):
+    path = tmp_path / "outbox.json"
+    for command in (["--list-pending"], ["--ack-event", "a" * 32]):
+        with pytest.raises(SystemExit) as exc:
+            monitor.main(["--outbox-file", str(path), "--record-heartbeat", *command])
+        assert exc.value.code == 2
+    assert not (tmp_path / "outbox.json.monitor.heartbeat.json").exists()
+    assert (
+        main(
+            [
+                "--outbox-file",
+                str(path),
+                "--max-monitor-age-seconds",
+                "60",
+                "--max-relay-age-seconds",
+                "60",
+                "--max-pending-age-seconds",
+                "90",
+            ]
+        )
+        == 2
+    )
+    assert json.loads(capsys.readouterr().out)["status"] == "unavailable"
+
+
+def test_delivery_observation_distinguishes_idle_local_and_https(tmp_path, monkeypatch):
+    from scripts.delivery_evidence import evidence_path
+
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    path = tmp_path / "outbox.json"
+    monitor.update_outbox(path, snapshot())
+    monitor.record_heartbeat(path, "monitor", 0, now=1000)
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+    sink = LocalReceiptSink(receipts)
+    relay_with_retry(
+        path, sink, now=lambda: 1000, record_completion=True, record_delivery_evidence=True
+    )
+
+    def required(kind, now=1000):
+        return inspect(
+            path,
+            max_monitor_age=60,
+            max_relay_age=60,
+            max_pending_age=90,
+            required_delivery_kind=kind,
+            max_delivery_age=60,
+            now=now,
+        )
+
+    assert check(path)["status"] == "healthy"
+    assert required("local")["delivery_evidence"]["status"] == "unobserved"
+    assert required("local")["status"] == "unavailable"
+    monitor.update_outbox(path, snapshot("orders_overdue"))
+    relay_with_retry(
+        path, sink, now=lambda: 1000, record_completion=True, record_delivery_evidence=True
+    )
+    assert required("local")["delivery_evidence"]["status"] == "observed"
+    assert required("https")["delivery_evidence"]["status"] == "unobserved"
+    before = evidence_path(path).read_bytes()
+    relay_with_retry(
+        path, sink, now=lambda: 1061, record_completion=True, record_delivery_evidence=True
+    )
+    assert evidence_path(path).read_bytes() == before
+    assert required("local", 1061)["delivery_evidence"]["status"] == "stale"
+    assert evidence_path(path).stat().st_mode & 0o777 == 0o600
+
+
+def test_failed_delivery_evidence_publication_keeps_head(tmp_path, monkeypatch):
+    from scripts import relay_alerts
+    from scripts.delivery_evidence import evidence_path
+
+    path = tmp_path / "outbox.json"
+    events = monitor.update_outbox(path, snapshot("orders_overdue"))
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+
+    def unavailable(*args):
+        raise OSError("private state diagnostic")
+
+    monkeypatch.setattr(relay_alerts, "record_delivery", unavailable)
+    with pytest.raises(OSError):
+        relay_with_retry(
+            path,
+            LocalReceiptSink(receipts),
+            now=lambda: 1000,
+            record_delivery_evidence=True,
+        )
+    assert monitor.update_outbox(path) == events
+    assert not evidence_path(path).exists()
+    assert len(list(receipts.glob("*.json"))) == 1
+
+
+def test_watchdog_requires_matching_private_receiver_binding(tmp_path, monkeypatch, capsys):
+    from scripts import delivery_evidence
+
+    path = tmp_path / "outbox.json"
+    url_file = tmp_path / "approved-url"
+    key_file = tmp_path / "binding-key"
+    key = b"b" * 32
+    url = "https://receiver.example.test/alerts"
+    url_file.write_text(url + "\n")
+    key_file.write_bytes(key)
+    for private in (url_file, key_file):
+        private.chmod(0o600)
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    monitor.update_outbox(path, snapshot())
+    monitor.record_heartbeat(path, "monitor", 0, now=1000)
+    monitor.record_heartbeat(path, "relay", 0, now=1000)
+    delivery_evidence.record(path, "https", 1000)
+    args = [
+        "--outbox-file",
+        str(path),
+        "--max-monitor-age-seconds",
+        "60",
+        "--max-relay-age-seconds",
+        "60",
+        "--max-pending-age-seconds",
+        "90",
+        "--required-delivery-kind",
+        "https",
+        "--max-delivery-age-seconds",
+        "60",
+        "--expected-delivery-url-file",
+        str(url_file),
+        "--delivery-binding-key-file",
+        str(key_file),
+    ]
+    assert main(args) == 2
+    binding = delivery_evidence.receiver_binding(key, delivery_evidence.https_endpoint(url))
+    delivery_evidence.record(path, "https", 1000, binding=binding)
+    assert main(args) == 0
+    url_file.write_text(url + "-changed")
+    assert main(args) == 2
+    key_file.chmod(0o644)
+    assert main(args) == 2
+    output = capsys.readouterr().out
+    assert url not in output and binding not in output

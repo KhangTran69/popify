@@ -13,10 +13,13 @@ ALERT_NAMES = [
     "PopifyApiDown",
     "PopifyApiScrapeMissing",
     "PopifyHttp5xxRatioHigh",
+    "PopifyAdmissionCapacityRejected",
     "PopifyQueueWaitP95High",
+    "PopifyQueueTimingInvalid",
     "PopifyWebhookAcknowledgmentP95High",
     "PopifyDatabaseMetricsUnavailable",
     "PopifyEligibleQueueOverdue",
+    "PopifyQueueTimestampInvalid",
     "PopifyWorkerAttention",
     "PopifyRecoveryAttention",
     "PopifyQueueExhausted",
@@ -39,10 +42,23 @@ EXPECTED_RULES = {
         "for": "10m",
         "severity": "warning",
     },
+    "PopifyAdmissionCapacityRejected": {
+        "expr": 'increase(popify_admission_rejections_total{job="popify-api",reason=~"login_capacity|mutation_capacity"}[5m]) > 0',
+        "for": "1m",
+        "severity": "warning",
+    },
     "PopifyQueueWaitP95High": {
-        "expr": "histogram_quantile(0.95, sum(rate(commerceops_queue_wait_seconds_bucket[10m])) by (le, kind)) > 120",
+        "expr": (
+            'round(sum by (kind) (rate(commerceops_queue_wait_seconds_bucket{job="popify-api",le="120"}[10m])) '
+            '/ sum by (kind) (rate(commerceops_queue_wait_seconds_count{job="popify-api"}[10m])), 1e-9) < 0.95'
+        ),
         "for": "10m",
         "severity": "critical",
+    },
+    "PopifyQueueTimingInvalid": {
+        "expr": 'increase(popify_invalid_queue_wait_samples_total{job="popify-api"}[10m]) > 0',
+        "for": "1m",
+        "severity": "warning",
     },
     "PopifyWebhookAcknowledgmentP95High": {
         "expr": (
@@ -59,6 +75,11 @@ EXPECTED_RULES = {
     },
     "PopifyEligibleQueueOverdue": {
         "expr": 'popify_queue_oldest_due_seconds{job="popify-api"} >= 120',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyQueueTimestampInvalid": {
+        "expr": 'popify_queue_invalid_timestamp_items{job="popify-api"} > 0',
         "for": "1m",
         "severity": "warning",
     },

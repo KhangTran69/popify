@@ -1,5 +1,6 @@
 """Minimal thread-safe Prometheus exposition without external dependencies."""
 
+import math
 import threading
 import time
 
@@ -10,11 +11,26 @@ QUEUE_WAIT_BUCKETS = (1, 5, 15, 30, 60, 120, 300, 600)
 _queue_wait_buckets: dict[tuple[str, float], int] = {}
 _queue_wait_sums: dict[str, float] = {}
 _queue_wait_counts: dict[str, int] = {}
+_invalid_queue_waits = dict.fromkeys(("orders", "support", "other"), 0)
+_admission_rejections = dict.fromkeys(
+    (
+        (kind, reason)
+        for kind in ("login", "orders", "support", "worker", "other")
+        for reason in (
+            "login_capacity",
+            "mutation_capacity",
+            "invalid_length",
+            "body_size",
+            "body_timeout",
+        )
+    ),
+    0,
+)
 WEBHOOK_ACK_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
 _webhook_ack_buckets = dict.fromkeys(WEBHOOK_ACK_BUCKETS, 0)
 _webhook_ack_sum = 0.0
 _webhook_ack_count = 0
-_started_at = time.time()
+_started_at = time.monotonic()
 _HTTP_METHODS = frozenset(
     {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
 )
@@ -44,10 +60,20 @@ def observe_duration(name: str, seconds: float, **labels: str) -> None:
     inc_counter(name + "_seconds_count", 1.0, **labels)
 
 
+def record_admission_rejection(kind: str, reason: str) -> None:
+    """Fixed labels only; admission failure never contributes an acknowledgment sample."""
+    with _lock:
+        if (kind, reason) in _admission_rejections:
+            _admission_rejections[(kind, reason)] += 1
+
+
 def record_queue_wait(kind: str, seconds: float) -> None:
     """Record one queue wait observation (first attempts only) for the histogram."""
-    seconds = max(0.0, seconds)
     with _lock:
+        if not math.isfinite(seconds) or seconds < 0:
+            label = kind if kind in ("orders", "support") else "other"
+            _invalid_queue_waits[label] += 1
+            return
         for bound in QUEUE_WAIT_BUCKETS:
             if seconds <= bound:
                 key = (kind, bound)
@@ -81,6 +107,8 @@ def render() -> str:
         queue_wait_buckets = dict(_queue_wait_buckets)
         queue_wait_sums = dict(_queue_wait_sums)
         queue_wait_counts = dict(_queue_wait_counts)
+        invalid_queue_waits = dict(_invalid_queue_waits)
+        admission_rejections = dict(_admission_rejections)
         webhook_ack_buckets = dict(_webhook_ack_buckets)
         webhook_ack_count = _webhook_ack_count
         webhook_ack_sum = _webhook_ack_sum
@@ -110,6 +138,14 @@ def render() -> str:
                 f"{queue_wait_sums.get(kind, 0.0):g}"
             )
             lines.append(f'commerceops_queue_wait_seconds_count{{kind="{kind}"}} {count:g}')
+    lines.append("# TYPE popify_invalid_queue_wait_samples_total counter")
+    for kind, count in sorted(invalid_queue_waits.items()):
+        lines.append(f'popify_invalid_queue_wait_samples_total{{kind="{kind}"}} {count}')
+    lines.append("# TYPE popify_admission_rejections_total counter")
+    for (kind, reason), count in sorted(admission_rejections.items()):
+        lines.append(
+            f'popify_admission_rejections_total{{kind="{kind}",reason="{reason}"}} {count}'
+        )
     ack_metric = "popify_shopify_webhook_acknowledgment_seconds"
     lines.append(f"# TYPE {ack_metric} histogram")
     for upper_bound, cumulative_count in webhook_ack_buckets.items():
@@ -118,7 +154,7 @@ def render() -> str:
     lines.append(f"{ack_metric}_sum {webhook_ack_sum:.9f}")
     lines.append(f"{ack_metric}_count {webhook_ack_count}")
     lines.append("# TYPE commerceops_process_uptime_seconds gauge")
-    lines.append(f"commerceops_process_uptime_seconds {time.time() - _started_at:.3f}")
+    lines.append(f"commerceops_process_uptime_seconds {time.monotonic() - _started_at:.3f}")
     return "\n".join(lines) + "\n"
 
 

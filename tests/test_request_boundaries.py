@@ -326,3 +326,45 @@ def test_legacy_shopify_verifier_export_is_preserved():
 
     assert services.verify_shopify is integrations.verify_shopify
     assert main.verify_shopify is integrations.verify_shopify
+
+
+def test_admission_error_is_accessible_and_does_not_echo_form(boundary_client):
+    from app.metrics import render
+
+    marker = "synthetic-private-form-content"
+    prefix = 'popify_admission_rejections_total{kind="login",reason="body_size"} '
+
+    def count():
+        return int(
+            next(
+                line.removeprefix(prefix)
+                for line in render().splitlines()
+                if line.startswith(prefix)
+            )
+        )
+
+    before = count()
+    response = boundary_client.post(
+        "/login",
+        content=(marker + "x" * FORM_API_BODY_LIMIT).encode(),
+        headers={"Accept": "text/html"},
+    )
+    assert response.status_code == 413
+    assert "text/html" in response.headers["content-type"]
+    assert "Request not accepted" in response.text
+    assert "data-focus-on-load" in response.text
+    assert 'href="/login"' in response.text
+    assert "No form action was processed" in response.text
+    assert marker not in response.text and marker not in render()
+    assert count() == before + 1
+
+
+def test_router_unknown_and_method_errors_use_html_for_operator_only(boundary_client):
+    missing = boundary_client.get("/not-an-operator-route", headers={"Accept": "text/html"})
+    assert missing.status_code == 404
+    assert "text/html" in missing.headers["content-type"]
+    assert "data-focus-on-load" in missing.text
+    wrong_method = boundary_client.get("/api/n8n/process-next", headers={"Accept": "text/html"})
+    assert wrong_method.status_code == 405
+    assert wrong_method.headers["allow"] == "POST"
+    assert wrong_method.json() == {"detail": "Method Not Allowed"}

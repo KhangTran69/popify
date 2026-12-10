@@ -22,6 +22,7 @@ from scripts.archive_custody import (
 )
 from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_chain import load_private, verify_set, write_private
+from scripts.recovery_objectives import evaluate
 
 RECEIPT_LIMIT = 4096
 MAX_EPOCH = 2**53 - 1
@@ -54,6 +55,50 @@ def verify_rehearsal(path, digest, now, maximum_age):
     if age < 0 or age > maximum_age:
         return "unavailable"
     return data["status"]
+
+
+def measured_rehearsal(path, digest, now, maximum_age, *, allow_synthetic=False):
+    """Check the exact-generation chronology and original objectives, not a pass label."""
+    try:
+        path = Path(path)
+        private_dir(path.parent)
+        data = load_private(path, RECEIPT_LIMIT)
+        if (
+            not isinstance(data, dict)
+            or set(data)
+            != {
+                "version",
+                "catalog_sha256",
+                "scope",
+                "last_verified_epoch",
+                "loss_epoch",
+                "restored_epoch",
+                "status",
+            }
+            or type(data["version"]) is not int
+            or data["version"] != 2
+            or data["catalog_sha256"] != digest
+            or data["scope"] not in ("synthetic", "operator_supplied")
+            or (data["scope"] == "synthetic" and not allow_synthetic)
+            or data["status"] not in ("passed", "failed")
+            or not valid_epoch(data["restored_epoch"])
+            or not 0 <= now - data["restored_epoch"] <= maximum_age
+        ):
+            raise ValueError("Invalid measured rehearsal")
+        report = evaluate(
+            scope=data["scope"],
+            last_verified_epoch=data["last_verified_epoch"],
+            loss_epoch=data["loss_epoch"],
+            restored_epoch=data["restored_epoch"],
+        )
+        passed = (
+            data["status"] == "passed"
+            and report["point_age_within_rpo_limit"]
+            and report["duration_within_rto_limit"]
+        )
+        return data["scope"], "passed" if passed else "failed"
+    except (OSError, ValueError):
+        return "unavailable", "unavailable"
 
 
 def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
@@ -117,6 +162,8 @@ def assess(
     require_distinct_device=True,
     keyring=None,
     key_check_budget=900,
+    require_measured_rehearsal=False,
+    allow_synthetic=False,
 ):
     now = int(time.time()) if now is None else now
     if not valid_epoch(now) or not 60 <= maximum_rehearsal_age <= 366 * 86400:
@@ -160,25 +207,33 @@ def assess(
                 status["key_usability"] = "failed"
             else:
                 status["key_usability"] = "verified"
+    if require_measured_rehearsal:
+        scope, outcome = measured_rehearsal(
+            rehearsal, digest, now, maximum_rehearsal_age, allow_synthetic=allow_synthetic
+        )
+        status.setdefault("key_usability", "unavailable")
+        status.update(version=3, rehearsal_scope=scope, rehearsal=outcome)
     return status
 
 
 def validate_receipt(data):
     fields = {"version", "checked_at_epoch", "integrity", "redundancy", "rehearsal"}
-    if isinstance(data, dict) and data.get("version") == 2:
+    if isinstance(data, dict) and data.get("version") in (2, 3):
         fields.add("key_usability")
+    if isinstance(data, dict) and data.get("version") == 3:
+        fields.add("rehearsal_scope")
     if (
         not isinstance(data, dict)
         or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] not in (1, 2)
+        or data["version"] not in (1, 2, 3)
         or not valid_epoch(data["checked_at_epoch"])
         or data["integrity"] not in ("verified", "failed")
         or data["redundancy"] not in ("verified", "failed")
         or data["rehearsal"] not in ("passed", "failed", "unavailable")
         or (data["integrity"] == "failed" and data["redundancy"] == "verified")
         or (
-            data["version"] == 2
+            data["version"] in (2, 3)
             and (
                 data["key_usability"] not in ("verified", "failed", "unavailable")
                 or (data["integrity"] == "failed" and data["key_usability"] != "unavailable")
@@ -186,7 +241,23 @@ def validate_receipt(data):
         )
     ):
         raise ValueError("Invalid recovery health receipt")
+    if data["version"] == 3 and (
+        data["rehearsal_scope"] not in ("synthetic", "operator_supplied", "unavailable")
+        or ((data["rehearsal_scope"] == "unavailable") != (data["rehearsal"] == "unavailable"))
+    ):
+        raise ValueError("Invalid measured PostgreSQL rehearsal scope")
     return data
+
+
+def protect_health_destination(path, *, roots, inputs):
+    """Never publish mutable health output inside protected evidence or over an input."""
+    target = Path(path).resolve()
+    if (
+        target.name == ".lifecycle.lock"
+        or any(target.is_relative_to(Path(root).resolve()) for root in roots if root is not None)
+        or any(target == Path(source).resolve() for source in inputs if source is not None)
+    ):
+        raise ValueError("Health output must be separate from recovery evidence and keys")
 
 
 def publish(
@@ -201,8 +272,11 @@ def publish(
     require_distinct_device=True,
     keyring=None,
     key_check_budget=900,
+    require_measured_rehearsal=False,
+    allow_synthetic=False,
 ):
     path, primary, secondary = Path(path), Path(primary), Path(secondary)
+    protect_health_destination(path, roots=(primary, secondary, keyring), inputs=(rehearsal,))
     private_dir(path.parent)
     # Use the same ordered custody locks as full-stack health and lifecycle
     # changes so verification cannot race cooperative rotation or quarantine.
@@ -225,6 +299,8 @@ def publish(
             require_distinct_device=require_distinct_device,
             keyring=keyring,
             key_check_budget=key_check_budget,
+            require_measured_rehearsal=require_measured_rehearsal,
+            allow_synthetic=allow_synthetic,
         )
         if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
             raise ValueError("Recovery health clock rollback")
@@ -263,6 +339,7 @@ def main(argv=None):
         "--recovery-keyring", help="independent custodian only; never on the API/worker host"
     )
     parser.add_argument("--key-check-budget-seconds", type=int, default=900)
+    parser.add_argument("--require-measured-rehearsal", action="store_true")
     args = parser.parse_args(argv)
     try:
         result = publish(
@@ -274,6 +351,7 @@ def main(argv=None):
             maximum_rehearsal_age=args.max_rehearsal_age_seconds,
             keyring=args.recovery_keyring,
             key_check_budget=args.key_check_budget_seconds,
+            require_measured_rehearsal=args.require_measured_rehearsal,
         )
     except (OSError, ValueError):
         print(
@@ -291,7 +369,11 @@ def main(argv=None):
         "verified",
         "passed",
     )
-    return 0 if healthy and result.get("key_usability", "verified") == "verified" else 2
+    return (
+        0
+        if healthy and (args.recovery_keyring is None or result.get("key_usability") == "verified")
+        else 2
+    )
 
 
 if __name__ == "__main__":

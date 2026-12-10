@@ -16,6 +16,7 @@ from app.models import (
     Order,
     utcnow,
 )
+from app.record_journey import subject_audit_scope
 from app.services import (
     audit,
     create_approval,
@@ -506,19 +507,16 @@ def load_preview_scenario(db, approval_id, reconciliation_page=1, revision_page=
             .limit(20)
         ).all()
         current_reconciliation_history.reverse()
-    events_total = (
-        db.scalar(
-            select(func.count())
-            .select_from(Audit)
-            .where(Audit.correlation_id == case.correlation_id)
-        )
-        or 0
+    event_condition = and_(
+        Audit.correlation_id == case.correlation_id,
+        subject_audit_scope("case", case.id, linked_order_id=order.id if order else None),
     )
+    events_total = db.scalar(select(func.count()).select_from(Audit).where(event_condition)) or 0
     events_pages = max(1, (events_total + 99) // 100)
     audit_page = min(max(1, int(audit_page or 1)), events_pages)
     events = db.scalars(
         select(Audit)
-        .where(Audit.correlation_id == case.correlation_id)
+        .where(event_condition)
         .order_by(Audit.created_at.desc(), Audit.id.desc())
         .offset((audit_page - 1) * 100)
         .limit(100)

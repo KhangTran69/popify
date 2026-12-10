@@ -67,6 +67,7 @@ from app.services import (
     refresh_approval,
 )
 from app.services.approvals import verified_linked_order
+from app.services.reconciliation import reconciliation_field_errors
 from app.templating import templates
 
 router = APIRouter()
@@ -220,6 +221,8 @@ def recovery_workspace(
     actor=Depends(operator),
     db: Session = Depends(get_db),
 ):
+    if not valid_text_fields(q, category):
+        raise HTTPException(422, "Invalid recovery search fields")
     if category and category not in RECOVERY_CATEGORIES:
         raise HTTPException(422, "Unknown recovery category")
     rows, total, page, pages = recovery_page(db, category, q, page)
@@ -325,6 +328,8 @@ def queue_page(
     }
     if section not in configs:
         raise HTTPException(404, "Queue not found")
+    if not valid_text_fields(q, status):
+        raise HTTPException(422, "Invalid queue search fields")
     model, state, fields, options = configs[section]
     # Dynamic model/state pairs defeat static typing; the section whitelist
     # above guarantees each access below matches the configured model.
@@ -441,7 +446,16 @@ def queue_page(
     )
 
 
-def detail_response(kind, record_id, request, actor, db, status_code=200, decision_error=None):
+def detail_response(
+    kind,
+    record_id,
+    request,
+    actor,
+    db,
+    status_code=200,
+    decision_error=None,
+    reconciliation_form=None,
+):
     model = {"order": Order, "case": Case, "approval": Approval, "delivery": Delivery}[kind]
     entity = db.get(model, record_id)
     if not entity:
@@ -672,6 +686,20 @@ def detail_response(kind, record_id, request, actor, db, status_code=200, decisi
         preview_mode=settings.preview_mode,
         retry_due=preview_run_due,
     )
+    if reconciliation_form is not None:
+        current_revision = reconciliation.revision if reconciliation else 0
+        if (
+            not ambiguous_execution
+            or entity.status != "approved"
+            or entity.execution_status
+            not in ("ambiguous", "disputed", "reconciled_completed", "reconciled_not_executed")
+            or reconciliation_form["observed_revision"] != current_revision
+        ):
+            reconciliation_form = {
+                "errors": {},
+                "values": {},
+                "changed": True,
+            }
     return templates.TemplateResponse(
         request,
         "detail.html",
@@ -731,6 +759,7 @@ def detail_response(kind, record_id, request, actor, db, status_code=200, decisi
             "own_action_execution": own_action_execution,
             "record_guidance": guidance,
             "decision_error": decision_error,
+            "reconciliation_form": reconciliation_form or {"errors": {}, "values": {}},
             "scenario_id": scenario_id,
             "refresh_supported": refresh_supported,
             "preview_can_demonstrate_blocked": settings.preview_mode
@@ -917,8 +946,36 @@ def reconcile_approval_route(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    if not valid_text_fields(outcome, explanation, reference):
-        raise HTTPException(422, "Invalid reconciliation fields")
+    valid_text = valid_text_fields(outcome, explanation, reference)
+    errors = reconciliation_field_errors(outcome, explanation, reference)
+    if errors or not valid_text:
+        status = 422 if not valid_text else 409
+        if "text/html" in request.headers.get("accept", ""):
+            values = {
+                name: value
+                for name, value, limit in (
+                    ("outcome", outcome, 40),
+                    ("explanation", explanation, 2000),
+                    ("reference", reference, 240),
+                )
+                if valid_text_fields(value) and len(value) <= limit
+            }
+            return detail_response(
+                "approval",
+                approval_id,
+                request,
+                actor,
+                db,
+                status_code=status,
+                reconciliation_form={
+                    "errors": errors,
+                    "values": values,
+                    "observed_revision": observed_revision,
+                },
+            )
+        if not valid_text:
+            raise HTTPException(422, "Invalid reconciliation fields")
+        raise HTTPException(409, next(iter(errors.values())))
     try:
         reconcile_approval_execution(
             db,

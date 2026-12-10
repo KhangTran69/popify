@@ -7,6 +7,7 @@
     <button class="secondary" type="button" data-refresh-page>Refresh status ↻</button>
   </div>
   {% if decision_error %}<section class="notice error" aria-labelledby="decision-error"><h2 id="decision-error" tabindex="-1" data-focus-on-load>Decision not saved</h2><p>{{ decision_error }}</p><a href="#approval-actions">Review current decision and recovery</a></section>{% endif %}
+  {% if reconciliation_form.changed %}<section class="notice error" aria-labelledby="reconcile-changed"><h2 id="reconcile-changed" tabindex="-1" data-focus-on-load>Reconciliation state changed</h2><p>Your assertion was not saved. Review the current history and choose a new conclusion. The previous form has been cleared.</p><a href="#approval-actions">Review current approval</a></section>{% endif %}
   <section class="notice {{ record_guidance.tone }} record-guidance" aria-labelledby="record-guidance-title">
     <span class="eyebrow">CURRENT STATE · PERSISTED RECORD</span>
     <h2 id="record-guidance-title">{{ record_guidance.state }}</h2>
@@ -159,10 +160,16 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf }}">
                 {% if scenario_id %}<input type="hidden" name="scenario_id" value="{{ scenario_id }}">{% endif %}
                 <input type="hidden" name="observed_revision" value="{{ reconciliation.revision if reconciliation else 0 }}">
+                {% set errors = reconciliation_form.errors %}
+                {% set values = reconciliation_form['values'] %}
+                {% if errors %}<section class="notice error" aria-labelledby="reconcile-errors"><h3 id="reconcile-errors" tabindex="-1" data-focus-on-load>Check your reconciliation</h3><ul>{% for field, label in [('outcome','New operator conclusion'),('explanation','Evidence and explanation'),('reference','Supporting reference')] %}{% if errors.get(field) %}<li><a href="#reconcile-{{ field }}">{{ label }}: {{ errors[field] }}</a></li>{% endif %}{% endfor %}</ul><p>No assertion has been saved.</p></section>{% endif %}
                 <label for="reconcile-outcome">New operator conclusion</label>
-                <select id="reconcile-outcome" name="outcome" required><option value="still_unknown">Still unknown · keep recovery blocked</option><option value="confirmed_completed">Confirmed completed · close recovery</option><option value="confirmed_not_executed">Confirmed not executed · require a fresh approval</option></select>
-                <label for="reconcile-explanation">Evidence and explanation</label><textarea id="reconcile-explanation" name="explanation" minlength="10" maxlength="2000" required aria-describedby="reconcile-help"></textarea>
-                <label for="reconcile-reference">Supporting reference</label><input id="reconcile-reference" name="reference" maxlength="240" aria-describedby="reconcile-help">
+                <select id="reconcile-outcome" name="outcome" required {% if errors.outcome %}aria-invalid="true" aria-describedby="reconcile-outcome-error"{% endif %}><option value="still_unknown" {{ 'selected' if values.get('outcome', 'still_unknown') == 'still_unknown' }}>Still unknown · keep recovery blocked</option><option value="confirmed_completed" {{ 'selected' if values.get('outcome') == 'confirmed_completed' }}>Confirmed completed · close recovery</option><option value="confirmed_not_executed" {{ 'selected' if values.get('outcome') == 'confirmed_not_executed' }}>Confirmed not executed · require a fresh approval</option></select>
+                {% if errors.outcome %}<p class="field-help" id="reconcile-outcome-error">{{ errors.outcome }}</p>{% endif %}
+                <label for="reconcile-explanation">Evidence and explanation</label><textarea id="reconcile-explanation" name="explanation" minlength="10" maxlength="2000" required aria-describedby="reconcile-help{% if errors.explanation %} reconcile-explanation-error{% endif %}" {% if errors.explanation %}aria-invalid="true"{% endif %}>{{ values.get('explanation', '') }}</textarea>
+                {% if errors.explanation %}<p class="field-help" id="reconcile-explanation-error">{{ errors.explanation }}</p>{% endif %}
+                <label for="reconcile-reference">Supporting reference</label><input id="reconcile-reference" name="reference" maxlength="240" aria-describedby="reconcile-help{% if errors.reference %} reconcile-reference-error{% endif %}" {% if errors.reference %}aria-invalid="true"{% endif %} value="{{ values.get('reference', '') }}">
+                {% if errors.reference %}<p class="field-help" id="reconcile-reference-error">{{ errors.reference }}</p>{% endif %}
                 <p id="reconcile-help" class="field-help">A definite conclusion requires a reference. Review the current assertion before resolving conflicting evidence. Repeated old assertions cannot change the current conclusion. New assertions are appended to history; the reference is stored as supplied and is not externally verified.</p>
                 <button>Append reconciliation</button>
               </form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}

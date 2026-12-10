@@ -8,6 +8,7 @@ from sqlalchemy import and_, func, or_, select
 from app.models import Approval, Audit, Case
 from app.outcome import approval_outcome_issue
 from app.services import as_utc
+from app.services.approvals import verified_linked_order
 
 EVENT_COPY = {
     "preview_order_context_attached": (
@@ -102,6 +103,27 @@ def journey_event(event, *, query="", scenario_id=None):
     }
 
 
+def subject_audit_scope(subject_type, subject_id, *, linked_order_id=None):
+    """Restrict correlation lookups to persisted subject relationships."""
+    if subject_type not in ("case", "order"):
+        raise ValueError("Unsupported audit subject")
+    conditions = [
+        and_(Audit.entity_type == subject_type, Audit.entity_id == subject_id),
+        and_(
+            Audit.entity_type == "approval",
+            Audit.entity_id.in_(
+                select(Approval.id).where(
+                    Approval.subject_type == subject_type,
+                    Approval.subject_id == subject_id,
+                )
+            ),
+        ),
+    ]
+    if subject_type == "case" and linked_order_id is not None:
+        conditions.append(and_(Audit.entity_type == "order", Audit.entity_id == linked_order_id))
+    return or_(*conditions)
+
+
 def load_record_journey(
     db,
     kind,
@@ -121,8 +143,21 @@ def load_record_journey(
     conditions = [(Audit.entity_type == kind) & (Audit.entity_id == entity.id)]
     if kind == "approval":
         correlation_id = (entity.supporting_facts or {}).get("correlation_id")
-        if correlation_id:
-            conditions.append(Audit.correlation_id == correlation_id)
+        if correlation_id and entity.subject_type in ("case", "order"):
+            linked_order = None
+            if entity.subject_type == "case":
+                case = db.get(Case, entity.subject_id)
+                linked_order = verified_linked_order(db, case) if case else None
+            conditions.append(
+                and_(
+                    Audit.correlation_id == correlation_id,
+                    subject_audit_scope(
+                        entity.subject_type,
+                        entity.subject_id,
+                        linked_order_id=linked_order.id if linked_order else None,
+                    ),
+                )
+            )
     if kind in ("order", "case"):
         if kind == "order":
             case_ids = select(Case.id).where(Case.order_id == entity.id)

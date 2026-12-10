@@ -17,7 +17,6 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from threading import current_thread, main_thread
-from urllib.parse import urlsplit
 
 from scripts.check_operations import (
     atomic_write,
@@ -25,10 +24,13 @@ from scripts.check_operations import (
     handoff_summary,
     locked_state,
     private_directory,
-    private_regular,
+    read_private_bytes,
+    record_heartbeat,
     strict_json_loads,
     update_outbox,
 )
+from scripts.delivery_evidence import https_endpoint, read_binding_key, receiver_binding
+from scripts.delivery_evidence import record as record_delivery
 
 
 class TemporaryDeliveryError(Exception):
@@ -54,12 +56,13 @@ REMOTE_SEVERITIES = {
     **{
         f"{queue}_{state}": "warning"
         for queue in ("orders", "support", "actions")
-        for state in ("overdue", "exhausted")
+        for state in ("overdue", "exhausted", "invalid_timestamps")
     },
     "human_review_overdue": "warning",
     "started_execution_unresolved": "critical",
     "uncertain_actions": "critical",
     "database_unavailable": "critical",
+    "runtime_grants_unverified": "critical",
     "wal_archive_unavailable": "critical",
     "wal_archive_failed": "critical",
     "wal_archive_stale": "warning",
@@ -73,10 +76,16 @@ REMOTE_SEVERITIES = {
     "stack_redundancy_failed": "critical",
     "stack_rehearsal_failed": "critical",
     "stack_key_unusable": "critical",
+    "recovery_key_check_unavailable": "critical",
+    "stack_key_check_unavailable": "critical",
+    "stack_point_witness_unavailable": "critical",
+    "stack_point_stale": "critical",
     "retention_health_stale": "critical",
     "retention_inventory_failed": "critical",
     "retention_redundancy_failed": "critical",
     "retention_key_referenced": "critical",
+    "audit_health_stale": "critical",
+    "audit_integrity_failed": "critical",
 }
 
 
@@ -137,22 +146,7 @@ class HTTPSReceiptSink:
         if not 1 <= deadline_seconds <= 60:
             raise ValueError("Invalid acknowledgement deadline")
         self.deadline_seconds = deadline_seconds
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.query
-            or parsed.fragment
-            or not parsed.path.startswith("/")
-            or parsed.path.startswith("//")
-            or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in url)
-            or not url.isascii()
-            or parsed.port == 0
-        ):
-            raise ValueError("Require an approved HTTPS receiver URL without credentials or query")
-        self.host, self.port, self.path = parsed.hostname, parsed.port or 443, parsed.path
+        self.host, self.port, self.path = https_endpoint(url)
         if not isinstance(token, str) or not re.fullmatch(
             r"[A-Za-z0-9._~+/-]{16,512}={0,2}", token
         ):
@@ -212,7 +206,10 @@ class HTTPSReceiptSink:
             ):
                 raise BlockedDeliveryError("Invalid receipt size")
             try:
-                receipt = strict_json_loads(response.read(int(length)))
+                raw = response.read(int(length))
+                if len(raw) != int(length):
+                    raise TemporaryDeliveryError("Incomplete receiver receipt")
+                receipt = strict_json_loads(raw)
             except (UnicodeError, ValueError):
                 raise BlockedDeliveryError("Invalid receipt") from None
             if receipt != {"event_id": event_id, "sha256": digest}:
@@ -230,11 +227,7 @@ def read_receiver_token(path):
     private_directory(path.parent)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
-        info = private_regular(fd)
-        if not 1 <= info.st_size <= 1024:
-            raise ValueError("Invalid credential file size")
-        with os.fdopen(fd, "r", encoding="ascii", closefd=False) as source:
-            return source.read(1025).rstrip("\r\n")
+        return read_private_bytes(fd, 1024).decode("ascii").rstrip("\r\n")
     finally:
         os.close(fd)
 
@@ -267,10 +260,14 @@ class LocalReceiptSink:
                 # Replay is accepted only for the same immutable receipt.
                 fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                 try:
-                    private_regular(fd)
-                    with os.fdopen(fd, "rb", closefd=False) as existing:
-                        if existing.read(len(data) + 1) != data:
-                            raise ValueError("Conflicting receipt")
+                    # A crash after no-clobber link publication can leave a
+                    # temporary hardlink. Preserve identical durable receipts.
+                    try:
+                        existing = read_private_bytes(fd, 16384, single_link=False)
+                    except ValueError:
+                        raise ValueError("Conflicting receipt") from None
+                    if existing != data:
+                        raise ValueError("Conflicting receipt")
                     os.fsync(fd)
                 finally:
                     os.close(fd)
@@ -326,7 +323,16 @@ def retry_record(previous):
 
 
 def relay_with_retry(
-    outbox, sink, *, limit=10, retry_blocked=False, now=None, max_unacknowledged_seconds=900
+    outbox,
+    sink,
+    *,
+    limit=10,
+    retry_blocked=False,
+    now=None,
+    max_unacknowledged_seconds=900,
+    record_completion=False,
+    record_delivery_evidence=False,
+    delivery_binding_key=None,
 ):
     """Persist the retry before attempting delivery; never advance past a failed head.
 
@@ -338,6 +344,19 @@ def relay_with_retry(
     if not 60 <= max_unacknowledged_seconds <= 86400:
         raise ValueError("Invalid escalation threshold")
     clock = now if now is not None else time.time
+    kind = None
+    if record_delivery_evidence:
+        if isinstance(sink, HTTPSReceiptSink):
+            kind = "https"
+        elif isinstance(sink, LocalReceiptSink):
+            kind = "local"
+        else:
+            raise ValueError("Delivery evidence requires an actual receipt sink")
+    binding = None
+    if delivery_binding_key is not None:
+        if kind != "https":
+            raise ValueError("Receiver binding requires recorded HTTPS delivery")
+        binding = receiver_binding(delivery_binding_key, (sink.host, sink.port, sink.path))
     path = Path(outbox)
     retry_path = path.with_name(path.name + ".retry.json")
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
@@ -391,6 +410,13 @@ def relay_with_retry(
                 atomic_write(retry_path, retry)
                 status = "blocked"
                 break
+            if kind is not None:
+                # Persist observation before removing the durable head. Failure
+                # leaves the same immutable event available for idempotent retry.
+                if binding is None:
+                    record_delivery(path, kind, int(clock()))
+                else:
+                    record_delivery(path, kind, int(clock()), binding=binding)
             update_outbox(path, acknowledge=event["event_id"])
             delivered += 1
             retry = {}
@@ -405,7 +431,7 @@ def relay_with_retry(
             status = "pending" if remaining else "clear"
         elif status == "clear":
             status = "pending"
-        return {
+        result = {
             "status": status,
             "delivered": delivered,
             "pending_count": len(remaining),
@@ -413,6 +439,18 @@ def relay_with_retry(
             "next_attempt_epoch": retry.get("next_attempt_epoch"),
             "handoff": handoff_summary(remaining, int(clock()), max_unacknowledged_seconds),
         }
+        if record_completion:
+            record_heartbeat(path, "relay", relay_exit_code(result), now=int(clock()))
+        return result
+
+
+def relay_exit_code(result):
+    if (
+        result["status"] in ("blocked", "temporary_failure")
+        or result["handoff"]["status"] == "overdue"
+    ):
+        return 2
+    return 1 if result["pending_count"] else 0
 
 
 def main(argv=None):
@@ -428,8 +466,13 @@ def main(argv=None):
         "--retry-blocked", action="store_true", help="resume after correcting a blocked receiver"
     )
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--record-heartbeat", action="store_true")
+    parser.add_argument("--record-delivery-evidence", action="store_true")
+    parser.add_argument("--delivery-binding-key-file")
     parser.add_argument("--max-unacknowledged-seconds", type=int, default=900)
     args = parser.parse_args(argv)
+    if args.delivery_binding_key_file and not (args.https_url and args.record_delivery_evidence):
+        parser.error("Receiver binding requires recorded HTTPS delivery")
     limit = args.limit if args.limit is not None else (10 if args.https_url else 100)
     if args.https_url:
         if (
@@ -456,6 +499,13 @@ def main(argv=None):
             limit=limit,
             retry_blocked=args.retry_blocked,
             max_unacknowledged_seconds=args.max_unacknowledged_seconds,
+            record_completion=args.record_heartbeat,
+            record_delivery_evidence=args.record_delivery_evidence,
+            delivery_binding_key=(
+                read_binding_key(args.delivery_binding_key_file)
+                if args.delivery_binding_key_file
+                else None
+            ),
         )
     except (OSError, ValueError):
         print(
@@ -468,12 +518,7 @@ def main(argv=None):
         )
         return 2
     print(json.dumps(result))
-    if (
-        result["status"] in ("blocked", "temporary_failure")
-        or result["handoff"]["status"] == "overdue"
-    ):
-        return 2
-    return 1 if result["pending_count"] else 0
+    return relay_exit_code(result)
 
 
 if __name__ == "__main__":

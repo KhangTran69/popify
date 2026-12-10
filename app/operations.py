@@ -94,18 +94,26 @@ def queue_summary(db):
         eligible_since = case((next_attempt_at > timestamp, next_attempt_at), else_=timestamp)
         # One statement per queue gives a consistent count/age snapshot under
         # PostgreSQL READ COMMITTED, including concurrent enqueue and drain.
-        total, oldest, due_count, oldest_due, exhausted_count, next_due = db.execute(
+        invalid_time = or_(timestamp.is_(None), timestamp > now)
+        counts = db.execute(
             select(
                 func.count().filter(pending),
-                func.min(timestamp).filter(pending),
+                func.min(timestamp).filter(pending, ~invalid_time),
                 func.count().filter(pending, due),
-                func.min(eligible_since).filter(pending, due),
+                func.min(eligible_since).filter(pending, due, ~invalid_time),
                 func.count().filter(exhausted),
                 func.min(next_attempt_at).filter(pending, ~due),
+                func.count().filter(pending, invalid_time),
+                func.count().filter(pending, due, invalid_time),
             ).select_from(model)
         ).one()
+        total, oldest, due_count, oldest_due, exhausted_count, next_due, invalid, invalid_due = (
+            counts
+        )
         result[label] = {
             "queued": total,
+            "invalid_timestamps": invalid,
+            "invalid_due_timestamps": invalid_due,
             "oldest_seconds": max(0, int((now - as_utc(oldest)).total_seconds()))
             if oldest
             else None,
@@ -155,6 +163,7 @@ def operational_snapshot(db, *, preview=False):
     queues = queue_summary(db)
     workers = []
     alerts = []
+    preserve_codes = []
 
     def alert(code, severity, message, action):
         alerts.append({"code": code, "severity": severity, "message": message, "action": action})
@@ -202,6 +211,15 @@ def operational_snapshot(db, *, preview=False):
             )
     for name in ("orders", "support", "actions"):
         queue = queues[name]
+        if queue["invalid_timestamps"]:
+            alert(
+                f"{name}_invalid_timestamps",
+                "warning",
+                f"{name.title()} has pending records with missing or future timestamps.",
+                "Inspect database and application clocks and saved evidence before interpreting wait times.",
+            )
+            if queue["invalid_due_timestamps"]:
+                preserve_codes.append(f"{name}_overdue")
         if (
             queue["oldest_due_seconds"] is not None
             and queue["oldest_due_seconds"] >= QUEUE_AGE_SECONDS
@@ -249,5 +267,6 @@ def operational_snapshot(db, *, preview=False):
         "queues": queues,
         "workers": workers,
         "alerts": alerts,
+        "preserve_codes": preserve_codes,
         "status": "attention" if alerts else "healthy",
     }

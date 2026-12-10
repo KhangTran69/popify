@@ -50,7 +50,6 @@ def create_support_case(
                     {
                         "event": "llm_fallback",
                         "error_type": type(exc).__name__,
-                        "correlation_id": case.correlation_id if case else "support",
                     }
                 )
             )

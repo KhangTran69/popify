@@ -235,3 +235,202 @@ def test_full_stack_health_clock_rollback_and_corruption_preserve_last_receipt(
             now=1101,
             require_distinct_device=False,
         )
+
+
+def test_catalog_bound_point_age_and_synthetic_scope(tmp_path, monkeypatch):
+    primary, second, directory, keyring, digest, rehearsal = make_env(tmp_path)
+    monkeypatch.setattr(stack_health, "verify_stack", lambda *args: {"synthetic": True})
+    monkeypatch.setattr(stack_health, "verify_stack_keys", lambda *args, **kwargs: {})
+    witness = directory / "point.json"
+    store(
+        witness,
+        {
+            "version": 1,
+            "catalog_sha256": digest,
+            "scope": "synthetic",
+            "verified_point_epoch": 1000,
+        },
+    )
+    args = (directory / "status.json", primary, second, digest, rehearsal)
+    options = {
+        "maximum_rehearsal_age": 3600,
+        "now": 87400,
+        "keyring": keyring,
+        "point_witness": witness,
+        "require_distinct_device": False,
+    }
+    unavailable = stack_health.publish(*args, **options)
+    assert unavailable["point_scope"] == "unavailable"
+    data = stack_health.publish(*args, **options, allow_synthetic_point=True)
+    assert data["point_scope"] == "synthetic" and data["point_age_seconds"] == 86400
+    assert digest not in (directory / "status.json").read_text()
+    for now, allowed, expected in (
+        (87400, False, "stack_point_witness_unavailable"),
+        (87400, True, None),
+        (87401, True, "stack_point_stale"),
+    ):
+        snapshot = {"status": "healthy", "alerts": []}
+        check_operations.add_stack_health(
+            snapshot,
+            args[0],
+            60,
+            now,
+            require_point=True,
+            allow_synthetic=allowed,
+        )
+        codes = {item["code"] for item in snapshot["alerts"]}
+        assert codes & {"stack_point_stale", "stack_point_witness_unavailable"} == (
+            {expected} if expected else set()
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"catalog_sha256": "b" * 64},
+        {"verified_point_epoch": 1001},
+        {"verified_point_epoch": True},
+        {"scope": "unknown"},
+        {"unexpected": "private"},
+    ],
+)
+def test_invalid_point_witness_is_unavailable(tmp_path, change):
+    path = tmp_path / "point.json"
+    store(
+        path,
+        {
+            "version": 1,
+            "catalog_sha256": "a" * 64,
+            "scope": "operator_supplied",
+            "verified_point_epoch": 999,
+            **change,
+        },
+    )
+    assert stack_health.read_point_witness(path, "a" * 64, 1000) == ("unavailable", None)
+
+
+def test_required_stack_key_and_point_preserve_known_failure(tmp_path):
+    path = tmp_path / "status.json"
+    result = {
+        "version": 1,
+        "checked_at_epoch": 1000,
+        "integrity": "verified",
+        "redundancy": "verified",
+        "rehearsal": "passed",
+        "key_usability": "unavailable",
+    }
+    store(path, result)
+    snapshot = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(
+        snapshot, path, 60, 1000, require_key=True, require_point=True
+    )
+    assert {item["code"] for item in snapshot["alerts"]} == {
+        "stack_key_check_unavailable",
+        "stack_point_witness_unavailable",
+    }
+    state, _ = check_operations.alert_transitions(
+        {"stack_key_unusable": 990, "stack_point_stale": 990}, snapshot, 1000, 900
+    )
+    assert set(state) == {
+        "stack_key_unusable",
+        "stack_point_stale",
+        "stack_key_check_unavailable",
+        "stack_point_witness_unavailable",
+    }
+    store(
+        path,
+        {
+            **result,
+            "version": 2,
+            "point_scope": "operator_supplied",
+            "point_age_seconds": 10,
+            "key_usability": "verified",
+        },
+    )
+    recovered = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(
+        recovered, path, 60, 1000, require_key=True, require_point=True
+    )
+    state, events = check_operations.alert_transitions(state, recovered, 1000, 900)
+    assert not state and all(item["transition"] == "resolved" for item in events)
+
+
+def test_measured_rehearsal_required_does_not_accept_legacy_or_synthetic(tmp_path, monkeypatch):
+    primary, second, directory, keyring, digest, rehearsal = make_env(tmp_path)
+    monkeypatch.setattr(stack_health, "verify_stack", lambda *args: {"synthetic": True})
+    monkeypatch.setattr(stack_health, "verify_stack_keys", lambda *args, **kwargs: {})
+    path = directory / "status.json"
+    options = {
+        "maximum_rehearsal_age": 60,
+        "now": 1000,
+        "keyring": keyring,
+        "require_distinct_device": False,
+    }
+    args = (path, primary, second, digest, rehearsal)
+    stack_health.publish(*args, **options)
+    legacy = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(legacy, path, 60, 1000, require_measured_rehearsal=True)
+    assert [a["code"] for a in legacy["alerts"]] == ["stack_rehearsal_failed"]
+    store(
+        rehearsal,
+        {
+            "version": 2,
+            "catalog_sha256": digest,
+            "scope": "synthetic",
+            "last_verified_epoch": 900,
+            "loss_epoch": 950,
+            "restored_epoch": 1000,
+            "status": "passed",
+        },
+    )
+    unavailable = stack_health.publish(*args, **options, require_measured_rehearsal=True)
+    assert unavailable["rehearsal_scope"] == "unavailable"
+    verified = stack_health.publish(
+        *args, **options, require_measured_rehearsal=True, allow_synthetic_point=True
+    )
+    assert verified["rehearsal_scope"] == "synthetic" and verified["rehearsal"] == "passed"
+    ordinary = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(ordinary, path, 60, 1000, require_measured_rehearsal=True)
+    assert [a["code"] for a in ordinary["alerts"]] == ["stack_rehearsal_failed"]
+    disposable = {"status": "healthy", "alerts": []}
+    check_operations.add_stack_health(
+        disposable, path, 60, 1000, require_measured_rehearsal=True, allow_synthetic=True
+    )
+    assert not disposable["alerts"]
+    assert digest not in path.read_text()
+
+
+@pytest.mark.parametrize("destination", ["witness", "rehearsal", "copy", "keyring", "alias"])
+def test_stack_health_refuses_output_over_inputs_or_custody(tmp_path, monkeypatch, destination):
+    primary, second, directory, keyring, digest, rehearsal = make_env(tmp_path)
+    witness = directory / "point.json"
+    store(witness, {"synthetic": "preserve"})
+    alias = directory / "alias.json"
+    alias.symlink_to(witness)
+    candidates = {
+        "witness": witness,
+        "rehearsal": rehearsal,
+        "copy": second / "status.json",
+        "keyring": keyring / "status.json",
+        "alias": alias,
+    }
+    before = (witness.read_bytes(), rehearsal.read_bytes())
+    monkeypatch.setattr(
+        stack_health,
+        "verify_stack",
+        lambda *args: pytest.fail("unsafe output reached verification"),
+    )
+    with pytest.raises(ValueError, match="Health output"):
+        stack_health.publish(
+            candidates[destination],
+            primary,
+            second,
+            digest,
+            rehearsal,
+            maximum_rehearsal_age=60,
+            keyring=keyring,
+            point_witness=witness,
+        )
+    assert (witness.read_bytes(), rehearsal.read_bytes()) == before
+    assert alias.is_symlink()
+    assert not list(second.iterdir()) and not list(keyring.iterdir())

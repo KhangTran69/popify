@@ -20,6 +20,7 @@ from app.models import ActionExecution, Approval, Audit, Case
 from app.schema import ledger_is_current
 from app.services import decide_approval, execute_approved, process_support, queue_support
 from scripts.migrate import migrate, migrate_for_startup
+from scripts.verify_audit_checkpoint import verify_audit_checkpoint
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations" / "versions"
 
@@ -453,6 +454,7 @@ def run():
                 )
         verify_audit_append_only(isolated_engines[0])
         verify_audit_append_only(isolated_engines[1])
+        verify_audit_checkpoint(isolated_engines[1])
         concurrent = create_engine(
             settings.database_url, connect_args={"options": f"-csearch_path={schemas[2]}"}
         )

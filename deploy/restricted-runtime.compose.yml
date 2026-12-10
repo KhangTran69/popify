@@ -1,0 +1,10 @@
+# Apply only after the base and private staging files, with a separately approved
+# runtime-only env file. Requires Docker Compose v2.24.4+ for !override.
+services:
+  api:
+    env_file: !override
+      - "${POPIFY_RUNTIME_ENV_FILE:?Set the private runtime-only environment file}"
+    environment:
+      # Override the base owner's URL explicitly; env_file cannot override environment.
+      DATABASE_URL: "${POPIFY_RUNTIME_DATABASE_URL:?Set the runtime-only PostgreSQL URL}"
+      REQUIRE_RESTRICTED_RUNTIME: "true"

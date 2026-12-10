@@ -233,19 +233,22 @@ echo "PASS: PostgreSQL 16 encrypted base and continuous encrypted WAL chain rest
 # the redundant copy, without touching the surviving recovery set.
 mkdir -m 700 "$work/second" "$work/health"
 python3 -m scripts.recovery_chain replicate "$recovered" "$work/second/recovery" --expected-sha256 "$catalog_digest" --confirm-approved-target --confirm-disposable >/dev/null
-python3 - "$recovered" "$work/second/recovery" "$work/health" "$catalog_digest" "$completed" "$duration" <<'PY'
+python3 - "$recovered" "$work/second/recovery" "$work/health" "$catalog_digest" "$completed" "$loss_epoch" "$target_epoch" <<'PY'
 import sys
 from pathlib import Path
 from scripts.recovery_chain import write_private
 from scripts.recovery_health import publish
 primary, secondary, root = map(Path, sys.argv[1:4])
-digest, completed, duration = sys.argv[4], int(sys.argv[5]), int(sys.argv[6])
+digest, completed, loss, point = sys.argv[4], *map(int, sys.argv[5:])
 evidence = root / "rehearsal.json"
-write_private(evidence, {"version": 1, "catalog_sha256": digest, "completed_at_epoch": completed,
-                         "status": "passed", "duration_seconds": duration})
-options = {"maximum_rehearsal_age": 3600, "require_distinct_device": False}
+write_private(evidence, {"version": 2, "catalog_sha256": digest, "scope": "synthetic",
+                         "status": "passed", "restored_epoch": completed,
+                         "loss_epoch": loss, "last_verified_epoch": point})
+options = {"maximum_rehearsal_age": 3600, "require_distinct_device": False,
+           "require_measured_rehearsal": True, "allow_synthetic": True}
 healthy = publish(root / "health.json", primary, secondary, digest, evidence, **options)
 assert (healthy["integrity"], healthy["redundancy"], healthy["rehearsal"]) == ("verified", "verified", "passed")
+assert healthy["rehearsal_scope"] == "synthetic"
 secondary.rename(secondary.with_name("temporarily-unavailable"))
 degraded = publish(root / "health.json", primary, secondary, digest, evidence, **options)
 assert (degraded["integrity"], degraded["redundancy"], degraded["rehearsal"]) == ("verified", "failed", "passed")
@@ -527,6 +530,7 @@ mkdir -m 700 "$work/rotation-offsite" "$work/replacement-only"
 python3 -m scripts.recovery_chain replicate "$rotated" "$work/rotation-offsite/recovery" --expected-sha256 "$rotated_digest" --confirm-approved-target --confirm-disposable >/dev/null
 gpg --homedir "$work/rotation-secret" --batch --pinentry-mode loopback --passphrase '' --export-secret-keys "$new_recipient" |
   gpg --homedir "$work/replacement-only" --batch --import >/dev/null 2>&1
+rotated_loss_epoch=$(date +%s)
 gpgconf --homedir "$work/rotation-secret" --kill gpg-agent || true
 gpgconf --homedir "$old_keyring" --kill gpg-agent || true
 gpgconf --homedir "$work/gnupg" --kill gpg-agent || true
@@ -539,25 +543,31 @@ if gpg --batch --list-secret-keys "$recipient" >/dev/null 2>&1; then
 fi
 rotated_started=$(date +%s)
 restore_selected "$work/rotation-offsite/recovery" "$rotated_digest" "$rotatedvol" "$rotatedtarget" "$work/replacement-wal"
-echo "PASS: independently held replacement key alone restored and promoted complete rotated descendant chain after original synthetic source volumes, keys and ciphertext loss; elapsed_seconds=$(($(date +%s)-rotated_started)); original_selected_target_age_at_source_stop_seconds=$((fork_loss-fork_epoch))"
+rotated_completed=$(date +%s)
+echo "PASS: independently held replacement key alone restored and promoted complete rotated descendant chain after original synthetic source volumes, keys and ciphertext loss; elapsed_seconds=$((rotated_completed-rotated_started)); original_selected_target_age_at_source_stop_seconds=$((fork_loss-fork_epoch))"
+echo "SYNTHETIC POSTGRES RECOVERY OBJECTIVES $(python3 -m scripts.recovery_objectives --scope synthetic --last-verified-epoch "$fork_epoch" --loss-epoch "$rotated_loss_epoch" --restored-epoch "$rotated_completed")"
 # Independent key availability is an actual decrypt-all check, not a list of
 # fingerprints. Verify it after replacement-only full restoration and
 # publish a secret-free failure using the public-only keyring.
 mkdir -m 700 "$work/replacement-second" "$work/replacement-health"
 python3 -m scripts.recovery_chain replicate "$work/rotation-offsite/recovery" "$work/replacement-second/recovery" --expected-sha256 "$rotated_digest" --confirm-approved-target --confirm-disposable >/dev/null
-python3 - "$work/rotation-offsite/recovery" "$work/replacement-second/recovery" "$work/replacement-health" "$rotated_digest" "$GNUPGHOME" "$work/rotation-public" <<'PY'
-import sys, time
+python3 - "$work/rotation-offsite/recovery" "$work/replacement-second/recovery" "$work/replacement-health" "$rotated_digest" "$GNUPGHOME" "$work/rotation-public" "$fork_epoch" "$rotated_loss_epoch" "$rotated_completed" <<'PY'
+import sys
 from pathlib import Path
 from scripts.recovery_chain import write_private
 from scripts.recovery_health import publish
-primary, secondary, health, digest, keyring, public = sys.argv[1:]
+primary, secondary, health, digest, keyring, public = sys.argv[1:7]
+point, loss, completed = map(int, sys.argv[7:])
 root = Path(health)
 evidence = root / "rehearsal.json"
-write_private(evidence, {"version": 1, "catalog_sha256": digest, "completed_at_epoch": int(time.time()),
-                         "status": "passed", "duration_seconds": 0})
-options = {"maximum_rehearsal_age": 3600, "require_distinct_device": False}
+write_private(evidence, {"version": 2, "catalog_sha256": digest, "scope": "synthetic",
+                         "status": "passed", "last_verified_epoch": point,
+                         "loss_epoch": loss, "restored_epoch": completed})
+options = {"maximum_rehearsal_age": 3600, "require_distinct_device": False,
+           "require_measured_rehearsal": True, "allow_synthetic": True}
 verified = publish(root / "health.json", primary, secondary, digest, evidence, keyring=keyring, **options)
 assert verified["key_usability"] == "verified"
+assert verified["rehearsal"] == "passed" and verified["rehearsal_scope"] == "synthetic"
 failed = publish(root / "health.json", primary, secondary, digest, evidence, keyring=public, **options)
 assert failed["key_usability"] == "failed" and failed["integrity"] == "verified"
 print("PASS: actual independent replacement-key decrypt-all health check and public-only key failure detected")

@@ -14,6 +14,7 @@ import os
 import time
 import uuid
 from datetime import timedelta
+from functools import partial
 from itertools import pairwise
 
 import httpx
@@ -23,6 +24,9 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.services import as_utc
+from scripts.arrival_dispatch import MAX_PARALLELISM, execute_arrivals
+from scripts.arrival_plan import arrival_summary, checked_timings, load_plan
+from scripts.arrival_replay import simultaneous_pair, validate_order_pair, validate_support_pair
 from scripts.benchmark import percentile_ms
 
 # orders, order interval, deadline, independent support count and interval.
@@ -34,7 +38,7 @@ PROFILES = {
 }
 
 
-def signed_order(client, key, *, delayed=False):
+def signed_order(client, key, *, delayed=False, duplicate_race=False, replay_timings=None):
     now = utcnow()
     payload = {
         "id": key,
@@ -53,6 +57,13 @@ def signed_order(client, key, *, delayed=False):
         "X-Shopify-Shop-Domain": "demo.myshopify.com",
         "X-Shopify-Topic": "orders/create",
     }
+    if duplicate_race:
+        pair = simultaneous_pair(
+            lambda: client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+        )
+        accepted_ms, duplicate_ms = validate_order_pair(pair)
+        replay_timings.append(duplicate_ms)
+        return accepted_ms
     started = time.monotonic()
     response = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
     latency = (time.monotonic() - started) * 1000
@@ -62,7 +73,7 @@ def signed_order(client, key, *, delayed=False):
     return latency
 
 
-def submit_support(client, key, *, paired):
+def submit_support(client, key, *, paired, duplicate_race=False):
     body = {
         "message": "Where is my order?" if paired else "My item arrived damaged",
         "order_ref": "#" + key if paired else None,
@@ -70,12 +81,17 @@ def submit_support(client, key, *, paired):
         "request_key": key,
     }
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
-    started = time.monotonic()
-    response = client.post("/api/support", json=body, headers=headers)
-    latency = (time.monotonic() - started) * 1000
-    assert response.status_code == 202, response.status_code
-    replay = client.post("/api/support", json=body, headers=headers)
-    assert replay.status_code == 202 and replay.json()["case_id"] == response.json()["case_id"]
+    if duplicate_race:
+        latency = validate_support_pair(
+            simultaneous_pair(lambda: client.post("/api/support", json=body, headers=headers))
+        )
+    else:
+        started = time.monotonic()
+        response = client.post("/api/support", json=body, headers=headers)
+        latency = (time.monotonic() - started) * 1000
+        assert response.status_code == 202, response.status_code
+        replay = client.post("/api/support", json=body, headers=headers)
+        assert replay.status_code == 202 and replay.json()["case_id"] == response.json()["case_id"]
     if not paired:
         conflict = client.post(
             "/api/support", json={**body, "message": "Changed inquiry"}, headers=headers
@@ -87,10 +103,31 @@ def submit_support(client, key, *, paired):
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--confirm-disposable", action="store_true", required=True)
-    parser.add_argument("--profile", choices=PROFILES, default="steady")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--profile", choices=PROFILES)
+    mode.add_argument("--arrival-plan", help="local identifier-free synthetic arrival offsets")
     parser.add_argument("--expect-dispatch", action="store_true")
+    parser.add_argument("--arrival-parallelism", type=int, default=1)
+    parser.add_argument("--duplicate-race", action="store_true")
     args = parser.parse_args()
-    count, interval, deadline, independent_count, independent_interval = PROFILES[args.profile]
+    if not 1 <= args.arrival_parallelism <= MAX_PARALLELISM or (
+        args.arrival_parallelism != 1 and not args.arrival_plan
+    ):
+        parser.error("Concurrent arrivals require a bounded disposable custom plan")
+    if args.duplicate_race and (not args.arrival_plan or args.arrival_parallelism > 2):
+        parser.error("Duplicate races require a disposable plan and at most two arrival tasks")
+    args.profile = "custom" if args.arrival_plan else args.profile or "steady"
+    if args.arrival_plan:
+        try:
+            order_offsets, support_offsets, deadline = load_plan(args.arrival_plan)
+        except (OSError, ValueError):
+            parser.error("Invalid synthetic arrival plan.")
+        count, independent_count = len(order_offsets), len(support_offsets)
+        interval = independent_interval = None
+    else:
+        count, interval, deadline, independent_count, independent_interval = PROFILES[args.profile]
+        order_offsets = tuple(i * interval for i in range(count))
+        support_offsets = tuple(i * independent_interval for i in range(independent_count))
     assert settings.n8n_dispatch_enabled == args.expect_dispatch, "Dispatch mode mismatch"
     assert os.environ.get("POPIFY_ENV") == "development" and settings.llm_mode == "mock"
     assert (
@@ -98,11 +135,26 @@ def run():
         and not settings.shopify_admin_token
         and not settings.openai_api_key
     )
+    if args.arrival_plan:
+        # Accept custom load only against an empty mock fixture with the dedicated
+        # synthetic signing key. Never replay customer records or production traffic.
+        if (
+            settings.shopify_webhook_secret != "synthetic-ci-scheduled-intake-only"
+            or settings.allow_external_ai
+        ):
+            raise RuntimeError("Custom arrivals require the synthetic-only signing fixture")
+        with SessionLocal() as db:
+            for model in (Order, Case, Delivery, Approval, ActionExecution):
+                if db.scalar(select(model.id).limit(1)) is not None:
+                    raise RuntimeError("Custom arrivals require an empty disposable database")
     prefix = "scheduled-" + uuid.uuid4().hex[:12]
     keys = [f"{prefix}-{i}" for i in range(count)]
     independent_keys = [f"{prefix}-independent-{i}" for i in range(independent_count)]
     independent_submitted, independent_wait = set(), {}
     support_ack = []
+    duplicate_ack = []
+    actual_order_offsets, actual_independent_offsets = [], []
+    peak_concurrent_arrivals = 0
     last_support_submission = None
     start = time.monotonic()
     started_at = utcnow()
@@ -117,16 +169,52 @@ def run():
     with httpx.Client(base_url="http://127.0.0.1:8000", timeout=10) as client:
         while time.monotonic() - start < deadline:
             elapsed = time.monotonic() - start
-            for i, key in enumerate(keys):
-                if key not in submitted and elapsed >= i * interval:
-                    ack.append(signed_order(client, key, delayed=(i == 0)))
+            due = [
+                (
+                    "orders",
+                    key,
+                    partial(
+                        signed_order,
+                        client,
+                        key,
+                        delayed=(i == 0),
+                        duplicate_race=args.duplicate_race,
+                        replay_timings=duplicate_ack,
+                    ),
+                )
+                for i, key in enumerate(keys)
+                if key not in submitted and elapsed >= order_offsets[i]
+            ]
+            due.extend(
+                (
+                    "support",
+                    key,
+                    partial(
+                        submit_support,
+                        client,
+                        key,
+                        paired=False,
+                        duplicate_race=args.duplicate_race,
+                    ),
+                )
+                for i, key in enumerate(independent_keys)
+                if key not in independent_submitted and elapsed >= support_offsets[i]
+            )
+            observations, peak = execute_arrivals(
+                [task for _, _, task in due], parallelism=args.arrival_parallelism
+            )
+            peak_concurrent_arrivals = max(peak_concurrent_arrivals, peak)
+            for (kind, key, _), (began, ended, latency) in zip(due, observations, strict=True):
+                if kind == "orders":
+                    actual_order_offsets.append(began - start)
+                    ack.append(latency)
                     submitted.add(key)
-                    last_submission = time.monotonic()
-            for i, key in enumerate(independent_keys):
-                if key not in independent_submitted and elapsed >= i * independent_interval:
-                    support_ack.append(submit_support(client, key, paired=False))
+                    last_submission = max(last_submission or ended, ended)
+                else:
+                    actual_independent_offsets.append(began - start)
+                    support_ack.append(latency)
                     independent_submitted.add(key)
-                    last_support_submission = time.monotonic()
+                    last_support_submission = max(last_support_submission or ended, ended)
             ready_for_support = []
             with SessionLocal() as db:
                 for key in submitted:
@@ -225,7 +313,9 @@ def run():
                             as_utc(events[0].created_at) - as_utc(case.created_at)
                         ).total_seconds()
             for key in ready_for_support:
-                support_ack.append(submit_support(client, key, paired=True))
+                support_ack.append(
+                    submit_support(client, key, paired=True, duplicate_race=args.duplicate_race)
+                )
                 inquiries.add(key)
                 last_support_submission = time.monotonic()
             pending_support = (
@@ -340,6 +430,7 @@ def run():
         assert all(db.get(Approval, i).status == "pending" for i in approval_ids)
 
     def timing(values):
+        values = checked_timings(values)
         return {
             "samples": len(values),
             "p50_seconds": percentile_ms(list(values), 0.5),
@@ -347,6 +438,20 @@ def run():
             "max_seconds": round(max(values), 3),
         }
 
+    checked_timings(ack)
+    checked_timings(support_ack)
+    if args.duplicate_race:
+        assert len(duplicate_ack) == count
+        checked_timings(duplicate_ack)
+    ordered_starts = args.arrival_parallelism == 1
+    arrivals = {
+        "orders": arrival_summary(
+            order_offsets, actual_order_offsets, require_ordered=ordered_starts
+        ),
+        "independent_support": arrival_summary(
+            support_offsets, actual_independent_offsets, require_ordered=ordered_starts
+        ),
+    }
     print(
         "SCHEDULED WORKLOAD "
         + json.dumps(
@@ -359,7 +464,25 @@ def run():
                 "arrival_interval_seconds": interval,
                 "independent_support_cases": len(independent_keys),
                 "independent_support_interval_seconds": independent_interval,
+                **(
+                    {
+                        "order_offsets_seconds": order_offsets,
+                        "independent_support_offsets_seconds": support_offsets,
+                        "deadline_seconds": deadline,
+                    }
+                    if args.arrival_plan
+                    else {}
+                ),
                 "elapsed_seconds": round(elapsed, 3),
+                "arrival_schedule_observations": arrivals,
+                "configured_arrival_parallelism": args.arrival_parallelism,
+                "simultaneous_duplicate_requests": args.duplicate_race,
+                "duplicate_order_ack_ms": (
+                    {"samples": len(duplicate_ack), "p95": percentile_ms(duplicate_ack, 0.95)}
+                    if duplicate_ack
+                    else None
+                ),
+                "peak_concurrent_arrival_tasks": peak_concurrent_arrivals,
                 "combined_completions_per_minute": round(
                     (2 * count + len(independent_keys)) * 60 / elapsed, 3
                 ),
@@ -395,6 +518,8 @@ def run():
             }
         )
     )
+    if args.arrival_parallelism > 1:
+        assert peak_concurrent_arrivals > 1, "Concurrent arrival fixture did not exercise overlap"
     if args.profile == "steady":
         assert percentile_ms(list(order_wait.values()), 0.95) <= 120, (
             "Steady order queue p95 exceeded 120 seconds"

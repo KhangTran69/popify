@@ -330,3 +330,169 @@ def test_health_does_not_publish_during_custody_mutation(tmp_path, monkeypatch):
     assert path.read_bytes() == original
     recovery_health.publish(*args, now=1002, **options)
     assert recovery_health.read_status(path, 1002, 60)["redundancy"] == "verified"
+
+
+def test_required_key_check_distinguishes_legacy_receipt_from_verified(tmp_path):
+    path = tmp_path / "health.json"
+    receipt(path, health_data())
+    initial = snapshot()
+    check_operations.add_recovery_health(initial, path, 60, 1000, require_key=True)
+    assert [item["code"] for item in initial["alerts"]] == ["recovery_key_check_unavailable"]
+    assert "recovery_key_unusable" in initial["preserve_codes"]
+    receipt(path, health_data(version=2, key_usability="verified"))
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, path, 60, 1000, require_key=True)
+    assert not recovered["alerts"]
+
+
+@pytest.mark.parametrize(
+    "point_age,outage,expected",
+    [
+        (86400, 14400, "passed"),
+        (86401, 14400, "failed"),
+        (86400, 14401, "failed"),
+    ],
+)
+def test_measured_rehearsal_enforces_existing_objectives(tmp_path, point_age, outage, expected):
+    path = tmp_path / "rehearsal.json"
+    loss = 100000
+    restored = loss + outage
+    receipt(
+        path,
+        {
+            "version": 2,
+            "catalog_sha256": "a" * 64,
+            "scope": "operator_supplied",
+            "last_verified_epoch": loss - point_age,
+            "loss_epoch": loss,
+            "restored_epoch": restored,
+            "status": "passed",
+        },
+    )
+    assert recovery_health.measured_rehearsal(path, "a" * 64, restored, 60) == (
+        "operator_supplied",
+        expected,
+    )
+    assert recovery_health.measured_rehearsal(path, "b" * 64, restored, 60) == (
+        "unavailable",
+        "unavailable",
+    )
+    assert recovery_health.measured_rehearsal(path, "a" * 64, restored + 61, 60) == (
+        "unavailable",
+        "unavailable",
+    )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"loss_epoch": 1001},
+        {"last_verified_epoch": 1001},
+        {"restored_epoch": True},
+        {"scope": "synthetic"},
+        {"unexpected": "private"},
+        {"version": 1},
+    ],
+)
+def test_measured_rehearsal_refuses_invalid_or_unapproved_scope(tmp_path, changes):
+    path = tmp_path / "rehearsal.json"
+    receipt(
+        path,
+        {
+            "version": 2,
+            "catalog_sha256": "a" * 64,
+            "scope": "operator_supplied",
+            "last_verified_epoch": 900,
+            "loss_epoch": 950,
+            "restored_epoch": 1000,
+            "status": "passed",
+            **changes,
+        },
+    )
+    assert recovery_health.measured_rehearsal(path, "a" * 64, 1000, 60) == (
+        "unavailable",
+        "unavailable",
+    )
+
+
+def test_postgres_required_measured_rehearsal_preserves_scope_and_failure(tmp_path, monkeypatch):
+    primary, secondary = tmp_path / "primary", tmp_path / "secondary"
+    for directory in (primary, secondary):
+        directory.mkdir(mode=0o700)
+    path, rehearsal = tmp_path / "health.json", tmp_path / "rehearsal.json"
+    monkeypatch.setattr(recovery_health, "verify_set", lambda *args: {"synthetic": True})
+    digest = "a" * 64
+    data = {
+        "version": 2,
+        "catalog_sha256": digest,
+        "scope": "synthetic",
+        "last_verified_epoch": 1000,
+        "loss_epoch": 1001,
+        "restored_epoch": 1002,
+        "status": "passed",
+    }
+    receipt(rehearsal, data)
+    args = (path, primary, secondary, digest, rehearsal)
+    options = {
+        "maximum_rehearsal_age": 60,
+        "require_distinct_device": False,
+        "require_measured_rehearsal": True,
+        "now": 1002,
+    }
+    missing = recovery_health.publish(*args, **options)
+    assert missing["rehearsal_scope"] == "unavailable"
+    synthetic = recovery_health.publish(*args, **options, allow_synthetic=True)
+    assert synthetic["rehearsal_scope"] == "synthetic" and synthetic["rehearsal"] == "passed"
+    ordinary = snapshot()
+    check_operations.add_recovery_health(ordinary, path, 60, 1002, require_measured_rehearsal=True)
+    assert [item["code"] for item in ordinary["alerts"]] == ["recovery_rehearsal_failed"]
+    receipt(rehearsal, {**data, "scope": "operator_supplied"})
+    verified = recovery_health.publish(*args, **options)
+    assert verified["version"] == 3 and verified["rehearsal"] == "passed"
+    recovered = snapshot()
+    check_operations.add_recovery_health(recovered, path, 60, 1002, require_measured_rehearsal=True)
+    assert not recovered["alerts"]
+    assert digest not in path.read_text()
+
+
+def test_required_postgres_measured_monitor_rejects_legacy_pass(tmp_path):
+    path = tmp_path / "health.json"
+    receipt(path, health_data())
+    observed = snapshot()
+    check_operations.add_recovery_health(observed, path, 60, 1000, require_measured_rehearsal=True)
+    assert [item["code"] for item in observed["alerts"]] == ["recovery_rehearsal_failed"]
+
+
+@pytest.mark.parametrize("destination", ["primary", "secondary", "keyring", "rehearsal", "lock"])
+def test_health_output_cannot_overlap_recovery_evidence(tmp_path, monkeypatch, destination):
+    primary, secondary, keyring = [tmp_path / name for name in ("primary", "secondary", "keyring")]
+    for directory in (primary, secondary, keyring):
+        directory.mkdir(mode=0o700)
+    rehearsal = tmp_path / "rehearsal.json"
+    receipt(rehearsal, {"synthetic": "preserve"})
+    original = rehearsal.read_bytes()
+    candidates = {
+        "primary": primary / "status.json",
+        "secondary": secondary / "status.json",
+        "keyring": keyring / "status.json",
+        "rehearsal": rehearsal,
+        "lock": tmp_path / ".lifecycle.lock",
+    }
+    monkeypatch.setattr(
+        recovery_health,
+        "verify_set",
+        lambda *args: pytest.fail("unsafe output reached verification"),
+    )
+    with pytest.raises(ValueError, match="Health output"):
+        recovery_health.publish(
+            candidates[destination],
+            primary,
+            secondary,
+            "a" * 64,
+            rehearsal,
+            maximum_rehearsal_age=60,
+            keyring=keyring,
+        )
+    assert rehearsal.read_bytes() == original
+    assert not list(primary.iterdir()) and not list(secondary.iterdir())
+    assert not list(keyring.iterdir())

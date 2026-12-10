@@ -21,9 +21,12 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import SessionLocal, configure_monitor_transaction
 from app.operations import operational_snapshot
-from scripts.archive_custody import validate_json_depth
+from scripts.archive_custody import fingerprint, validate_json_depth
+from scripts.audit_health import read_status as read_audit_health
 from scripts.recovery_health import read_status
+from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.recovery_retention import read_health as read_retention_health
+from scripts.runtime_role import verify_current_runtime_role
 from scripts.stack_health import read_status as read_stack_health
 
 
@@ -68,7 +71,9 @@ RECOVERY_CODES = (
     "recovery_redundancy_failed",
     "recovery_rehearsal_failed",
     "recovery_key_unusable",
+    "recovery_key_check_unavailable",
 )
+AUDIT_CODES = ("audit_health_stale", "audit_integrity_failed")
 WAL_CODES = ("wal_archive_unavailable", "wal_archive_failed", "wal_archive_stale")
 RETENTION_CODES = (
     "retention_health_stale",
@@ -82,6 +87,9 @@ STACK_CODES = (
     "stack_redundancy_failed",
     "stack_rehearsal_failed",
     "stack_key_unusable",
+    "stack_key_check_unavailable",
+    "stack_point_witness_unavailable",
+    "stack_point_stale",
 )
 
 
@@ -161,11 +169,31 @@ def private_directory(path):
         raise ValueError("Use an existing owner-only state directory")
 
 
-def private_regular(fd):
+def private_regular(fd, *, single_link=False):
     info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_mode & 0o077
+        or (single_link and info.st_nlink != 1)
+    ):
         raise ValueError("Use an owner-only regular state file")
     return info
+
+
+def read_private_bytes(fd, maximum, *, single_link=True):
+    """Read a bounded stable private file without following another descriptor."""
+    before = private_regular(fd, single_link=single_link)
+    if not 1 <= before.st_size <= maximum:
+        raise ValueError("Invalid private state file size")
+    with os.fdopen(fd, "rb", closefd=False) as source:
+        raw = source.read(maximum + 1)
+    after = private_regular(fd, single_link=single_link)
+    if len(raw) != before.st_size or len(raw) > maximum:
+        raise ValueError("Private state file changed while reading")
+    if fingerprint(before) != fingerprint(after):
+        raise ValueError("Private state file changed while reading")
+    return raw
 
 
 STATE_LOCK_WAIT_SECONDS = 2
@@ -178,7 +206,7 @@ def exclusive_file_lock(lock_path, *, wait_seconds):
     lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         # Inspect the descriptor before creating a seekable text stream.
-        private_regular(lock_fd)
+        private_regular(lock_fd, single_link=True)
         deadline = time.monotonic() + wait_seconds
         while True:
             try:
@@ -189,6 +217,10 @@ def exclusive_file_lock(lock_path, *, wait_seconds):
                 if remaining <= 0:
                     raise ValueError("Monitor lock is busy") from None
                 time.sleep(min(0.05, remaining))
+        current = private_regular(lock_fd, single_link=True)
+        named = lock_path.lstat()
+        if (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino):
+            raise ValueError("Monitor lock changed while acquiring")
         yield
     finally:
         os.close(lock_fd)
@@ -206,13 +238,9 @@ def locked_state(path):
             previous = None
         else:
             try:
-                info = private_regular(fd)
-                if info.st_size > 512_000:
+                previous = strict_json_loads(read_private_bytes(fd, 512_000))
+                if previous is None:
                     raise ValueError("Invalid monitor state file")
-                with os.fdopen(fd, "r", closefd=False) as source:
-                    previous = strict_json_loads(source.read(512_001))
-                    if previous is None:
-                        raise ValueError("Invalid monitor state file")
             finally:
                 os.close(fd)
         yield path, previous
@@ -360,6 +388,38 @@ def handoff_summary(pending, now, max_unacknowledged_seconds):
     }
 
 
+def record_heartbeat(outbox, component, status, *, now=None):
+    """Publish bounded scheduler completion evidence, independently of alert state."""
+    if component not in ("monitor", "relay") or status not in (0, 1, 2):
+        raise ValueError("Invalid heartbeat component or status")
+    now = int(time.time()) if now is None else now
+    path = Path(outbox).with_name(Path(outbox).name + "." + component + ".heartbeat.json")
+    receipt = {"version": 1, "component": component, "completed_at_epoch": now, "exit_code": status}
+    validate_heartbeat(receipt, component)
+    with locked_state(path) as (target, previous):
+        if previous is not None:
+            validate_heartbeat(previous, component)
+            if now < previous["completed_at_epoch"]:
+                raise ValueError("Heartbeat clock rollback")
+        atomic_write(target, receipt)
+
+
+def validate_heartbeat(data, component):
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"version", "component", "completed_at_epoch", "exit_code"}
+        or type(data["version"]) is not int
+        or data["version"] != 1
+        or data["component"] != component
+        or type(data["completed_at_epoch"]) is not int
+        or not 0 <= data["completed_at_epoch"] <= 2**53 - 1
+        or type(data["exit_code"]) is not int
+        or data["exit_code"] not in (0, 1, 2)
+    ):
+        raise ValueError("Invalid scheduler heartbeat")
+    return data
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -384,11 +444,23 @@ def main(argv=None):
         "--stack-health-file", help="private aggregate full-stack recovery health receipt"
     )
     parser.add_argument("--max-recovery-health-age-seconds", type=int, default=3600)
+    parser.add_argument("--require-runtime-grants", action="store_true")
+    parser.add_argument("--require-anchored-audit-checkpoint", action="store_true")
+    parser.add_argument("--require-recovery-key-check", action="store_true")
+    parser.add_argument("--require-measured-recovery-rehearsal", action="store_true")
+    parser.add_argument("--require-stack-key-check", action="store_true")
+    parser.add_argument("--require-stack-point-witness", action="store_true")
+    parser.add_argument("--require-measured-stack-rehearsal", action="store_true")
+    parser.add_argument("--audit-health-file", help="private aggregate audit comparison receipt")
+    parser.add_argument("--max-audit-health-age-seconds", type=int, default=3600)
     parser.add_argument(
         "--require-wal-archive", action="store_true", help="require active PostgreSQL archive mode"
     )
     parser.add_argument("--max-wal-archive-age-seconds", type=int, default=900)
     parser.add_argument("--repeat-seconds", type=int, default=900)
+    parser.add_argument(
+        "--record-heartbeat", action="store_true", help="record completed scheduled outbox polls"
+    )
     parser.add_argument(
         "--max-unacknowledged-seconds",
         type=int,
@@ -399,12 +471,27 @@ def main(argv=None):
     if (
         not 60 <= args.max_recovery_health_age_seconds <= 86400
         or not 60 <= args.max_wal_archive_age_seconds <= 86400
+        or not 60 <= args.max_audit_health_age_seconds <= 86400
     ):
         parser.error("Recovery and WAL thresholds must be between 60 and 86400 seconds")
+    if (
+        args.require_recovery_key_check or args.require_measured_recovery_rehearsal
+    ) and not args.recovery_health_file:
+        parser.error("Required recovery checks need --recovery-health-file")
+    if (
+        args.require_stack_key_check
+        or args.require_stack_point_witness
+        or args.require_measured_stack_rehearsal
+    ) and not args.stack_health_file:
+        parser.error("Required stack checks need --stack-health-file")
+    if args.require_anchored_audit_checkpoint and not args.audit_health_file:
+        parser.error("Required audit baseline binding needs --audit-health-file")
     if not 60 <= args.repeat_seconds <= 86400:
         parser.error("repeat-seconds must be between 60 and 86400")
     if not 60 <= args.max_unacknowledged_seconds <= 86400:
         parser.error("max-unacknowledged-seconds must be between 60 and 86400")
+    if args.record_heartbeat and (not args.outbox_file or args.list_pending or args.ack_event):
+        parser.error("Heartbeat recording requires a scheduled outbox poll.")
     if args.list_pending:
         if not args.outbox_file:
             parser.error("--list-pending requires --outbox-file")
@@ -454,7 +541,10 @@ def main(argv=None):
     path = Path(state_file)
     try:
         with exclusive_file_lock(path.with_name(path.name + ".poll.lock"), wait_seconds=0):
-            return collect_and_publish(args)
+            result = collect_and_publish(args)
+            if args.record_heartbeat:
+                record_heartbeat(args.outbox_file, "monitor", result)
+            return result
     except (OSError, ValueError):
         print(
             json.dumps(
@@ -523,7 +613,9 @@ def check_wal_archiver(db, snapshot, maximum_age):
         )
 
 
-def add_recovery_health(snapshot, path, maximum_age, now):
+def add_recovery_health(
+    snapshot, path, maximum_age, now, *, require_key=False, require_measured_rehearsal=False
+):
     result = read_status(path, now, maximum_age)
     if result is None:
         preserve_alerts(snapshot, RECOVERY_CODES[1:])
@@ -551,7 +643,9 @@ def add_recovery_health(snapshot, path, maximum_age, now):
             "Independent recovery copy not verified.",
             "Suspend retention and key retirement; verify a separate recovery set.",
         )
-    if result["rehearsal"] != "passed":
+    if result["rehearsal"] != "passed" or (
+        require_measured_rehearsal and result.get("rehearsal_scope") != "operator_supplied"
+    ):
         add_operational_alert(
             snapshot,
             "recovery_rehearsal_failed",
@@ -560,6 +654,7 @@ def add_recovery_health(snapshot, path, maximum_age, now):
             "Run an approved isolated recovery drill and record its actual result.",
         )
     add_key_usability(snapshot, result)
+    add_required_key_check(snapshot, result, "recovery", require_key)
 
 
 def add_key_usability(snapshot, result):
@@ -575,7 +670,58 @@ def add_key_usability(snapshot, result):
         preserve_alerts(snapshot, ("recovery_key_unusable",))
 
 
-def add_stack_health(snapshot, path, maximum_age, now):
+def add_required_key_check(snapshot, result, prefix, required):
+    code = f"{prefix}_key_check_unavailable"
+    if not required:
+        preserve_alerts(snapshot, (code,))
+    elif result.get("key_usability") not in ("verified", "failed"):
+        add_operational_alert(
+            snapshot,
+            code,
+            "critical",
+            "Required independent key verification is unavailable.",
+            "Run the approved key check on the isolated custodian.",
+        )
+
+
+def add_required_stack_point(snapshot, result, now, required, *, allow_synthetic=False):
+    codes = ("stack_point_witness_unavailable", "stack_point_stale")
+    if not required:
+        preserve_alerts(snapshot, codes)
+        return
+    allowed = ("operator_supplied", "synthetic") if allow_synthetic else ("operator_supplied",)
+    if result.get("point_scope") not in allowed or result.get("point_age_seconds") is None:
+        preserve_alerts(snapshot, codes[1:])
+        add_operational_alert(
+            snapshot,
+            codes[0],
+            "critical",
+            "Required catalog-bound PostgreSQL recovery point witness is unavailable.",
+            "Verify the recorded recovery point and independent custody.",
+        )
+        return
+    age = result["point_age_seconds"] + now - result["checked_at_epoch"]
+    if age > RPO_LIMIT_SECONDS:
+        add_operational_alert(
+            snapshot,
+            codes[1],
+            "critical",
+            "Verified PostgreSQL recovery point is older than the 24-hour objective.",
+            "Verify a newer complete recovery generation; preserve existing copies.",
+        )
+
+
+def add_stack_health(
+    snapshot,
+    path,
+    maximum_age,
+    now,
+    *,
+    require_key=False,
+    require_point=False,
+    allow_synthetic=False,
+    require_measured_rehearsal=False,
+):
     result = read_stack_health(path, now, maximum_age)
     if result is None:
         preserve_alerts(snapshot, STACK_CODES[1:])
@@ -603,7 +749,12 @@ def add_stack_health(snapshot, path, maximum_age, now):
             "Independent full-stack survivor is not verified.",
             "Suspend retention and key retirement; verify an intact separate copy.",
         )
-    if result["rehearsal"] != "passed":
+    measured_scopes = (
+        ("operator_supplied", "synthetic") if allow_synthetic else ("operator_supplied",)
+    )
+    if result["rehearsal"] != "passed" or (
+        require_measured_rehearsal and result.get("rehearsal_scope") not in measured_scopes
+    ):
         add_operational_alert(
             snapshot,
             "stack_rehearsal_failed",
@@ -621,6 +772,8 @@ def add_stack_health(snapshot, path, maximum_age, now):
         )
     elif result["key_usability"] != "verified":
         preserve_alerts(snapshot, ("stack_key_unusable",))
+    add_required_key_check(snapshot, result, "stack", require_key)
+    add_required_stack_point(snapshot, result, now, require_point, allow_synthetic=allow_synthetic)
 
 
 def add_retention_health(snapshot, path, maximum_age, now):
@@ -665,6 +818,49 @@ def add_retention_health(snapshot, path, maximum_age, now):
         preserve_alerts(snapshot, ("retention_key_referenced",))
 
 
+def add_audit_health(snapshot, path, maximum_age, now, *, require_anchor=False):
+    receipt = read_audit_health(path, now, maximum_age)
+    if (
+        receipt is None
+        or receipt["status"] == "unavailable"
+        or (
+            require_anchor
+            and receipt["status"] == "verified"
+            and receipt.get("baseline_binding") != "matched"
+        )
+    ):
+        preserve_alerts(snapshot, AUDIT_CODES[1:])
+        add_operational_alert(
+            snapshot,
+            "audit_health_stale",
+            "critical",
+            "Independent audit comparison is unavailable or stale.",
+            "Check the approved custodian schedule and preserve existing checkpoints.",
+        )
+    elif receipt["status"] == "inconsistent":
+        add_operational_alert(
+            snapshot,
+            "audit_integrity_failed",
+            "critical",
+            "Previously observed audit evidence differs from the independent checkpoint.",
+            "Preserve all evidence and request independent security review.",
+        )
+
+
+def check_runtime_grants(db, snapshot):
+    try:
+        with db.begin_nested():
+            verify_current_runtime_role(db.connection())
+    except (SQLAlchemyError, RuntimeError, ValueError):
+        add_operational_alert(
+            snapshot,
+            "runtime_grants_unverified",
+            "critical",
+            "Required restricted database grant verification failed.",
+            "Review the authenticated runtime login and approved grant contract independently.",
+        )
+
+
 def collect_and_publish(args):
     try:
         with SessionLocal() as db:
@@ -685,6 +881,8 @@ def collect_and_publish(args):
                         "Required WAL archive status unavailable.",
                         "Check database connectivity and archive status permissions.",
                     )
+            if args.require_runtime_grants:
+                check_runtime_grants(db, snapshot)
     except Exception:  # noqa: BLE001 - preserve alerts on any unavailable snapshot
         snapshot = {
             "status": "unavailable",
@@ -703,6 +901,8 @@ def collect_and_publish(args):
             args.recovery_health_file,
             args.max_recovery_health_age_seconds,
             int(time.time()),
+            require_key=args.require_recovery_key_check,
+            require_measured_rehearsal=args.require_measured_recovery_rehearsal,
         )
     else:
         preserve_alerts(snapshot, RECOVERY_CODES)
@@ -717,12 +917,30 @@ def collect_and_publish(args):
         preserve_alerts(snapshot, RETENTION_CODES)
     if args.stack_health_file:
         add_stack_health(
-            snapshot, args.stack_health_file, args.max_recovery_health_age_seconds, int(time.time())
+            snapshot,
+            args.stack_health_file,
+            args.max_recovery_health_age_seconds,
+            int(time.time()),
+            require_key=args.require_stack_key_check,
+            require_point=args.require_stack_point_witness,
+            require_measured_rehearsal=args.require_measured_stack_rehearsal,
         )
     else:
         preserve_alerts(snapshot, STACK_CODES)
+    if args.audit_health_file:
+        add_audit_health(
+            snapshot,
+            args.audit_health_file,
+            args.max_audit_health_age_seconds,
+            int(time.time()),
+            require_anchor=args.require_anchored_audit_checkpoint,
+        )
+    else:
+        preserve_alerts(snapshot, AUDIT_CODES)
     if not args.require_wal_archive:
         preserve_alerts(snapshot, WAL_CODES)
+    if not args.require_runtime_grants:
+        preserve_alerts(snapshot, ("runtime_grants_unverified",))
     if args.state_file or args.outbox_file:
         try:
             if args.outbox_file:

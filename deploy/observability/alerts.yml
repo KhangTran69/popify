@@ -22,13 +22,30 @@ groups:
           severity: warning
         annotations:
           summary: More than 5% of API requests returned 5xx for 10 minutes.
+      - alert: PopifyAdmissionCapacityRejected
+        expr: 'increase(popify_admission_rejections_total{job="popify-api",reason=~"login_capacity|mutation_capacity"}[5m]) > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Application admission capacity rejected a request; inspect worker and ingress pressure.
       - alert: PopifyQueueWaitP95High
-        expr: 'histogram_quantile(0.95, sum(rate(commerceops_queue_wait_seconds_bucket[10m])) by (le, kind)) > 120'
+        # Use the exact cumulative bucket at the original 120-second objective.
+        expr: >-
+          round(sum by (kind) (rate(commerceops_queue_wait_seconds_bucket{job="popify-api",le="120"}[10m]))
+          / sum by (kind) (rate(commerceops_queue_wait_seconds_count{job="popify-api"}[10m])), 1e-9) < 0.95
         for: 10m
         labels:
           severity: critical
         annotations:
-          summary: Queue wait p95 exceeds the 120-second objective for 10 minutes.
+          summary: Fewer than 95% of measured queue waits met the 120-second objective.
+      - alert: PopifyQueueTimingInvalid
+        expr: 'increase(popify_invalid_queue_wait_samples_total{job="popify-api"}[10m]) > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Invalid queue timing samples were excluded; investigate clocks before interpreting latency.
       - alert: PopifyWebhookAcknowledgmentP95High
         # Round away binary floating-point noise at the exact 95% boundary.
         expr: >-
@@ -53,6 +70,13 @@ groups:
           severity: warning
         annotations:
           summary: Eligible work remains overdue; inspect the queue and worker activity.
+      - alert: PopifyQueueTimestampInvalid
+        expr: 'popify_queue_invalid_timestamp_items{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Pending work has invalid timestamps; inspect clocks and saved queue evidence.
       - alert: PopifyWorkerAttention
         expr: 'popify_worker_attention{job="popify-api"} > 0'
         for: 1m
