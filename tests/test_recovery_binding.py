@@ -170,22 +170,25 @@ def test_bound_health_command_never_prints_generation_token(tmp_path, monkeypatc
         "generation_binding": "a" * 64,
     }
     monkeypatch.setattr(module, "publish", lambda *args, **kwargs: receipt)
-    assert module.main(
-        [
-            str(tmp_path / "primary"),
-            str(tmp_path / "secondary"),
-            "--expected-sha256",
-            "b" * 64,
-            "--rehearsal-file",
-            str(tmp_path / "rehearsal"),
-            "--status-file",
-            str(tmp_path / "health"),
-            "--max-rehearsal-age-seconds",
-            "60",
-            "--require-measured-rehearsal",
-            "--generation-binding-key-file",
-            str(tmp_path / "key"),
-        ]
-    ) == 0
+    assert (
+        module.main(
+            [
+                str(tmp_path / "primary"),
+                str(tmp_path / "secondary"),
+                "--expected-sha256",
+                "b" * 64,
+                "--rehearsal-file",
+                str(tmp_path / "rehearsal"),
+                "--status-file",
+                str(tmp_path / "health"),
+                "--max-rehearsal-age-seconds",
+                "60",
+                "--require-measured-rehearsal",
+                "--generation-binding-key-file",
+                str(tmp_path / "key"),
+            ]
+        )
+        == 0
+    )
     report = json.loads(capsys.readouterr().out)
     assert report == {key: value for key, value in receipt.items() if key != "generation_binding"}
