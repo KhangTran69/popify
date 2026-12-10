@@ -3,7 +3,8 @@
 from math import ceil
 from typing import Any, cast
 
-from sqlalchemy import String, case, cast as sql_cast, func, literal, or_, select
+from sqlalchemy import String, case, func, literal, or_, select
+from sqlalchemy import cast as sql_cast
 
 from app.config import settings
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, utcnow
