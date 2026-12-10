@@ -3,10 +3,11 @@
 from math import ceil
 from typing import Any, cast
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import String, case, cast as sql_cast, func, literal, or_, select
 
 from app.config import settings
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, utcnow
+from app.reconciliation_guard import inconsistent_confirmation
 from app.services import as_utc
 
 QUEUE_AGE_SECONDS = 120
@@ -145,6 +146,19 @@ def queue_summary(db):
         )
         or 0
     )
+    result["inconsistent_reconciliations"] = (
+        db.scalar(
+            select(func.count())
+            .select_from(Approval)
+            .outerjoin(
+                ActionExecution,
+                ActionExecution.idempotency_key
+                == literal("approval:") + sql_cast(Approval.id, String),
+            )
+            .where(inconsistent_confirmation(ActionExecution, Approval))
+        )
+        or 0
+    )
     invalid_review_time = or_(Approval.created_at.is_(None), Approval.created_at > now)
     pending_count, oldest_pending, invalid_pending = db.execute(
         select(
@@ -265,6 +279,13 @@ def operational_snapshot(db, *, preview=False):
             "critical",
             "A persisted execution has no recorded terminal outcome.",
             "Inspect the original attempt and reconciliation evidence; never redispatch an unknown outcome.",
+        )
+    if queues["inconsistent_reconciliations"]:
+        alert(
+            "reconciliation_integrity_failed",
+            "critical",
+            "Saved reconciliation evidence is missing or inconsistent.",
+            "Preserve the original execution, assertions and audit; escalate to a maintainer.",
         )
     if queues["uncertain_actions"]:
         alert(

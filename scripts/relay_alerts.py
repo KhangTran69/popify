@@ -62,6 +62,7 @@ REMOTE_SEVERITIES = {
     "human_review_invalid_timestamps": "warning",
     "started_execution_unresolved": "critical",
     "uncertain_actions": "critical",
+    "reconciliation_integrity_failed": "critical",
     "database_unavailable": "critical",
     "runtime_grants_unverified": "critical",
     "wal_archive_unavailable": "critical",

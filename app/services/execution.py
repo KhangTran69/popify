@@ -43,7 +43,9 @@ def prior_terminal_execution(db, approval):
     prior = aliased(Approval)
     return db.scalar(
         select(ActionExecution)
-        .join(prior, ActionExecution.idempotency_key == literal("approval:") + cast(prior.id, String))
+        .join(
+            prior, ActionExecution.idempotency_key == literal("approval:") + cast(prior.id, String)
+        )
         .where(
             prior.subject_type == approval.subject_type,
             prior.subject_id == approval.subject_id,

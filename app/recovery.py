@@ -76,7 +76,8 @@ def recovery_union(now=None):
         .select_from(ActionExecution)
         .join(
             prior_revision,
-            ActionExecution.idempotency_key == literal("approval:") + cast(prior_revision.id, String),
+            ActionExecution.idempotency_key
+            == literal("approval:") + cast(prior_revision.id, String),
         )
         .where(
             prior_revision.subject_type == Approval.subject_type,

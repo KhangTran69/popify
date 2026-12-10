@@ -307,6 +307,7 @@ def build_scenario_view(db, scenario):
         "current": current,
         "execution": execution,
         "reconciliation": reconciliation,
+        "outcome_issue": outcome_issue,
         "blocking_approval": blocking_approval,
         "preview_waiting": bool(
             current.next_attempt_at and as_utc(current.next_attempt_at) > utcnow()
@@ -322,6 +323,7 @@ def build_scenario_view(db, scenario):
         "reconciliable": bool(
             execution
             and execution.state == "ambiguous"
+            and not outcome_issue
             and not current.replacement_approval_id
             and current.execution_status
             in ("ambiguous", "disputed", "reconciled_completed", "reconciled_not_executed")

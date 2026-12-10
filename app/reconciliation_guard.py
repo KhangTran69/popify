@@ -47,7 +47,9 @@ def inconsistent_history(execution, approval):
             Audit.correlation_id == row.correlation_id,
             Audit.details["execution_id"].as_integer() == row.action_execution_id,
             Audit.details["outcome"].as_string() == row.outcome,
-            Audit.details["asserted_outcome"].as_string().is_not_distinct_from(row.asserted_outcome),
+            Audit.details["asserted_outcome"]
+            .as_string()
+            .is_not_distinct_from(row.asserted_outcome),
             Audit.details["previous_reconciliation_id"]
             .as_integer()
             .is_not_distinct_from(row.previous_reconciliation_id),
@@ -137,4 +139,17 @@ def valid_confirmation(db, approval):
             )
             .where(Approval.id == approval.id)
         )
+    )
+
+
+def valid_history(db, approval, execution):
+    """Verify existing assertion history under the caller's lifecycle lock."""
+    return not db.scalar(
+        select(inconsistent_history(ActionExecution, Approval))
+        .select_from(Approval)
+        .join(
+            ActionExecution,
+            ActionExecution.idempotency_key == literal("approval:") + cast(Approval.id, String),
+        )
+        .where(Approval.id == approval.id, ActionExecution.id == execution.id)
     )

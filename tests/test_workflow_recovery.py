@@ -719,6 +719,8 @@ def test_stale_reconciliation_correction_requires_new_review():
 @pytest.mark.parametrize("damage", ["missing_audit", "wrong_approval", "gap", "wrong_state"])
 def test_inconsistent_nonexecution_cannot_release_another_action(damage):
     from app.models import Audit
+    from app.observability import render_metrics
+    from app.operations import operational_snapshot
     from app.reconciliation_guard import valid_confirmation
     from app.recovery import recovery_page
     from app.services import prior_terminal_execution
@@ -764,7 +766,22 @@ def test_inconsistent_nonexecution_cannot_release_another_action(damage):
             execution.state = "succeeded"
         db.flush()
         assert not valid_confirmation(db, original)
+        snapshot = operational_snapshot(db)
+        assert snapshot["queues"]["inconsistent_reconciliations"] == 1
+        assert any(alert["code"] == "reconciliation_integrity_failed" for alert in snapshot["alerts"])
+        assert 'popify_recovery_attention_items{kind="inconsistent_reconciliations"} 1.0' in (
+            render_metrics(db)
+        )
         assert prior_terminal_execution(db, alternate).id == execution.id
+        with pytest.raises(ValueError, match="history is inconsistent"):
+            reconcile_approval_execution(
+                db,
+                original_id,
+                "confirmed_completed",
+                "Additional synthetic evidence must not repair corrupted history.",
+                "SYNTH-2871-NEW",
+                "operator",
+            )
         with pytest.raises(ValueError, match="assertion is inconsistent"):
             refresh_approval(db, original_id, "operator")
         execute_approved(db, alternate)

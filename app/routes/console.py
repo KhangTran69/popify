@@ -583,9 +583,7 @@ def detail_response(
         refresh_blocked_by_execution = bool(
             prior_execution
             and prior_execution.state in ("started", "succeeded", "ambiguous")
-            and not (
-                reconciliation_valid and entity.execution_status == "reconciled_not_executed"
-            )
+            and not (reconciliation_valid and entity.execution_status == "reconciled_not_executed")
         )
         refresh_blocked_by_execution = (
             refresh_blocked_by_execution
@@ -751,12 +749,14 @@ def detail_response(
                 "reconciled_completed"
                 if prior_blocking_approval
                 and prior_blocking_approval.execution_status == "reconciled_completed"
+                and valid_confirmation(db, prior_blocking_approval)
                 else prior_blocking_execution.state
                 if prior_blocking_execution
                 else None
             ),
             "refresh_blocked_by_execution": refresh_blocked_by_execution,
             "reconciliation": reconciliation,
+            "reconciliation_valid": reconciliation_valid,
             "previous_reconciliation": previous_reconciliation,
             "reconciliation_history": reconciliation_history,
             "reconciliation_history_total": reconciliation_history_total,

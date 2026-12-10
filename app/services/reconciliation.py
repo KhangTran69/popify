@@ -4,6 +4,7 @@ from sqlalchemy import func, select
 
 from app.models import ActionExecution, ExecutionReconciliation
 from app.privacy import valid_text_fields
+from app.reconciliation_guard import valid_confirmation, valid_history
 from app.services.approvals import lock_approval_lifecycle
 from app.services.common import audit
 
@@ -83,6 +84,10 @@ def reconcile_approval_execution(
         .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
         .limit(1)
     )
+    if not valid_confirmation(db, approval) or (
+        latest and not valid_history(db, approval, execution)
+    ):
+        raise ValueError("The saved reconciliation history is inconsistent; inspect it before appending.")
     asserted_outcome = outcome
     if latest:
         same_request = (
