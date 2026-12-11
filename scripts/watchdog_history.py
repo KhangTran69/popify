@@ -1,10 +1,15 @@
 """Private bounded watchdog observations, not service uptime or SLA evidence."""
 
 import argparse
+import hashlib
+import hmac
 import json
 import time
+from pathlib import Path
 
 from scripts.check_operations import atomic_write, locked_state
+from scripts.delivery_evidence import valid_binding
+from scripts.local_evidence import read_private_bytes
 from scripts.recovery_health import valid_epoch
 
 MAX_OBSERVATIONS = 10000
@@ -26,12 +31,40 @@ def schedule(scope, start, end, interval):
     return {"scope": scope, "start": start, "end": end, "interval": interval}
 
 
+def policy_binding(key_file, window, outbox, policy):
+    """Bind one history to a selected policy without publishing paths or receiver identity."""
+    key = read_private_bytes(key_file, 32)
+    if len(key) != 32:
+        raise ValueError("Require a distinct 32-byte history binding key")
+    payload = {
+        "window": schedule(**window),
+        "source": str(Path(outbox).resolve()),
+        "policy": policy,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return hmac.new(key, b"popify-watchdog-history-policy-v1\0" + encoded, hashlib.sha256).hexdigest()
+
+
+def require_binding(data, expected_binding):
+    if expected_binding is not None and not valid_binding(expected_binding):
+        raise ValueError("Invalid expected history policy")
+    actual = data.get("policy_binding")
+    if (actual is None) != (expected_binding is None) or (
+        actual is not None and not hmac.compare_digest(actual, expected_binding)
+    ):
+        raise ValueError("History does not match selected policy")
+
+
 def validate(data):
+    fields = {"version", "schedule", "observations"}
+    if isinstance(data, dict) and data.get("version") == 2:
+        fields.add("policy_binding")
     if (
         not isinstance(data, dict)
-        or set(data) != {"version", "schedule", "observations"}
+        or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] != 1
+        or data["version"] not in (1, 2)
+        or (data["version"] == 2 and not valid_binding(data["policy_binding"]))
         or not isinstance(data["schedule"], dict)
         or set(data["schedule"]) != {"scope", "start", "end", "interval"}
         or not isinstance(data["observations"], list)
@@ -54,7 +87,7 @@ def validate(data):
     return data
 
 
-def record(path, window, observed_at, status):
+def record(path, window, observed_at, status, *, binding=None):
     window = schedule(**window)
     if (
         not valid_epoch(observed_at)
@@ -65,10 +98,14 @@ def record(path, window, observed_at, status):
     with locked_state(path) as (target, previous):
         if previous is None:
             data = {"version": 1, "schedule": window, "observations": []}
+            if binding is not None:
+                data.update(version=2, policy_binding=binding)
+            validate(data)
         else:
             data = validate(previous)
             if data["schedule"] != window:
                 raise ValueError("Observation window changed")
+        require_binding(data, binding)
         observations = data["observations"]
         if observations:
             last = observations[-1]
@@ -82,8 +119,9 @@ def record(path, window, observed_at, status):
         atomic_write(target, validate(data))
 
 
-def summarize(data, now):
+def summarize(data, now, *, expected_binding=None):
     data = validate(data)
+    require_binding(data, expected_binding)
     window, observations = data["schedule"], data["observations"]
     if (
         not valid_epoch(now)
@@ -115,6 +153,7 @@ def summarize(data, now):
         "observed_completed_slots_by_worst_status": counts,
         "observations_in_open_slot": partial,
         "window_complete": now >= window["end"],
+        "policy_binding_verified": expected_binding is not None,
         "gate_decision": "not_evaluated",
         "interpretation": "Sampled watchdog states only, not elapsed availability or service SLA.",
     }
@@ -123,10 +162,16 @@ def summarize(data, now):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("history_file")
+    parser.add_argument("--expected-policy-file")
     args = parser.parse_args(argv)
     try:
         with locked_state(args.history_file) as (_, data):
-            result = summarize(data, int(time.time()))
+            expected = (
+                read_private_bytes(args.expected_policy_file, 65).decode("ascii").removesuffix("\n")
+                if args.expected_policy_file
+                else None
+            )
+            result = summarize(data, int(time.time()), expected_binding=expected)
     except (OSError, ValueError):
         print(json.dumps({"status": "unavailable"}))
         return 2

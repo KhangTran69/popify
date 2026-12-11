@@ -78,3 +78,11 @@ session-revocation operation, and apply only after explicit authorization.
 Retain the audit events and login failure budgets. Verify a prior cookie
 is denied and a newly authorized sign-in receives the configured policy.
 This does not cancel an already committed mutation or disable an account.
+
+For a policy-bound watchdog history, select the observation window, outbox,
+age limits and required receiver evidence together. Use a separate private
+32-byte history key and independently held expected binding. The watchdog
+rejects changed policy or source rather than mixing it into the old history;
+reporting also requires the selected expectation. Legacy history remains
+explicitly unbound and cannot be upgraded in place. Retain previous windows.
+A matching policy is not evidence of independent ownership or continuous uptime.

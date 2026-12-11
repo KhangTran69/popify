@@ -149,3 +149,8 @@ rate-limit budgets and writes attributable audit events atomically. Managed
 account actions have contextual names and one-time committed feedback;
 manual assistive review and actual approved session-policy changes remain
 separate acceptance conditions.
+
+Watchdog history can optionally bind a selected window to the monitored
+outbox and age/receiver policy, refusing policy drift and unbound summaries
+of bound histories. The actual independent receiver, observation scope,
+operational owners and gate decision remain externally supplied.
