@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.config import canonical_shop_domain, settings
 from app.db import bound_transaction_lock_wait, bound_worker_lock_wait, get_db
 from app.dispatch import notify
+from app.intake_timing import mark
 from app.integrations import reject_json_constant, unique_json_object
 from app.models import Approval, Delivery, utcnow
 from app.privacy import minimized_order_payload, valid_text_fields
@@ -47,7 +48,9 @@ router = APIRouter()
 
 
 async def webhook_body(request: Request):
-    return await request.body()
+    raw = await request.body()
+    mark(request, "body_ready")
+    return raw
 
 
 def reject_ambiguous_shopify_headers(request: Request):
@@ -135,6 +138,7 @@ def shopify_order(
     db: Session = Depends(get_db),
 ):
     # Database operations run in the sync worker pool, not on the ASGI event loop.
+    mark(request, "handler_started")
     reject_ambiguous_shopify_headers(request)
     if not verify_shopify(raw, request.headers.get("x-shopify-hmac-sha256")):
         raise HTTPException(401, "invalid webhook signature")
@@ -172,6 +176,7 @@ def shopify_order(
     ):
         raise HTTPException(422, "Invalid header length")
     shop = shop.lower()
+    mark(request, "validated")
     bound_transaction_lock_wait(db)
     existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
     if existing:
@@ -179,6 +184,7 @@ def shopify_order(
             db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
         )
     validate_event_replay(db, shop, topic, event_id, payload)
+    mark(request, "database_checked")
     delivery = Delivery(
         webhook_id=webhook_id,
         event_id=event_id,
@@ -191,6 +197,7 @@ def shopify_order(
         db.add(delivery)
         db.flush()
         delivery_id = delivery.id
+        mark(request, "flushed")
         audit(
             db,
             "delivery",
@@ -200,6 +207,7 @@ def shopify_order(
             correlation_id=webhook_id,
         )
         db.commit()
+        mark(request, "committed")
     except IntegrityError:
         db.rollback()
         bound_transaction_lock_wait(db)

@@ -687,3 +687,37 @@ def test_delivery_failure_logs_do_not_export_caller_identifier(caplog):
         assert evidence.correlation_id == marker
     assert "delivery_processing_failed" in caplog.text
     assert marker not in caplog.text
+
+
+def test_new_signed_receipt_logs_complete_bounded_phase_timings(monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    logs = []
+    monkeypatch.setattr(main.log, "info", lambda message: logs.append(json.loads(message)))
+    raw = json.dumps({"id": "synthetic-phase-id", "name": "#private-phase-name"}).encode()
+    headers = {
+        "X-Shopify-Hmac-SHA256": sig(raw),
+        "X-Shopify-Webhook-Id": "private-phase-delivery",
+        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+    }
+    response = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+    assert response.status_code == 202
+    assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 200
+    requests = [item for item in logs if item.get("event") == "http_request"]
+    assert len(requests) == 2
+    phases = requests[0]["webhook_phases_ms"]
+    assert set(phases) == {
+        "admission_and_body",
+        "dependency_and_worker_wait",
+        "signature_and_validation",
+        "connection_and_replay_lookup",
+        "delivery_insert",
+        "audit_and_commit",
+        "response_headers",
+    }
+    assert all(value >= 0 for value in phases.values())
+    assert abs(sum(phases.values()) - requests[0]["duration_ms"]) <= 1
+    assert "webhook_phases_ms" not in requests[1]
+    encoded = json.dumps(requests)
+    assert "private-phase" not in encoded and "synthetic-phase-id" not in encoded

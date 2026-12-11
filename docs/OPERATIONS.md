@@ -586,3 +586,15 @@ The approval-page browser scan found a WCAG 2.2 target-size violation on
 the two top toolbar links. Preserve their minimum dimensions and separation
 when the header wraps; the browser regression checks the actual target
 rectangles and retains the full axe, reflow and spacing assertions.
+
+An intermittent overload run observed a 4.53-second first acknowledgment
+inside the API while subsequent acknowledgments were fast. The original
+500 ms p95 assertion remains unchanged, including the first actual receipt.
+ORM mappings are now configured before lifespan readiness, and newly
+committed signed receipts record fixed monotonic stage durations in existing
+private request logs: admission/body, worker/dependency wait, validation,
+connection/replay lookup, insert, audit/commit and response headers. No
+customer fields, delivery IDs or raw signatures are logged by the timing
+projection. Missing/invalid chronology is reported as unavailable, not zero.
+These diagnostics isolate cold-start and runtime causes; do not infer a
+specific cause or resolution from a successful repeat alone.

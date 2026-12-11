@@ -162,3 +162,9 @@ downgrading an existing generation-bound receipt. New catalog generations
 remain possible under independently selected expectations. These local
 engineering controls do not establish actual external receipt delivery,
 independent backup/key custody, or measured operational recovery.
+
+A new overload sample exceeded the original webhook p95 limit inside the API
+(first acknowledgment 4.53 s). The continuation moves ORM mapper setup into
+lifespan and records bounded commit-path phase diagnostics on actual new
+receipts. Preserve the failed observation and verify the unchanged workload;
+no root-cause or deployed capacity acceptance is inferred yet.

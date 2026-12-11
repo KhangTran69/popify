@@ -14,11 +14,13 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
+from sqlalchemy.orm import configure_mappers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings, validate_runtime_configuration
 from app.db import engine
+from app.intake_timing import phase_durations
 from app.integrations import verify_shopify  # noqa: F401 - historical public compatibility export
 from app.metrics import normalized_method, record_request
 from app.routes import accounts, console, demo, health, integrations
@@ -94,6 +96,9 @@ async def lifespan(app):
                 raise RuntimeError(
                     "Cannot verify restricted database runtime login at API startup."
                 ) from None
+    # Resolve ORM mappings before readiness, not on the first signed receipt.
+    # No synthetic receipt, extra write, or workload warm-up is performed.
+    configure_mappers()
     yield
 
 
@@ -267,20 +272,22 @@ async def request_log(request, call_next):
         )
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     route = getattr(request.scope.get("route"), "path", "unmatched")
-    duration_ms = (time.monotonic() - started) * 1000
+    completed = time.monotonic()
+    duration_ms = (completed - started) * 1000
     record_request(request.method, route, response.status_code, duration_ms)
-    log.info(
-        json.dumps(
-            {
-                "event": "http_request",
-                "correlation_id": correlation,
-                "method": normalized_method(request.method),
-                "route": route,
-                "status": response.status_code,
-                "duration_ms": round(duration_ms),
-            }
+    entry = {
+        "event": "http_request",
+        "correlation_id": correlation,
+        "method": normalized_method(request.method),
+        "route": route,
+        "status": response.status_code,
+        "duration_ms": round(duration_ms),
+    }
+    if request.method == "POST" and route == "/webhooks/shopify/orders" and response.status_code == 202:
+        entry["webhook_phases_ms"] = phase_durations(
+            started, completed, getattr(request.state, "webhook_timing", None)
         )
-    )
+    log.info(json.dumps(entry))
     return response
 
 
