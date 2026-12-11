@@ -481,7 +481,9 @@ def run():
         ),
     }
     task_arrivals = {
-        "orders": arrival_summary(order_offsets, order_task_offsets, require_ordered=ordered_starts),
+        "orders": arrival_summary(
+            order_offsets, order_task_offsets, require_ordered=ordered_starts
+        ),
         "independent_support": arrival_summary(
             support_offsets, independent_task_offsets, require_ordered=ordered_starts
         ),
