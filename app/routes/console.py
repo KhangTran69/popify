@@ -1185,7 +1185,7 @@ def support_submit(
                 status=422,
             )
         raise HTTPException(422, "Check the inquiry fields")
-try:
+    try:
         if intent == "prepare_separate":
             new_key = prepare_separate_support_key(
                 db, message, order_ref or None, email or None, request_key
