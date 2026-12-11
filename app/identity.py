@@ -116,7 +116,9 @@ def revoke_all_operator_sessions(db, *, reason, apply=False):
         if db.get_bind().dialect.name == "postgresql":
             db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
         # Count actual deletions rather than a pre-delete snapshot.
-        counts = Counter(db.scalars(delete(OperatorSession).returning(OperatorSession.account_id)))
+        counts: dict[int, int] = Counter(
+            db.scalars(delete(OperatorSession).returning(OperatorSession.account_id))
+        )
         for account_id, count in counts.items():
             db.add(
                 Audit(
