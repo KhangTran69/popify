@@ -248,9 +248,9 @@ def main(argv=None):
                     print(json.dumps({"status": "published", "gate_decision": "not_evaluated"}))
                     return 0
                 expected, selected_window = read_policy(policy_files[1])
-                if (selected_window is not None and selected_window != window) or not hmac.compare_digest(
-                    history_binding, expected
-                ):
+                if (
+                    selected_window is not None and selected_window != window
+                ) or not hmac.compare_digest(history_binding, expected):
                     raise ValueError("Watchdog policy differs from selected expectation")
         result = inspect(
             args.outbox_file,
