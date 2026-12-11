@@ -11,7 +11,8 @@ import sys
 from fractions import Fraction
 from pathlib import Path
 
-from scripts.local_evidence import read_scoped_json
+from scripts.local_evidence import read_bounded, read_scoped_json
+from scripts.pilot_provenance import valid_binding, verify_export, verify_plan
 
 MAX_INPUT_BYTES = 1_000_000
 COHORT_KEYS = {
@@ -285,11 +286,14 @@ def summarize_sessions(value):
         <= {
             "scope",
             "sessions",
+            "capture_binding",
             "target_percent",
             "minimum_reportable_cases",
         }
     ):
         raise ValueError("Invalid session evidence fields.")
+    if "capture_binding" in value and not valid_binding(value["capture_binding"]):
+        raise ValueError("Invalid capture generation")
     sessions = value["sessions"]
     if not isinstance(sessions, dict) or not sessions or not set(sessions) <= WORK_STRATA:
         raise ValueError("Require fixed, identifier-free work categories.")
@@ -305,7 +309,7 @@ def summarize_sessions(value):
             strata[category][phase] = derived
     report = summarize_stratified(
         {
-            **{key: item for key, item in value.items() if key != "sessions"},
+            **{key: item for key, item in value.items() if key not in ("sessions", "capture_binding")},
             "strata": strata,
         }
     )
@@ -427,9 +431,22 @@ def main(argv=None):
     parser.add_argument("input", type=Path, help="Local anonymized aggregate JSON file")
     parser.add_argument("--require-comparable-mix", action="store_true")
     parser.add_argument("--require-session-evidence", action="store_true")
+    parser.add_argument("--expected-plan-file", type=Path)
+    parser.add_argument("--expected-export-digest-file", type=Path)
     args = parser.parse_args(argv)
     try:
-        evidence = read_scoped_json(args.input, MAX_INPUT_BYTES, parse_evidence)
+        if args.expected_export_digest_file and not args.expected_plan_file:
+            raise ValueError("An export digest requires its selected plan")
+
+        def parse_bound(raw):
+            if args.expected_export_digest_file:
+                verify_export(raw, args.expected_export_digest_file, parse_evidence)
+            return parse_evidence(raw)
+
+        if args.expected_plan_file:
+            evidence = read_bounded(args.input, MAX_INPUT_BYTES, parse_bound, private=True)
+        else:
+            evidence = read_scoped_json(args.input, MAX_INPUT_BYTES, parse_evidence)
         if args.require_comparable_mix and (
             not isinstance(evidence, dict) or not {"strata", "sessions"}.intersection(evidence)
         ):
@@ -439,6 +456,12 @@ def main(argv=None):
         ):
             raise ValueError("Relative interval observations are required")
         report = summarize(evidence)
+        if args.expected_plan_file:
+            verify_plan(evidence, args.expected_plan_file, parse_evidence)
+            report["plan_binding_status"] = "matched"
+            report["export_binding_status"] = (
+                "matched" if args.expected_export_digest_file else "not_checked"
+            )
         encoded = json.dumps(report, allow_nan=False, indent=2, sort_keys=True)
     except OSError:
         print("Could not read the evidence file.", file=sys.stderr)
@@ -451,7 +474,9 @@ def main(argv=None):
         )
         return 2
     print(encoded)
-    requires_comparable = args.require_comparable_mix or args.require_session_evidence
+    requires_comparable = (
+        args.require_comparable_mix or args.require_session_evidence or args.expected_plan_file
+    )
     comparable = (
         report.get("work_mix_status") == "matched"
         and report.get("measurement_protocol_status", "matched") == "matched"

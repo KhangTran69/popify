@@ -8,13 +8,16 @@ unapproved collection. Run in a dedicated, trusted owner-only directory.
 import argparse
 import json
 import os
+import secrets
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-from scripts.archive_custody import fingerprint, private_dir, private_reader, sync_dir
+from scripts.archive_custody import private_dir, sync_dir
 from scripts.archive_lifecycle import custody_lock
+from scripts.local_evidence import read_private_bytes
+from scripts.pilot_provenance import export_digest, plan_for, valid_binding, verify_plan
 from scripts.pilot_value import (
     MAX_CASES_PER_COHORT,
     MAX_INPUT_BYTES,
@@ -35,10 +38,14 @@ def evidence(state):
     if (
         not isinstance(state, dict)
         or type(state.get("version")) is not int
-        or state["version"] != 1
+        or state["version"] not in (1, 2)
     ):
         raise ValueError("Invalid capture version")
     required = {"version", "scope", "sessions"}
+    if state["version"] == 2:
+        required.add("capture_binding")
+        if not valid_binding(state.get("capture_binding")):
+            raise ValueError("Invalid capture generation")
     if not required <= set(state) <= required | {"target_percent", "minimum_reportable_cases"}:
         raise ValueError("Invalid capture fields")
     sessions = state["sessions"]
@@ -86,15 +93,7 @@ def evidence(state):
 
 def read_state(root):
     root = Path(root)
-    private_dir(root)
-    with private_reader(root / "capture.json") as (source, before):
-        if before.st_nlink != 1 or before.st_size > MAX_INPUT_BYTES:
-            raise ValueError("Invalid capture custody or size")
-        raw = source.read(MAX_INPUT_BYTES + 1)
-        if len(raw) != before.st_size or fingerprint(os.fstat(source.fileno())) != fingerprint(
-            before
-        ):
-            raise ValueError("Capture state changed during reading")
+    raw = read_private_bytes(root / "capture.json", MAX_INPUT_BYTES)
     state = parse_evidence(raw)
     evidence(state)
     return state
@@ -139,6 +138,7 @@ def init_capture(
     minimum=None,
     target=None,
     confirmed=False,
+    bound=False,
 ):
     root = Path(root)
     if scope == "operator_supplied" and not confirmed:
@@ -162,6 +162,8 @@ def init_capture(
             for phase in PHASES
         }
     state = {"version": 1, "scope": scope, "sessions": sessions}
+    if bound:
+        state.update(version=2, capture_binding=secrets.token_hex(32))
     if minimum is not None:
         state["minimum_reportable_cases"] = minimum
     if target is not None:
@@ -226,10 +228,13 @@ def measure(read_command, clock):
         kind, start = command, elapsed
 
 
-def record_case(root, category, phase, *, read_command=input, clock=time.monotonic_ns):
+def record_case(
+    root, category, phase, *, read_command=input, clock=time.monotonic_ns, expected_plan=None
+):
     root = Path(root)
     with custody_lock(root):
         state = read_state(root)
+        require_plan(state, expected_plan)
         case = select_case(state, category, phase)
         # A killed process leaves a durable recording marker. Never replay it
         # as a fresh measured case or infer an end time from process downtime.
@@ -240,12 +245,13 @@ def record_case(root, category, phase, *, read_command=input, clock=time.monoton
         save_state(root, state)
 
 
-def mark_missing(root, category, phase, error=None):
+def mark_missing(root, category, phase, error=None, *, expected_plan=None):
     root = Path(root)
     if error is not None and type(error) is not bool:
         raise ValueError("Invalid error assessment")
     with custody_lock(root):
         state = read_state(root)
+        require_plan(state, expected_plan)
         case = select_case(state, category, phase, missing=True)
         case.update(state="missing", intervals=None, error=error)
         save_state(root, state)
@@ -270,10 +276,46 @@ def capture_status(root):
         }
 
 
-def export_capture(root):
+def require_plan(state, expected_plan):
+    if state["version"] == 2:
+        if expected_plan is None:
+            raise ValueError("Bound capture requires the independently selected plan")
+        verify_plan(evidence(state), expected_plan, parse_evidence)
+    elif expected_plan is not None:
+        raise ValueError("Legacy capture has no independent plan binding")
+
+
+def publish_plan(root):
     root = Path(root)
     with custody_lock(root):
         state = read_state(root)
+        if any(case["state"] != "unobserved" for case in all_cases(state)):
+            raise ValueError("Publish preregistration before any observations")
+        publish(root / "plan.json", plan_for(evidence(state)))
+
+
+def seal_export(root, expected_plan, output):
+    root, output = Path(root), Path(output)
+    private_dir(output.parent)
+    if root.resolve() == output.parent.resolve():
+        raise ValueError("Use a separate private directory for the selected export digest")
+    with custody_lock(root):
+        state = read_state(root)
+        require_plan(state, expected_plan)
+        raw = read_private_bytes(root / "evidence.json", MAX_INPUT_BYTES)
+        exported = parse_evidence(raw)
+        if exported != evidence(state):
+            raise ValueError("Export differs from the finalized capture")
+        if any(case["state"] in ("unobserved", "recording") for case in all_cases(state)):
+            raise ValueError("Finalize all preregistered observations before sealing")
+        publish(output, {"version": 1, "sha256": export_digest(raw)})
+
+
+def export_capture(root, *, expected_plan=None):
+    root = Path(root)
+    with custody_lock(root):
+        state = read_state(root)
+        require_plan(state, expected_plan)
         if any(case["state"] in ("unobserved", "recording") for case in all_cases(state)):
             raise ValueError("Finalize or mark every preregistered observation missing")
         publish(root / "evidence.json", evidence(state))
@@ -308,14 +350,21 @@ def main(argv=None):
     init.add_argument("--minimum-reportable-cases", type=int)
     init.add_argument("--target-percent", type=float)
     init.add_argument("--confirm-approved-protocol", action="store_true")
+    init.add_argument("--bind-plan", action="store_true")
     for name in ("record", "missing"):
         command = commands.add_parser(name)
         command.add_argument("category", choices=sorted(WORK_STRATA))
         command.add_argument("phase", choices=PHASES)
+        command.add_argument("--expected-plan-file", type=Path)
         if name == "missing":
             command.add_argument("--error", choices=ERRORS, default="unassessed")
     commands.add_parser("status")
-    commands.add_parser("export")
+    commands.add_parser("plan")
+    export = commands.add_parser("export")
+    export.add_argument("--expected-plan-file", type=Path)
+    seal = commands.add_parser("seal")
+    seal.add_argument("--expected-plan-file", type=Path, required=True)
+    seal.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         root = args.directory
@@ -329,15 +378,22 @@ def main(argv=None):
                 minimum=args.minimum_reportable_cases,
                 target=args.target_percent,
                 confirmed=args.confirm_approved_protocol,
+                bound=args.bind_plan,
             )
         elif args.command == "record":
             if not sys.stdin.isatty():
                 raise ValueError("Interactive observer input required")
-            record_case(root, args.category, args.phase)
+            record_case(root, args.category, args.phase, expected_plan=args.expected_plan_file)
         elif args.command == "missing":
-            mark_missing(root, args.category, args.phase, ERRORS[args.error])
+            mark_missing(
+                root, args.category, args.phase, ERRORS[args.error], expected_plan=args.expected_plan_file
+            )
+        elif args.command == "plan":
+            publish_plan(root)
         elif args.command == "export":
-            export_capture(root)
+            export_capture(root, expected_plan=args.expected_plan_file)
+        elif args.command == "seal":
+            seal_export(root, args.expected_plan_file, args.output)
         else:
             print(json.dumps(capture_status(root), sort_keys=True))
             return 0

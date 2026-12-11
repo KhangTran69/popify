@@ -8,25 +8,15 @@ import os
 import tempfile
 from pathlib import Path
 
-from scripts.archive_custody import fingerprint, private_dir, private_reader, sync_dir
+from scripts.archive_custody import private_dir, sync_dir
+from scripts.local_evidence import read_private_bytes
 from scripts.recovery_chain import valid_digest
 
 KINDS = ("postgres", "stack")
 
 
 def private_input(path, maximum):
-    path = Path(path)
-    private_dir(path.parent)
-    with private_reader(path) as (source, before):
-        if before.st_nlink != 1 or before.st_size > maximum:
-            raise ValueError("Invalid private generation binding input")
-        raw = source.read(maximum + 1)
-        if len(raw) != before.st_size or fingerprint(os.fstat(source.fileno())) != fingerprint(
-            before
-        ):
-            raise ValueError("Generation binding input changed")
-    return raw
-
+    return read_private_bytes(path, maximum)
 
 def generation_binding(key_file, kind, digest):
     if kind not in KINDS or not valid_digest(digest):
