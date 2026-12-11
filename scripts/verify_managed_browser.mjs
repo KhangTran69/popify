@@ -151,6 +151,25 @@ try {
   const csrf = await form.locator('input[name="csrf_token"]').inputValue();
   await Promise.all([support.page.waitForURL(/\/cases\/\d+/),support.page.getByRole("button",{name:"Queue inquiry"}).click()]);
   const approved = {url:support.page.url(),csrf};
+  // Reproduce a stale form with a saved key and different unsaved content.
+  await support.page.goto(base+"/support");
+  await form.locator('input[name="request_key"]').evaluate((el,key)=>{el.value=key;},preservedKey);
+  await support.page.getByLabel("Customer message").fill("Synthetic separate draft");
+  await Promise.all([support.page.waitForNavigation(),support.page.getByRole("button",{name:"Queue inquiry"}).click()]);
+  const conflict = support.page.getByRole("heading",{name:"Check your inquiry"});
+  assert(await conflict.evaluate(el=>document.activeElement===el));
+  assert.equal(await support.page.getByRole("link",{name:"Review the saved inquiry"}).getAttribute("href"),new URL(approved.url).pathname);
+  await scan(support.page,"managed-support-key-conflict");
+  await checkReflow(support.page,"managed-support-key-conflict",report,scan);
+  await support.page.getByRole("button",{name:"Prepare separate inquiry"}).focus();
+  await Promise.all([support.page.waitForNavigation(),support.page.keyboard.press("Enter")]);
+  const prepared = support.page.getByRole("heading",{name:"Separate inquiry prepared"});
+  assert(await prepared.evaluate(el=>document.activeElement===el));
+  assert.equal(await support.page.getByLabel("Customer message").inputValue(),"Synthetic separate draft");
+  assert.notEqual(await form.locator('input[name="request_key"]').inputValue(),preservedKey);
+  await scan(support.page,"managed-support-separate-draft");
+  await checkReflow(support.page,"managed-support-separate-draft",report,scan);
+  await checkTextSpacing(support.page,"managed-support-separate-draft",report);
   await support.page.setViewportSize({width:1280,height:900});
   await support.page.goto(base+"/queues/cases?q=STALE-MATCH-CI");
   const staleMatch = support.page.getByRole("row").filter({hasText:"No longer verified"});

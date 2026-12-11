@@ -22,10 +22,11 @@ ROUNDS = 6
 LIMIT_MS = 500
 
 
-def compose(*args):
+def compose(*args, combine_logs=False):
     return subprocess.run(
         ["docker", "compose", "-p", PROJECT, *args],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if combine_logs else subprocess.PIPE,
         text=True,
         timeout=300,
         check=True,
@@ -83,17 +84,17 @@ def check_receipt(key, delivery_id):
 
 
 def summarize(samples):
-    valid = [
-        sample["network_ms"]
-        for sample in samples
-        if number(sample.get("network_ms"))
-    ]
-    complete = len(samples) == ROUNDS and len(valid) == ROUNDS and all(
-        sample.get("round") == index
-        and sample.get("verified") is True
-        and sample.get("server", {}).get("receipt_count") == 1
-        and sample.get("server", {}).get("invalid_count") == 0
-        for index, sample in enumerate(samples, 1)
+    valid = [sample["network_ms"] for sample in samples if number(sample.get("network_ms"))]
+    complete = (
+        len(samples) == ROUNDS
+        and len(valid) == ROUNDS
+        and all(
+            sample.get("round") == index
+            and sample.get("verified") is True
+            and sample.get("server", {}).get("receipt_count") == 1
+            and sample.get("server", {}).get("invalid_count") == 0
+            for index, sample in enumerate(samples, 1)
+        )
     )
     p95 = percentile_ms(valid, 0.95) if valid else None
     return {
@@ -124,8 +125,16 @@ def run():
             samples.append(sample)
             try:
                 compose(
-                    "up", "--pull", "never", "--no-deps", "--force-recreate",
-                    "--detach", "--wait", "--wait-timeout", "120", "api",
+                    "up",
+                    "--pull",
+                    "never",
+                    "--no-deps",
+                    "--force-recreate",
+                    "--detach",
+                    "--wait",
+                    "--wait-timeout",
+                    "120",
+                    "api",
                 )
                 key = f"cold-receipt-{run_id}-{index}"
                 raw = json.dumps({"id": key, "name": "#" + key}).encode()
@@ -151,16 +160,33 @@ def run():
                     "delivery_id": delivery_id,
                 }
                 compose(
-                    "exec", "-T", "api", "python", "-m", "scripts.verify_cold_receipts",
-                    "--confirm-disposable", "--check-receipt", key, str(delivery_id),
+                    "exec",
+                    "-T",
+                    "api",
+                    "python",
+                    "-m",
+                    "scripts.verify_cold_receipts",
+                    "--confirm-disposable",
+                    "--check-receipt",
+                    key,
+                    str(delivery_id),
                 )
                 sample["verified"] = True
-            except (OSError, ValueError, KeyError, AssertionError, subprocess.SubprocessError) as exc:
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                AssertionError,
+                http.client.HTTPException,
+                subprocess.SubprocessError,
+            ) as exc:
                 sample["error_type"] = type(exc).__name__
             finally:
                 try:
                     sample["server"] = collect(
-                        compose("logs", "--no-color", "--no-log-prefix", "api").splitlines()
+                        compose(
+                            "logs", "--no-color", "--no-log-prefix", "api", combine_logs=True
+                        ).splitlines()
                     )
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     sample["diagnostic_error_type"] = type(exc).__name__
