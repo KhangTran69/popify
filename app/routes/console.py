@@ -40,6 +40,7 @@ from app.preview_scenarios import (
     preview_scenario_contains,
 )
 from app.privacy import valid_text_fields
+from app.reconciliation_guard import valid_confirmation
 from app.record_journey import load_record_journey, record_guidance
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page, recovery_union
 from app.routes.deps import (
@@ -516,6 +517,7 @@ def detail_response(
     reconciliation_page_url = ""
     ambiguous_execution = None
     own_action_execution = None
+    reconciliation_valid = True
     if kind == "approval":
         subject = db.get(Order if entity.subject_type == "order" else Case, entity.subject_id)
         current_order = (
@@ -535,6 +537,7 @@ def detail_response(
             )
         )
         own_action_execution = prior_execution
+        reconciliation_valid = valid_confirmation(db, entity)
         if prior_execution and prior_execution.state == "ambiguous":
             ambiguous_execution = prior_execution
             try:
@@ -580,10 +583,12 @@ def detail_response(
         refresh_blocked_by_execution = bool(
             prior_execution
             and prior_execution.state in ("started", "succeeded", "ambiguous")
-            and not (reconciliation and reconciliation.outcome == "confirmed_not_executed")
+            and not (reconciliation_valid and entity.execution_status == "reconciled_not_executed")
         )
-        refresh_blocked_by_execution = refresh_blocked_by_execution or bool(
-            prior_blocking_execution
+        refresh_blocked_by_execution = (
+            refresh_blocked_by_execution
+            or bool(prior_blocking_execution)
+            or not reconciliation_valid
         )
         approval_history_total = (
             db.scalar(
@@ -683,6 +688,7 @@ def detail_response(
         refresh_blocked=refresh_blocked_by_execution,
         related_total=journey["related_total"],
         action_execution=own_action_execution,
+        reconciliation_valid=reconciliation_valid,
         preview_mode=settings.preview_mode,
         retry_due=preview_run_due,
     )
@@ -743,12 +749,14 @@ def detail_response(
                 "reconciled_completed"
                 if prior_blocking_approval
                 and prior_blocking_approval.execution_status == "reconciled_completed"
+                and valid_confirmation(db, prior_blocking_approval)
                 else prior_blocking_execution.state
                 if prior_blocking_execution
                 else None
             ),
             "refresh_blocked_by_execution": refresh_blocked_by_execution,
             "reconciliation": reconciliation,
+            "reconciliation_valid": reconciliation_valid,
             "previous_reconciliation": previous_reconciliation,
             "reconciliation_history": reconciliation_history,
             "reconciliation_history_total": reconciliation_history_total,

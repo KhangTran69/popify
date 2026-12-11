@@ -28,6 +28,7 @@ from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.recovery_retention import read_health as read_retention_health
 from scripts.runtime_role import verify_current_runtime_role
 from scripts.stack_health import read_status as read_stack_health
+from scripts.wal_health import WAL_STATUS_SQL, archive_conditions
 
 
 def strict_json_loads(raw):
@@ -332,17 +333,32 @@ def validate_outbox(data):
         ids.add(event_id)
 
 
-def update_outbox(path, snapshot=None, repeat_seconds=900, *, acknowledge=None):
+def update_outbox(
+    path, snapshot=None, repeat_seconds=900, *, acknowledge=None, expected_event=None
+):
     """Atomically persist alert transitions before exposing them to a relay.
 
     Pending events survive a failed relay or process restart; acknowledgement
     is explicit and idempotent. The caller must deduplicate by event_id.
+    Automated relays additionally compare the accepted immutable event under
+    the state lock before removing it; manual receipt acknowledgements retain
+    their existing explicit ID contract.
     """
+    if expected_event is not None and (
+        acknowledge is None or expected_event.get("event_id") != acknowledge
+    ):
+        raise ValueError("Expected receipt does not match acknowledgement")
     with locked_state(path) as (state_path, previous):
+        if expected_event is not None and previous is None:
+            raise ValueError("Alert outbox disappeared before acknowledgement")
         data = {"version": 1, "state": {}, "pending": []} if previous is None else previous
         validate_outbox(data)
         state, pending = data["state"], data["pending"]
         if acknowledge is not None:
+            if expected_event is not None:
+                matches = [event for event in pending if event["event_id"] == acknowledge]
+                if matches and (matches[0] != expected_event or pending[0] != expected_event):
+                    raise ValueError("Pending alert changed before acknowledgement")
             pending = [event for event in pending if event["event_id"] != acknowledge]
         elif snapshot is not None:
             now = int(time.time())
@@ -576,17 +592,9 @@ def check_wal_archiver(db, snapshot, maximum_age):
             "Inspect approved database and archive configuration.",
         )
         return
-    row = db.execute(
-        text("""
-        SELECT current_setting('archive_mode') IN ('on', 'always'),
-               last_failed_time IS NOT NULL AND
-                   (last_archived_time IS NULL OR last_failed_time > last_archived_time),
-               EXTRACT(EPOCH FROM (now() - last_archived_time))
-        FROM pg_stat_archiver
-    """)
-    ).one()
-    enabled, failed, age = row
-    if not enabled:
+    row = db.execute(text(WAL_STATUS_SQL)).one()
+    codes = archive_conditions(*row, maximum_age)
+    if "wal_archive_unavailable" in codes:
         preserve_alerts(snapshot, WAL_CODES[1:])
         add_operational_alert(
             snapshot,
@@ -595,7 +603,7 @@ def check_wal_archiver(db, snapshot, maximum_age):
             "Required WAL archiving is disabled.",
             "Inspect approved archive configuration; do not delete retained WAL.",
         )
-    elif failed:
+    if "wal_archive_failed" in codes:
         add_operational_alert(
             snapshot,
             "wal_archive_failed",
@@ -603,7 +611,7 @@ def check_wal_archiver(db, snapshot, maximum_age):
             "PostgreSQL reports an archive failure newer than its last success.",
             "Check private storage, keyring, archive retries and disk pressure.",
         )
-    elif age is None or age < 0 or age > maximum_age:
+    if "wal_archive_stale" in codes:
         add_operational_alert(
             snapshot,
             "wal_archive_stale",

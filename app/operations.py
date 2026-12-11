@@ -3,10 +3,12 @@
 from math import ceil
 from typing import Any, cast
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import String, case, func, literal, or_, select
+from sqlalchemy import cast as sql_cast
 
 from app.config import settings
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, utcnow
+from app.reconciliation_guard import inconsistent_confirmation
 from app.services import as_utc
 
 QUEUE_AGE_SECONDS = 120
@@ -145,13 +147,30 @@ def queue_summary(db):
         )
         or 0
     )
-    pending_count, oldest_pending = db.execute(
-        select(func.count(), func.min(Approval.created_at)).where(
-            Approval.status == "pending", Approval.replacement_approval_id.is_(None)
+    result["inconsistent_reconciliations"] = (
+        db.scalar(
+            select(func.count())
+            .select_from(Approval)
+            .outerjoin(
+                ActionExecution,
+                ActionExecution.idempotency_key
+                == literal("approval:") + sql_cast(Approval.id, String),
+            )
+            .where(inconsistent_confirmation(ActionExecution, Approval))
         )
+        or 0
+    )
+    invalid_review_time = or_(Approval.created_at.is_(None), Approval.created_at > now)
+    pending_count, oldest_pending, invalid_pending = db.execute(
+        select(
+            func.count(),
+            func.min(Approval.created_at).filter(~invalid_review_time),
+            func.count().filter(invalid_review_time),
+        ).where(Approval.status == "pending", Approval.replacement_approval_id.is_(None))
     ).one()
     result["pending_review"] = {
         "count": pending_count,
+        "invalid_timestamps": invalid_pending,
         "oldest_seconds": max(0, int((now - as_utc(oldest_pending)).total_seconds()))
         if oldest_pending
         else None,
@@ -237,6 +256,14 @@ def operational_snapshot(db, *, preview=False):
                 f"{name.title()} has exhausted work.",
                 "Review recorded failures in Recovery before manually retrying.",
             )
+    if queues["pending_review"]["invalid_timestamps"]:
+        alert(
+            "human_review_invalid_timestamps",
+            "warning",
+            "Pending human decisions have missing or future timestamps.",
+            "Inspect saved review evidence and clocks; do not bypass review.",
+        )
+        preserve_codes.append("human_review_overdue")
     if (
         queues["pending_review"]["oldest_seconds"] is not None
         and queues["pending_review"]["oldest_seconds"] >= settings.human_review_alert_seconds
@@ -253,6 +280,13 @@ def operational_snapshot(db, *, preview=False):
             "critical",
             "A persisted execution has no recorded terminal outcome.",
             "Inspect the original attempt and reconciliation evidence; never redispatch an unknown outcome.",
+        )
+    if queues["inconsistent_reconciliations"]:
+        alert(
+            "reconciliation_integrity_failed",
+            "critical",
+            "Saved reconciliation evidence is missing or inconsistent.",
+            "Preserve the original execution, assertions and audit; escalate to a maintainer.",
         )
     if queues["uncertain_actions"]:
         alert(

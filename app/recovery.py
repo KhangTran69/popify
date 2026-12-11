@@ -5,7 +5,8 @@ from math import ceil
 from sqlalchemy import String, case, cast, exists, func, literal, or_, select, union_all
 from sqlalchemy.orm import aliased
 
-from app.models import ActionExecution, Approval, Case, Delivery, ExecutionReconciliation, utcnow
+from app.models import ActionExecution, Approval, Case, Delivery, utcnow
+from app.reconciliation_guard import confirmed_reconciliation, inconsistent_confirmation
 
 RECOVERY_CATEGORIES = (
     "pending",
@@ -62,6 +63,7 @@ def recovery_union(now=None):
     started = own_execution.state == "started"
     inconsistent = or_(
         (Approval.status == "rejected") & own_execution.id.is_not(None),
+        inconsistent_confirmation(own_execution, Approval),
         (Approval.execution_status == "succeeded")
         & or_(
             Approval.status != "approved",
@@ -69,36 +71,22 @@ def recovery_union(now=None):
             own_execution.state != "succeeded",
         ),
     )
-    latest_reconciliation = aliased(ExecutionReconciliation)
-    successor_reconciliation = aliased(ExecutionReconciliation)
-    prior_execution_keys = select(literal("approval:") + cast(prior_revision.id, String)).where(
-        prior_revision.subject_type == Approval.subject_type,
-        prior_revision.subject_id == Approval.subject_id,
-        prior_revision.id != Approval.id,
-    )
-    latest_confirms_nonexecution = exists(
-        select(1)
-        .select_from(latest_reconciliation)
-        .where(
-            latest_reconciliation.action_execution_id == ActionExecution.id,
-            latest_reconciliation.outcome == "confirmed_not_executed",
-            ~exists(
-                select(1)
-                .select_from(successor_reconciliation)
-                .where(
-                    successor_reconciliation.previous_reconciliation_id == latest_reconciliation.id
-                )
-            ),
-        )
-    )
     has_prior_terminal = exists(
         select(1)
         .select_from(ActionExecution)
-        .where(
-            ActionExecution.idempotency_key.in_(prior_execution_keys),
-            ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
-            ~latest_confirms_nonexecution,
+        .join(
+            prior_revision,
+            ActionExecution.idempotency_key
+            == literal("approval:") + cast(prior_revision.id, String),
         )
+        .where(
+            prior_revision.subject_type == Approval.subject_type,
+            prior_revision.subject_id == Approval.subject_id,
+            prior_revision.id != Approval.id,
+            ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
+            ~confirmed_reconciliation(ActionExecution, prior_revision, "reconciled_not_executed"),
+        )
+        .correlate(Approval)
     )
     approvals = (
         select(

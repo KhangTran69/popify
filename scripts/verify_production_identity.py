@@ -38,7 +38,11 @@ from app.models import (
     Order,
     utcnow,
 )
+from app.operations import operational_snapshot
+from app.reconciliation_guard import valid_confirmation
+from app.recovery import recovery_page
 from app.schema import migration_paths
+from app.services import prior_terminal_execution
 from scripts.migrate import migrate
 from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
 from scripts.verify_runtime_role import run as verify_runtime_role
@@ -725,6 +729,10 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
                 )
             )
             assert len(events) == 2
+            original = db.get(Approval, ambiguous)
+            successor = db.get(Approval, replacement)
+            assert valid_confirmation(db, original)
+            assert prior_terminal_execution(db, successor) is None
             try:
                 # This verifier deliberately models owner-level corruption to prove
                 # that a missing audit row is detected. The runtime guard remains
@@ -734,6 +742,16 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
                 )
                 db.delete(events[0])
                 db.flush()
+                assert not valid_confirmation(db, original)
+                assert prior_terminal_execution(db, successor).id == execution(db, ambiguous).id
+                rows, _, _, _ = recovery_page(db, category="blocked")
+                assert any(row["record_id"] == ambiguous and row["inconsistent"] for row in rows)
+                snapshot = operational_snapshot(db)
+                assert snapshot["queues"]["inconsistent_reconciliations"] == 1
+                assert any(
+                    alert["code"] == "reconciliation_integrity_failed"
+                    for alert in snapshot["alerts"]
+                )
                 damaged = summarize_synthetic_support(db, ["production-uncertain"])
                 assert damaged["case_outcomes"]["inconsistent"] == 1
                 assert damaged["case_outcomes"]["mock_success"] == 0
@@ -745,9 +763,9 @@ def verify_recovery(sessions, worker, support, support_token, reviewer, reviewer
                 )
             restored = summarize_synthetic_support(db, ["production-uncertain"])
             assert restored["case_outcomes"]["mock_success"] == 1
-        print(
-            "PASS: missing reconciliation audit excludes replacement success from cohort evidence"
-        )
+            assert valid_confirmation(db, db.get(Approval, ambiguous))
+            assert operational_snapshot(db)["queues"]["inconsistent_reconciliations"] == 0
+        print("PASS: missing reconciliation audit blocks reuse, alerts and excludes cohort success")
         print(
             "PASS: PostgreSQL HTTP recovery: uncertainty blocked, reconciliation idempotent, fresh approval required, due retry only, persisted started attempt fails closed"
         )

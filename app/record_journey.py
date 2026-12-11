@@ -237,6 +237,7 @@ def record_guidance(
     refresh_blocked=False,
     related_total=0,
     action_execution=None,
+    reconciliation_valid=True,
     preview_mode=False,
     retry_due=False,
 ):
@@ -245,7 +246,7 @@ def record_guidance(
     if kind == "approval":
         status = entity.execution_status
         issue = approval_outcome_issue(entity, action_execution)
-        if issue:
+        if issue or not reconciliation_valid:
             return {
                 "tone": "bad",
                 "state": "Persisted outcome inconsistent",

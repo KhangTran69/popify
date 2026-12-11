@@ -317,3 +317,33 @@ def test_operator_value_cli_requires_private_input(tmp_path, capsys):
     path.chmod(0o600)
     assert main([str(path)]) == 0
     assert json.loads(capsys.readouterr().out)["scope"] == "operator_supplied"
+
+
+@pytest.mark.parametrize(
+    "before,after,expected",
+    [
+        ([100] * 4, [80] * 4, True),
+        ([0.3] * 4, [0.24] * 4, True),
+        ([0.1, 0.1, 0.2, 0.2], [0.1, 0.1, 0.14, 0.14], True),
+        ([100] * 4, [80.00000000000001] * 4, False),
+        ([100] * 4, [79.99999999999999] * 4, True),
+    ],
+)
+def test_exact_target_boundary_uses_input_medians_not_float_rounding(before, after, expected):
+    value = synthetic()
+    value["baseline"] = cohort(before)
+    value["observed"] = cohort(after)
+    report = summarize(value)
+    assert report["comparison"]["median_active_handling_time_reduction_percent"] == pytest.approx(
+        20
+    )
+    assert report["comparison"]["meets_supplied_target"] is expected
+    assert report["gate_decision"] == "not_evaluated"
+
+
+def test_nonfinite_relative_result_is_rejected_without_raw_evidence():
+    value = synthetic()
+    value["baseline"] = cohort([5e-324] * 4)
+    value["observed"] = cohort([1e308] * 4)
+    with pytest.raises(ValueError, match="finite measurement range"):
+        summarize(value)

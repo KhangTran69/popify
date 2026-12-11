@@ -66,7 +66,7 @@
           <dt>Decision</dt><dd><span class="pill {{ 'warn' if entity.status == 'pending' else 'good' if entity.status == 'approved' else 'bad' if entity.status == 'superseded' else '' }}">{{ entity.status }}</span>{% if entity.revision > 1 %}<small>Revision {{ entity.revision }}</small>{% endif %}</dd>
           <dt>Decided by</dt><dd>{{ entity.actor or 'Awaiting operator' }}</dd>
           <dt>Decision time</dt><dd>{{ entity.decision_at|utc }}</dd>
-          <dt>Execution</dt><dd><span class="pill {{ 'good' if entity.execution_status in ['succeeded', 'reconciled_completed'] else 'bad' if entity.execution_status in ['ambiguous', 'disputed', 'exhausted', 'evidence_changed', 'invalid_action'] else 'warn' }}">{{ entity.execution_status.replace('_', ' ') }}</span></dd>
+          <dt>Execution</dt><dd><span class="pill {{ 'bad' if not reconciliation_valid else 'good' if entity.execution_status in ['succeeded', 'reconciled_completed'] else 'bad' if entity.execution_status in ['ambiguous', 'disputed', 'exhausted', 'evidence_changed', 'invalid_action'] else 'warn' }}">{{ 'Inconsistent reconciliation' if not reconciliation_valid else entity.execution_status.replace('_', ' ') }}</span></dd>
           <dt>Attempts</dt><dd>{{ entity.attempts }}</dd>
           <dt>Next attempt</dt><dd>{{ entity.next_attempt_at|utc }}</dd>
         </dl>
@@ -140,7 +140,9 @@
           <div class="notice warn"><strong>{% if entity.execution_status == 'exhausted' %}Automatic retry budget used{% elif entity.execution_status == 'queued' %}Recovery attempt queued{% else %}Action needs another attempt{% endif %}</strong><p>{{ retry_guidance(entity.next_attempt_at) }} {% if entity.next_attempt_at %}Next eligible: {{ entity.next_attempt_at|utc }}.{% endif %}</p></div>
           {% if preview_mode and preview_run_due %}{% if request.state.operator_role == "admin" and demo_enabled %}<form method="post" action="/approvals/{{ entity.id }}/preview-run{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Run due local mock attempt</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}{% elif preview_mode and entity.execution_status == 'queued' %}<p class="field-help">The attempt remains queued until its recorded retry deadline.</p>{% elif entity.execution_status in ['failed', 'exhausted'] %}{% if request.state.operator_role in ["admin", "reviewer"] %}<form method="post" action="/approvals/{{ entity.id }}/retry{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Queue action retry</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}{% endif %}
         {% elif entity.execution_status in ['ambiguous', 'disputed', 'reconciled_completed', 'reconciled_not_executed'] %}
-          {% if ambiguous_execution %}
+          {% if not reconciliation_valid %}
+            <div class="notice error"><strong>Saved reconciliation is inconsistent</strong><p>Do not report a confirmed outcome, retry, or append another assertion. Preserve the original records and ask a maintainer to inspect the history.</p><a href="#operational-journey">Inspect saved history</a></div>
+          {% elif ambiguous_execution %}
             {% if reconciliation %}
               <div class="notice {{ 'good' if reconciliation.outcome == 'confirmed_completed' else 'warn' }} reconciliation-result">
                 <strong>{% if reconciliation.outcome == 'confirmed_completed' %}Current conclusion · completed{% elif reconciliation.outcome == 'confirmed_not_executed' %}Current conclusion · not executed{% elif reconciliation.outcome == 'conflicting_evidence' %}Conflicting evidence · recovery remains blocked{% else %}Current conclusion · still unknown{% endif %}</strong>

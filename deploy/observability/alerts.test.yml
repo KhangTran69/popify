@@ -161,3 +161,30 @@ tests:
       - eval_time: 3m
         alertname: PopifyQueueTimestampInvalid
         exp_alerts: []
+
+  - name: Human review timing and overdue decisions have independent visibility
+    interval: 1m
+    input_series:
+      - series: 'popify_human_review_invalid_timestamp_items{job="popify-api"}'
+        values: '0 1 1 0 0'
+      - series: 'popify_human_review_overdue{job="popify-api"}'
+        values: '0 0 1 1 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PopifyHumanReviewTimestampInvalid
+        exp_alerts:
+          - exp_labels: {job: popify-api, severity: warning}
+            exp_annotations:
+              summary: Pending human reviews have invalid timestamps; inspect saved evidence.
+      - eval_time: 3m
+        alertname: PopifyHumanReviewTimestampInvalid
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PopifyHumanReviewOverdue
+        exp_alerts:
+          - exp_labels: {job: popify-api, severity: warning}
+            exp_annotations:
+              summary: Human review exceeded its configured threshold; assign an authorized reviewer.
+      - eval_time: 4m
+        alertname: PopifyHumanReviewOverdue
+        exp_alerts: []
