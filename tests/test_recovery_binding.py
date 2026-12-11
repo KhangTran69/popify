@@ -136,6 +136,14 @@ def test_publisher_binds_exact_digest_and_redacts_cli_status(tmp_path, monkeypat
     binding = generation_binding(key, kind, digest)
     assert result["generation_binding"] == binding
     assert digest not in receipt.read_text()
+    before = receipt.read_bytes()
+    unbound = {k: v for k, v in options.items() if k != "binding_key_file"}
+    with pytest.raises(ValueError, match="cannot be downgraded"):
+        module.publish(
+            receipt, primary, secondary, digest, witness, require_measured_rehearsal=True,
+            **unbound,
+        )
+    assert receipt.read_bytes() == before
     expected = tmp_path / "expected"
     args = [
         "--kind",
@@ -192,3 +200,42 @@ def test_bound_health_command_never_prints_generation_token(tmp_path, monkeypatc
     )
     report = json.loads(capsys.readouterr().out)
     assert report == {key: value for key, value in receipt.items() if key != "generation_binding"}
+
+
+@pytest.mark.parametrize("kind", ["postgres", "stack"])
+def test_selected_generation_can_advance_without_downgrading(tmp_path, monkeypatch, kind):
+    key = tmp_path / "key"
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    primary, secondary = tmp_path / "primary", tmp_path / "secondary"
+    for directory in (primary, secondary):
+        directory.mkdir(mode=0o700)
+    module = recovery_health if kind == "postgres" else stack_health
+    function = "verify_set" if kind == "postgres" else "verify_stack"
+    monkeypatch.setattr(module, function, lambda *_: {"synthetic": True})
+    receipt, witness = tmp_path / "health", tmp_path / "rehearsal"
+    old, new = tmp_path / "old", tmp_path / "new"
+    options = {
+        "maximum_rehearsal_age": 60,
+        "require_distinct_device": False,
+        "require_measured_rehearsal": True,
+        "binding_key_file": key,
+    }
+    for digest, selected, now in (("a" * 64, old, 1000), ("b" * 64, new, 1001)):
+        save(
+            witness,
+            {
+                "version": 2,
+                "catalog_sha256": digest,
+                "scope": "operator_supplied",
+                "last_verified_epoch": now - 10,
+                "loss_epoch": now - 9,
+                "restored_epoch": now,
+                "status": "passed",
+            },
+        )
+        publish_expected(selected, key, kind, digest)
+        module.publish(receipt, primary, secondary, digest, witness, now=now, **options)
+        assert module.read_status(receipt, now, 60, expected_binding_file=selected)
+    assert module.read_status(receipt, 1001, 60, expected_binding_file=old) is None
+    assert module.read_status(receipt, 1001, 60) is None

@@ -154,3 +154,11 @@ Watchdog history can optionally bind a selected window to the monitored
 outbox and age/receiver policy, refusing policy drift and unbound summaries
 of bound histories. The actual independent receiver, observation scope,
 operational owners and gate decision remain externally supplied.
+
+The next operational candidate prevents changing a selected alert receiver
+across an interrupted retry, refuses receiver-evidence downgrade, binds
+watchdog policy windows, and prevents recovery health publication from
+downgrading an existing generation-bound receipt. New catalog generations
+remain possible under independently selected expectations. These local
+engineering controls do not establish actual external receipt delivery,
+independent backup/key custody, or measured operational recovery.

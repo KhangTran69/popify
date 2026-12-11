@@ -115,3 +115,10 @@ eligible for an unbound or different receiver. Missing selected state fails
 closed; recover the independently retained selection using the approved
 incident process. This is local continuity protection, not protection
 against arbitrary replacement of every private state file.
+
+Once a PostgreSQL or full-stack recovery health receipt is generation-bound,
+publication without a binding key fails closed instead of overwriting it
+with a generic receipt. A new approved catalog may still publish a new
+bound generation; the monitor must independently select that generation.
+Keep the earlier selection and evidence. No key retirement, restoration,
+or custody acceptance is performed by this safeguard.
