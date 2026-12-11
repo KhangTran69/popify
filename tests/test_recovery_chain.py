@@ -639,6 +639,8 @@ def test_postgres_key_check_rejects_transient_ciphertext_replacement(tmp_path, m
 
 
 def test_mutable_recovery_metadata_refuses_substitution_during_parse(tmp_path, monkeypatch):
+    from scripts import recovery_chain
+
     path = tmp_path / "status.json"
     private_write(path, b'{"version":1}')
     original = recovery_chain.unique_json
