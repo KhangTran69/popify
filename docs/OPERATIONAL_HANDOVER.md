@@ -123,6 +123,15 @@ bound generation; the monitor must independently select that generation.
 Keep the earlier selection and evidence. No key retirement, restoration,
 or custody acceptance is performed by this safeguard.
 
+
+New private watchdog policy selections include the independently chosen
+window alongside the opaque policy token. Reports verify both against the
+saved history; a changed scope, start, end or interval with an unchanged
+token is refused. Legacy token-only selections remain readable and explicitly
+report policy_window_verified=false. Preserve those files; do not infer
+independent window verification from them. Neither format authenticates
+every observation or establishes independent custody or operational uptime.
+
 For a support request-key conflict, open the saved inquiry to verify its state.
 If the typed content is genuinely a separate request, use **Prepare separate
 inquiry**, review the preserved fields, then explicitly queue it. Repeated

@@ -168,3 +168,30 @@ A new overload sample exceeded the original webhook p95 limit inside the API
 lifespan and records bounded commit-path phase diagnostics on actual new
 receipts. Preserve the failed observation and verify the unchanged workload;
 no root-cause or deployed capacity acceptance is inferred yet.
+
+
+## Cold-start and independent-window continuation
+
+At the observed checkpoint #100, #106 and #107 completed 16/16 CommerceOps
+and autofix. #106's unchanged overload rerun passed at 41.833 ms
+acknowledgment p95 (76.409 s order, 40.400 s support, zero backlog), while the
+original 4531.949 ms sample remains an unexplained failure. #107's corrected
+outage verifier passed at 3732cbe (719 tests, 90.60% coverage).
+#108's earlier integrated 80172c2 tree passed 721 tests / 90.65% but retained
+the old cleanup failure; its overload passed at 92.935 ms. The bounded log
+tail retained only 10 of 18 receipt phases, so it is insufficient to diagnose
+the first receipt. #108 and #109 now incorporate the cleanup correction.
+Require terminal results on their actual current revisions.
+
+This candidate adds six fresh-process first-receipt checks with durable
+PostgreSQL receipt/audit verification, identical duplicate acknowledgment,
+no unintended execution, and the existing 500 ms p95 limit. It preserves all
+eight scheduled profiles and their assertions. It also compares new watchdog
+history reports to an independently selected observation window, distinguishing
+legacy token-only reports from verified windows. These changes advance
+capacity, ingress, workflow correctness, operational health and privacy
+preparation. Neither a green rerun nor a synthetic evidence artifact resolves
+the historical latency cause or approves a release. All 13 entries and seven
+decision gates above remain controlling, including separate review, approved
+host/receiver/key custody, real Shopify development store, manual accessibility,
+merchant participation, legal/commercial and sustainable ownership decisions.
