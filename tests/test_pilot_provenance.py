@@ -178,7 +178,10 @@ def test_finalized_operator_mode_requires_both_bindings_and_correct_scope(
     assert main(args) == 2
     assert main([*args, "--expected-plan-file", str(plan)]) == 2
     assert not capsys.readouterr().out
-    assert main([*args, "--expected-plan-file", str(plan), "--expected-export-digest-file", str(seal)]) == expected
+    assert (
+        main([*args, "--expected-plan-file", str(plan), "--expected-export-digest-file", str(seal)])
+        == expected
+    )
     output = capsys.readouterr().out
     if expected == 0:
         report = json.loads(output)

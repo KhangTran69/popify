@@ -443,7 +443,9 @@ def main(argv=None):
         if args.require_finalized_operator_evidence and not (
             args.expected_plan_file and args.expected_export_digest_file
         ):
-            raise ValueError("Finalized operator evidence requires both independently selected files")
+            raise ValueError(
+                "Finalized operator evidence requires both independently selected files"
+            )
         if args.expected_export_digest_file and not args.expected_plan_file:
             raise ValueError("An export digest requires its selected plan")
 

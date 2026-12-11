@@ -93,6 +93,7 @@ def evidence(state):
 
 def read_state(root):
     root = Path(root)
+
     def parse(raw):
         state = parse_evidence(raw)
         evidence(state)
@@ -309,6 +310,7 @@ def seal_export(root, expected_plan, output):
     with custody_lock(root):
         state = read_state(root)
         require_plan(state, expected_plan)
+
         def parse(raw):
             exported = parse_evidence(raw)
             summarize(exported)
