@@ -59,3 +59,47 @@ def test_bounded_file_read_rejects_empty_and_oversize(tmp_path):
         path.write_bytes(content)
         with pytest.raises(ValueError, match="size"):
             read(path)
+
+
+def test_operator_evidence_rejects_substituted_directory(tmp_path):
+    parent = tmp_path / "private"
+    parent.mkdir(mode=0o700)
+    path = parent / "evidence.json"
+    path.write_text('{"scope":"operator_supplied"}')
+    path.chmod(0o600)
+
+    def parse(raw):
+        parent.rename(tmp_path / "old")
+        parent.mkdir(mode=0o700)
+        return json.loads(raw)
+
+    with pytest.raises((OSError, ValueError)):
+        read_scoped_json(path, 4096, parse)
+
+
+def test_operator_evidence_rejects_private_directory_symlink(tmp_path):
+    parent = tmp_path / "private"
+    parent.mkdir(mode=0o700)
+    path = parent / "evidence.json"
+    path.write_text('{"scope":"operator_supplied"}')
+    path.chmod(0o600)
+    alias = tmp_path / "alias"
+    alias.symlink_to(parent, target_is_directory=True)
+    with pytest.raises(ValueError, match="directory changed"):
+        read(alias / path.name)
+
+
+def test_operator_evidence_rejects_file_replacement_during_parse(tmp_path):
+    path = tmp_path / "evidence.json"
+    path.write_text('{"scope":"operator_supplied"}')
+    path.chmod(0o600)
+
+    def parse(raw):
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(raw)
+        replacement.chmod(0o600)
+        replacement.replace(path)
+        return json.loads(raw)
+
+    with pytest.raises(ValueError, match="changed"):
+        read_scoped_json(path, 4096, parse)

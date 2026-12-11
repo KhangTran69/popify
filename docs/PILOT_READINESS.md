@@ -88,3 +88,58 @@ python -m scripts.pilot_capture /path/to/private-capture status
 Run record only when the observer starts the actual case; the timer starts in active mode after a durable recording marker. Enter waiting for externally blocked time, pause for unobserved gaps, active to resume, and finish-ok, finish-error or finish-unassessed according to the previously agreed rubric. Only relative monotonic milliseconds are stored. Every planned case must be completed or explicitly marked missing using the missing command with its fixed category and phase; optional --error ok/error/unassessed records an independent error assessment even if timing is missing. An interrupted recording is never restarted as a new timed observation: mark the original slot missing first. No unfinished slot can be silently dropped or retimed. Once all slots are finalized, use export, then python -m scripts.pilot_value /path/to/private-capture/evidence.json --require-session-evidence. Initialization and export refuse overwriting existing files; private state changes are locked and durably published.
 
 For an approved operator-supplied exercise use --scope operator_supplied, the approved --minimum-reportable-cases and --confirm-approved-protocol; a supplied target remains optional. The confirmation flag does not establish actual consent, privacy approval, representativeness, uniqueness, observation accuracy or business acceptance. Only the aggregate calculator report is suitable for review under its existing disclosure controls; retain raw timing evidence privately according to the separately approved retention policy. This capture method is intentionally sequential and balanced by category, and does not claim to support simultaneous observers or unmatched work mixes.
+
+
+### Independently selected preregistration and export evidence
+
+For a separately approved observer protocol, initialize a new private capture with
+the existing options and `--bind-plan`. Before recording any cases, run
+`python -m scripts.pilot_capture CAPTURE_DIR plan`. The no-clobber private
+`plan.json` contains the fixed cohort counts, protocol revisions, scope, reporting
+minimum, any approved target and a random capture generation. Have the independent
+reviewer check the plan against the approved protocol and retain the selected
+copy in approved separate custody before collection. Never put this private plan
+or its generation identifier in Git or logs.
+
+For bound captures, supply `--expected-plan-file REVIEW_PLAN` to every
+`record`, `missing` and `export` command. A missing or different plan fails
+before changing a case, including after an interrupted observation. The observer
+cannot silently switch the denominator, rubric, target or capture generation.
+After collection, the reviewer may run
+`python -m scripts.pilot_capture CAPTURE_DIR seal --expected-plan-file REVIEW_PLAN --output REVIEW_DIR/export-seal.json`
+to bind the exact finalized exported bytes in a separate private directory.
+Retain both selected files using the approved independent custody procedure.
+Evaluate with
+`python -m scripts.pilot_value CAPTURE_DIR/evidence.json --require-session-evidence --expected-plan-file REVIEW_PLAN --expected-export-digest-file REVIEW_DIR/export-seal.json`.
+The calculator reports matching status without printing the generation or digest.
+A changed plan or export returns an error before releasing a report; incomplete
+or privacy-suppressed observations retain the existing comparison rules. Legacy
+unbound inputs remain available for descriptive analysis and are not equivalent
+to this verification.
+
+Matching files establish only consistency with the supplied plan and selected
+export. Separate directory paths alone do not establish independent custody,
+observer accuracy, prior approval, disjoint actual cases or merchant participation.
+The external reviewer must establish those facts and review any discrepancy;
+no local command evaluates a release or commercial decision.
+
+Private operator evidence, recovery-generation selection and alert receiver
+binding inputs now share bounded descriptor reads that reject final-file links,
+private parent aliases, additional hardlinks and name or directory substitution
+during parsing. This is a local consistency check in trusted directories, not
+proof of independent ownership or remote immutability.
+
+
+### Arrival fidelity of representative synthetic exercises
+
+Scheduled-workload results distinguish executor task starts from actual HTTP
+invocations. For simultaneous replay, the earliest of the two actual HTTP
+invocations is attributed to the logical arrival; both response latencies retain
+their existing checks. Task-start observations remain available to diagnose
+harness overhead. The custom-plan option
+`--max-arrival-start-delay-seconds SECONDS` checks the largest actual request
+start delay against a separately agreed fidelity bound before the command can
+succeed. The check uses the unrounded measured delay; displayed values may be
+rounded. No new default is imposed on the fixed CI profiles and none of the
+original queue, acknowledgment, drain or mock-action gates change. A supplied
+bound does not establish that a fixture represents real merchant traffic.

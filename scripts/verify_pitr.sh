@@ -249,6 +249,38 @@ options = {"maximum_rehearsal_age": 3600, "require_distinct_device": False,
 healthy = publish(root / "health.json", primary, secondary, digest, evidence, **options)
 assert (healthy["integrity"], healthy["redundancy"], healthy["rehearsal"]) == ("verified", "verified", "passed")
 assert healthy["rehearsal_scope"] == "synthetic"
+# A second name for mutable status cannot become an independent recovery claim.
+import os
+from scripts.recovery_health import read_status
+health = root / "health.json"
+alias = root / "health-alias.json"
+os.link(health, alias)
+assert read_status(health, healthy["checked_at_epoch"], 60) is None
+try:
+    publish(health, primary, secondary, digest, evidence, **options)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Aliased recovery health was overwritten")
+assert health.samefile(alias)
+alias.unlink()
+assert read_status(health, healthy["checked_at_epoch"], 60)["integrity"] == "verified"
+print("PASS: actual recovery receipt rejected while multiply linked; preserved original")
+from scripts.recovery_binding import publish_expected
+key = root / "synthetic-binding-key"
+key.write_bytes(b"x" * 32)
+key.chmod(0o600)
+expected = root / "expected-generation"
+wrong = root / "different-generation"
+publish_expected(expected, key, "postgres", digest)
+publish_expected(wrong, key, "stack", digest)
+assert read_status(health, healthy["checked_at_epoch"], 3600, expected_binding_file=expected) is None
+bound = publish(health, primary, secondary, digest, evidence, binding_key_file=key, **options)
+assert bound["version"] == 4
+assert read_status(health, bound["checked_at_epoch"], 3600, expected_binding_file=wrong) is None
+assert read_status(health, bound["checked_at_epoch"], 3600, expected_binding_file=expected)["integrity"] == "verified"
+assert read_status(health, bound["checked_at_epoch"], 3600) is None
+print("PASS: actual recovery generation bound to independently selected expectation")
 secondary.rename(secondary.with_name("temporarily-unavailable"))
 degraded = publish(root / "health.json", primary, secondary, digest, evidence, **options)
 assert (degraded["integrity"], degraded["redundancy"], degraded["rehearsal"]) == ("verified", "failed", "passed")

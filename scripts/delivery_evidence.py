@@ -3,13 +3,12 @@
 import hashlib
 import hmac
 import json
-import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from scripts.archive_custody import fingerprint, private_dir, private_reader
 from scripts.check_operations import atomic_write, locked_state
+from scripts.local_evidence import read_private_bytes
 from scripts.recovery_health import valid_epoch
 
 
@@ -33,13 +32,7 @@ def https_endpoint(url):
 
 
 def read_binding_input(path, maximum):
-    path = Path(path)
-    private_dir(path.parent)
-    with private_reader(path) as (source, before):
-        raw = source.read(maximum + 1)
-        if len(raw) > maximum or fingerprint(os.fstat(source.fileno())) != fingerprint(before):
-            raise ValueError("Invalid private delivery binding input")
-    return raw
+    return read_private_bytes(path, maximum)
 
 
 def read_binding_key(path):
