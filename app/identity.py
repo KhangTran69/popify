@@ -132,7 +132,9 @@ def revoke_all_operator_sessions(db, *, reason, apply=False):
     else:
         counts = dict(
             db.execute(
-                select(OperatorSession.account_id, func.count()).group_by(OperatorSession.account_id)
+                select(OperatorSession.account_id, func.count()).group_by(
+                    OperatorSession.account_id
+                )
             ).all()
         )
     return {"affected_accounts": len(counts), "sessions": sum(counts.values())}

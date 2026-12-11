@@ -1174,7 +1174,6 @@ def verify_identity_lock_contention(sessions):
     )
 
 
-
 def verify_global_session_maintenance(sessions, admin, support):
     """Exercise audited maintenance against the isolated PostgreSQL schema."""
     with sessions() as db:
@@ -1194,18 +1193,15 @@ def verify_global_session_maintenance(sessions, admin, support):
             "sessions": sum(expected.values()),
         }
         assert expected_summary["sessions"] >= 2
-        assert identity.revoke_all_operator_sessions(
-            db, reason="policy_change"
-        ) == expected_summary
+        assert identity.revoke_all_operator_sessions(db, reason="policy_change") == expected_summary
         assert len(list(db.scalars(select(OperatorSession)))) == expected_summary["sessions"]
         existing_audit_ids = set(db.scalars(select(Audit.id)))
-        assert identity.revoke_all_operator_sessions(
-            db, reason="policy_change", apply=True
-        ) == expected_summary
+        assert (
+            identity.revoke_all_operator_sessions(db, reason="policy_change", apply=True)
+            == expected_summary
+        )
         assert not list(db.scalars(select(OperatorSession)))
-        new_events = [
-            row for row in db.scalars(select(Audit)) if row.id not in existing_audit_ids
-        ]
+        new_events = [row for row in db.scalars(select(Audit)) if row.id not in existing_audit_ids]
         assert len(new_events) == len(expected)
         assert {row.entity_id: row.details["revoked_sessions"] for row in new_events} == expected
         assert all(
@@ -1222,15 +1218,18 @@ def verify_global_session_maintenance(sessions, admin, support):
             (row.key, row.failures, row.expires_at)
             for row in db.scalars(select(LoginBucket).order_by(LoginBucket.key))
         ] == buckets_before
-        assert identity.revoke_all_operator_sessions(
-            db, reason="policy_change", apply=True
-        ) == {"affected_accounts": 0, "sessions": 0}
+        assert identity.revoke_all_operator_sessions(db, reason="policy_change", apply=True) == {
+            "affected_accounts": 0,
+            "sessions": 0,
+        }
         assert len(list(db.scalars(select(Audit)))) == len(existing_audit_ids) + len(expected)
     assert admin.get("/operators").status_code == 401
     assert support.get("/").status_code == 401
     sign_in(admin, "ci-admin")
     assert admin.get("/operators").status_code == 200
-    print("PASS: PostgreSQL maintenance revokes old sessions, preserves login budgets and accounts, audits actual deletions, and permits fresh authorized login")
+    print(
+        "PASS: PostgreSQL maintenance revokes old sessions, preserves login budgets and accounts, audits actual deletions, and permits fresh authorized login"
+    )
 
 
 def run():
