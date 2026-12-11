@@ -18,19 +18,11 @@ from scripts.archive_custody import (
     private_dir,
     private_reader,
     sync_dir,
-    validate_json_depth,
     verify_ciphertext_stream,
 )
 from scripts.archive_lifecycle import custody_lock
-from scripts.local_evidence import read_bounded
 from scripts.recovery_binding import generation_binding, public_status, require_binding
-from scripts.recovery_chain import (
-    load_private,
-    unique_json,
-    valid_digest,
-    verify_set,
-    write_private,
-)
+from scripts.recovery_chain import load_private, valid_digest, verify_set, write_private
 from scripts.recovery_objectives import evaluate
 
 RECEIPT_LIMIT = 4096
@@ -42,14 +34,7 @@ def valid_epoch(value):
 
 
 def read_witness(path):
-    def parse(raw):
-        try:
-            return validate_json_depth(unique_json(raw))
-        except RecursionError:
-            raise ValueError("Recovery witness nesting exceeds parser limit") from None
-
-    return read_bounded(path, RECEIPT_LIMIT, parse, private=True)
-
+    return load_private(path, RECEIPT_LIMIT, single_link=True)
 
 def verify_rehearsal(path, digest, now, maximum_age):
     try:

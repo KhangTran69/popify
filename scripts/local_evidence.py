@@ -22,7 +22,7 @@ def private_custody(file_info, directory_info):
         or directory_info.st_mode & 0o077
         or file_info.st_nlink != 1
     ):
-        raise ValueError("Operator evidence requires private owner-only custody")
+        raise ValueError("Operator evidence requires private owner-only custody and one filesystem link")
 
 
 def read_bounded(path, maximum, parse, *, private=False):
