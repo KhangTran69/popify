@@ -10,7 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.config import settings
-from app.metrics import record_admission_rejection
+from app.metrics import record_admission_active, record_admission_rejection
 
 WEBHOOK_BODY_LIMIT = 1_000_000
 FORM_API_BODY_LIMIT = 128 * 1024
@@ -18,6 +18,7 @@ MAX_CONCURRENT_MUTATIONS = 64
 MAX_CONCURRENT_LOGINS = 4
 RESERVED_WORKER_MUTATIONS = 4
 WORKER_CLASSES = ("orders", "support", "approvals")
+MAX_CONCURRENT_WORKER_CLASS = 16
 BODY_TIMEOUT_SECONDS = 15
 
 
@@ -137,7 +138,7 @@ class RequestBodyLimitMiddleware:
         self._worker_reserves = {kind: threading.BoundedSemaphore(1) for kind in WORKER_CLASSES}
         # A single class may borrow shared capacity but cannot monopolize it.
         self._worker_slots = {
-            kind: threading.BoundedSemaphore(RESERVED_WORKER_MUTATIONS) for kind in WORKER_CLASSES
+            kind: threading.BoundedSemaphore(MAX_CONCURRENT_WORKER_CLASS) for kind in WORKER_CLASSES
         }
 
     async def __call__(self, scope, receive, send):
@@ -174,9 +175,11 @@ class RequestBodyLimitMiddleware:
                     "Service busy; retry later",
                     {"Retry-After": "1"},
                 )(scope, receive, send)
+            record_admission_active(kind or "ordinary", 1)
             try:
                 return await self._bounded_request(scope, receive, send)
             finally:
+                record_admission_active(kind or "ordinary", -1)
                 self._slots.release()
         finally:
             if capacity_slot is not None:

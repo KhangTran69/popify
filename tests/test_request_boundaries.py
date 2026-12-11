@@ -480,6 +480,13 @@ def test_concurrent_admission_reserves_each_worker_class_and_recovers(monkeypatc
                 tasks.append(asyncio.create_task(request(paths[kind], [valid])))
                 assert await entered.get() == paths[kind]
             assert len(tasks) == security.MAX_CONCURRENT_MUTATIONS
+            from app.metrics import render
+
+            metrics = render()
+            assert 'popify_mutation_admission_active{kind="ordinary"} 60' in metrics
+            assert 'popify_mutation_admission_active{kind="orders"} 2' in metrics
+            assert 'popify_mutation_admission_active{kind="support"} 1' in metrics
+            assert 'popify_mutation_admission_active{kind="approvals"} 1' in metrics
             assert await request(paths["approvals"], [valid]) == 503
             tasks[-1].cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -491,6 +498,8 @@ def test_concurrent_admission_reserves_each_worker_class_and_recovers(monkeypatc
             assert await asyncio.gather(*tasks) == [204] * security.MAX_CONCURRENT_MUTATIONS
             assert await request("/api/support") == 204
             assert await request(paths["orders"], [valid]) == 204
+            for kind in ("ordinary", *security.WORKER_CLASSES):
+                assert f'popify_mutation_admission_active{{kind="{kind}"}} 0' in render()
         finally:
             release.set()
             await asyncio.gather(*tasks, return_exceptions=True)

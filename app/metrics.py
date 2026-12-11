@@ -12,6 +12,7 @@ _queue_wait_buckets: dict[tuple[str, float], int] = {}
 _queue_wait_sums: dict[str, float] = {}
 _queue_wait_counts: dict[str, int] = dict.fromkeys(("orders", "support"), 0)
 _invalid_queue_waits = dict.fromkeys(("orders", "support", "other"), 0)
+_admission_active = dict.fromkeys(("ordinary", "orders", "support", "approvals"), 0)
 _admission_rejections = dict.fromkeys(
     (
         (kind, reason)
@@ -59,6 +60,11 @@ def observe_duration(name: str, seconds: float, **labels: str) -> None:
     """Track a summed duration plus its sample count (Prometheus summary style)."""
     inc_counter(name + "_seconds_total", seconds, **labels)
     inc_counter(name + "_seconds_count", 1.0, **labels)
+
+
+def record_admission_active(kind: str, change: int) -> None:
+    with _lock:
+        _admission_active[kind] += change
 
 
 def record_admission_rejection(kind: str, reason: str) -> None:
@@ -113,6 +119,7 @@ def render() -> str:
         queue_wait_counts = dict(_queue_wait_counts)
         invalid_queue_waits = dict(_invalid_queue_waits)
         admission_rejections = dict(_admission_rejections)
+        admission_active = dict(_admission_active)
         webhook_ack_buckets = dict(_webhook_ack_buckets)
         webhook_ack_count = _webhook_ack_count
         webhook_ack_sum = _webhook_ack_sum
@@ -146,6 +153,9 @@ def render() -> str:
     lines.append("# TYPE popify_invalid_queue_wait_samples_total counter")
     for kind, count in sorted(invalid_queue_waits.items()):
         lines.append(f'popify_invalid_queue_wait_samples_total{{kind="{kind}"}} {count}')
+    lines.append("# TYPE popify_mutation_admission_active gauge")
+    for kind, active in sorted(admission_active.items()):
+        lines.append(f'popify_mutation_admission_active{{kind="{kind}"}} {active}')
     lines.append("# TYPE popify_admission_rejections_total counter")
     for (kind, reason), count in sorted(admission_rejections.items()):
         lines.append(

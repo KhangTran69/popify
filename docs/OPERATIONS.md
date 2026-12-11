@@ -558,7 +558,8 @@ The aggregate cap stays 64, with the ordinary mutation cap of 60 and
 login cap of four. The shared pool has 61 slots; order processing,
 support triage and exception scanning each have one separate worker
 slot available when the shared pool is full. Each authenticated worker
-class is bounded to four concurrent requests across both pools. Only
+class is bounded to 16 concurrent requests across both pools, preserving the
+existing 1–16 worker concurrency verification range. Only
 recognized POST worker routes with exactly one valid credential qualify.
 An ordinary request cannot acquire a reserved slot. Slots are released on
 completion, cancellation, timeout and failure. This is process-local
@@ -567,3 +568,8 @@ The concurrent ASGI regression holds 60 actual intake calls open, admits
 all three worker classes, rejects excess traffic, cancels and replaces
 one reserved call, and verifies recovery. Keep actual HTTP/n8n workload
 and approved deployed capacity validation separate.
+
+The fixed-label private `popify_mutation_admission_active` gauge reports
+actual acquired mutation slots per process (ordinary, orders, support and
+approvals), including the body-read interval. Saturation and recovery tests
+check all four values and their return to zero.
