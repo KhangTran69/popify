@@ -664,7 +664,11 @@ def add_recovery_health(
             "Suspend retention and key retirement; verify a separate recovery set.",
         )
     if result["rehearsal"] != "passed" or (
-        require_measured_rehearsal and result.get("rehearsal_scope") != "operator_supplied"
+        require_measured_rehearsal
+        and (
+            result.get("rehearsal_scope") != "operator_supplied"
+            or result.get("rehearsal_valid_until_epoch") is None
+        )
     ):
         add_operational_alert(
             snapshot,
@@ -774,7 +778,11 @@ def add_stack_health(
         ("operator_supplied", "synthetic") if allow_synthetic else ("operator_supplied",)
     )
     if result["rehearsal"] != "passed" or (
-        require_measured_rehearsal and result.get("rehearsal_scope") not in measured_scopes
+        require_measured_rehearsal
+        and (
+            result.get("rehearsal_scope") not in measured_scopes
+            or result.get("rehearsal_valid_until_epoch") is None
+        )
     ):
         add_operational_alert(
             snapshot,

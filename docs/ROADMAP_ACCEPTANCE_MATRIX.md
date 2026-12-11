@@ -64,3 +64,11 @@ Require its own current-revision results and independent review. None of the
 satisfied by these additions. See the existing matrix above for outstanding
 approved infrastructure, custody, merchant, manual accessibility, security
 review and operational ownership requirements.
+
+
+The next recovery and monitoring candidate checks actual rehearsal validity
+at monitor-read time, refuses mutable witness aliases, and prevents bound
+HTTPS delivery evidence from being treated as generic delivery evidence.
+These remain engineering prerequisites for operational health and backup/
+recovery; actual independent custody, rehearsal, approved receiver and staffed
+escalation are required separately. No gate has been advanced by this work.

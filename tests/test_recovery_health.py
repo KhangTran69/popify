@@ -448,7 +448,7 @@ def test_postgres_required_measured_rehearsal_preserves_scope_and_failure(tmp_pa
     assert [item["code"] for item in ordinary["alerts"]] == ["recovery_rehearsal_failed"]
     receipt(rehearsal, {**data, "scope": "operator_supplied"})
     verified = recovery_health.publish(*args, **options)
-    assert verified["version"] == 3 and verified["rehearsal"] == "passed"
+    assert verified["version"] == 5 and verified["rehearsal"] == "passed"
     recovered = snapshot()
     check_operations.add_recovery_health(recovered, path, 60, 1002, require_measured_rehearsal=True)
     assert not recovered["alerts"]

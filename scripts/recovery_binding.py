@@ -38,10 +38,10 @@ def read_expected(path):
 
 def require_binding(receipt, expected_file):
     if expected_file is None:
-        if receipt["version"] == 4:
+        if receipt["version"] in (4, 6):
             raise ValueError("Bound receipt requires an independently selected generation")
         return
-    if receipt["version"] != 4 or not hmac.compare_digest(
+    if receipt["version"] not in (4, 6) or not hmac.compare_digest(
         read_expected(expected_file), receipt["generation_binding"]
     ):
         raise ValueError("Recovery evidence does not match the selected generation")
