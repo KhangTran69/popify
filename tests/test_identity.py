@@ -174,6 +174,10 @@ def test_admin_account_controls_and_audit(identity_db):
     page = admin.get("/operators")
     assert page.status_code == 200 and "test-support" in page.text
     assert "pbkdf2_sha256" not in page.text
+    row = re.search(
+        r'<form method="post" action="/operators/test-support">(.*?)</form>', page.text, re.S
+    ).group(1)
+    version = re.search(r'name="observed_version" value="(\d+)"', row).group(1)
     support = TestClient(main.app, follow_redirects=False)
     login(support, "support")
     assert (
@@ -183,14 +187,39 @@ def test_admin_account_controls_and_audit(identity_db):
         ).status_code
         == 403
     )
+    change = {"action": "role", "role": "reviewer", "csrf_token": token}
+    for accept in ("*/*", "application/json", "text/html"):
+        rejected = admin.post(
+            "/operators/test-support", data=change, headers={"Accept": accept}
+        )
+        assert rejected.status_code == 409
+        assert support.get("/").status_code == 200
+    with identity_db() as db:
+        account = db.scalar(
+            select(OperatorAccount).where(OperatorAccount.username == "test-support")
+        )
+        assert account.role == "support"
+        assert not db.scalar(
+            select(Audit.id).where(
+                Audit.entity_type == "operator",
+                Audit.entity_id == account.id,
+                Audit.event == "operator_account_role",
+            )
+        )
     assert (
         admin.post(
             "/operators/test-support",
-            data={"action": "role", "role": "reviewer", "csrf_token": token},
+            data={**change, "observed_version": version},
         ).status_code
         == 303
     )
     assert support.get("/").status_code == 401
+    stale = admin.post(
+        "/operators/test-support",
+        data={**change, "role": "auditor", "observed_version": version},
+        headers={"Accept": "application/json"},
+    )
+    assert stale.status_code == 409
     assert (
         admin.post(
             "/operators/test-admin", data={"action": "disable", "csrf_token": token}

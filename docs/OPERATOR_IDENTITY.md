@@ -52,3 +52,12 @@ approved private maintenance window and stricter configuration before
 allowing fresh sign-ins. No tokens or usernames appear in CLI output.
 The console now announces committed changes once and identifies each
 account action by its visible action plus target name for assistive users.
+
+
+All HTTP account changes require the observed administration version from
+the account list, regardless of the Accept header. Clients omitting the
+version receive 409 and must fetch the current account before retrying.
+A stale version is rejected under the existing serialized transaction.
+HTML clients retain the accessible conflict feedback; other clients receive
+a safe conflict response. The trusted deployment CLI retains its separately
+authorized maintenance and break-glass procedures.
