@@ -109,6 +109,7 @@ def prune_redundant(
     retained_directory = private_dir(retained.parent)
     if require_distinct_device and source_directory.st_dev == retained_directory.st_dev:
         raise ValueError("Require independently mounted retained copy")
+
     # Physical recovery-set bases must never be pruned as standalone archives.
     # A matching ciphertext alone cannot prove the surviving WAL chain exists.
     def check_directories():
