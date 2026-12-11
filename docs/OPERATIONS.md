@@ -472,3 +472,30 @@ fixed-workflow metric and alert identifies future timestamps in the latest
 poll, completion or failure observations. This complements durable incident
 continuity; actual scraper, receiver and on-call verification remains
 necessary before operational acceptance.
+
+
+### Disposable image acquisition and worker admission under pressure
+
+CommerceOps acquires the existing PostgreSQL, n8n and (where needed) nginx
+images before starting the disposable stack. A bounded three-attempt pull
+budget retries recognized transient registry transport errors, with a
+90-second timeout per attempt and 5/15-second backoff. Distinct image pulls
+run concurrently. Permanent authorization, tag and integrity failures are
+not retried. An exhausted pull fails the job; no substitute image or skipped
+assertion is allowed. Compose starts once using the acquired service images;
+application build, readiness, worker execution and workload assertions
+are not retried by this helper. BuildKit base image resolution and package
+mirrors remain separate dependencies. This is CI resilience, not a registry
+availability guarantee or a deployed recovery mechanism.
+
+The application keeps the existing aggregate 64 concurrent mutation bound
+and four-login bound. Four aggregate slots are reserved for authenticated
+internal worker POST requests: ordinary mutation intake has a 60-slot
+sub-budget. Duplicate, absent or invalid worker credentials do not qualify.
+All requests still share the aggregate limit, and endpoint authentication,
+body bounds, transaction limits, private ingress and durable polling remain
+unchanged. Admission rejection continues to emit the existing fixed-label
+capacity metric. This protects scheduled draining under concurrent intake;
+the reservation size is a provisional per-process engineering choice,
+not a deployed capacity claim. Verify the original workload profiles and
+representative approved topology before release.
