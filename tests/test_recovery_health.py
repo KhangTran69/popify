@@ -531,3 +531,93 @@ def test_wal_failure_cannot_resolve_stale_custody_without_fresh_success(tmp_path
         assert result["delivered"] == len(expected)
     assert check_operations.update_outbox(outbox) == []
     assert all(relay_alerts.remote_event_bytes(event) for event in sink)
+
+
+@pytest.mark.parametrize("kind", ["postgres", "stack", "audit", "retention"])
+def test_mutable_health_alias_cannot_resolve_incident_or_be_overwritten(
+    tmp_path, monkeypatch, kind
+):
+    import os
+    from functools import partial
+
+    from scripts import audit_health, recovery_retention, stack_health
+
+    primary, secondary = tmp_path / "primary", tmp_path / "secondary"
+    for directory in (primary, secondary):
+        directory.mkdir(mode=0o700)
+    path, alias, outbox = [tmp_path / name for name in ("health.json", "alias.json", "outbox")]
+    monkeypatch.setattr(check_operations.time, "time", lambda: 1000)
+    recovery_options = {
+        "maximum_rehearsal_age": 60,
+        "now": 1001,
+        "require_distinct_device": False,
+    }
+    args = (path, primary, secondary, "a" * 64, tmp_path / "absent")
+    if kind == "postgres":
+        failed = health_data(integrity="failed", redundancy="failed")
+        healthy = health_data()
+        project = check_operations.add_recovery_health
+        publish = partial(recovery_health.publish, *args, **recovery_options)
+        code, stale = "recovery_chain_failed", "recovery_health_stale"
+    elif kind == "stack":
+        failed = health_data(integrity="failed", redundancy="failed", key_usability="unavailable")
+        healthy = health_data(key_usability="verified")
+        project = check_operations.add_stack_health
+        publish = partial(stack_health.publish, *args, **recovery_options)
+        code, stale = "stack_chain_failed", "stack_health_stale"
+    elif kind == "audit":
+        failed = {"version": 1, "checked_at_epoch": 1000, "status": "inconsistent"}
+        healthy = {**failed, "status": "verified"}
+        project = check_operations.add_audit_health
+        publish = partial(audit_health.publish, path, lambda: "verified", now=1001)
+        code, stale = "audit_integrity_failed", "audit_health_stale"
+    else:
+        failed = {
+            "version": 1,
+            "checked_at_epoch": 1000,
+            "inventory": "verified",
+            "redundancy": "failed",
+            "key_review": "not_requested",
+        }
+        healthy = {**failed, "redundancy": "verified"}
+        project = check_operations.add_retention_health
+        publish = partial(recovery_retention.publish_health, path, tmp_path / "absent", now=1001)
+        code, stale = "retention_redundancy_failed", "retention_health_stale"
+
+    receipt(path, failed)
+    first = snapshot()
+    project(first, path, 60, 1000)
+    assert code in {alert["code"] for alert in first["alerts"]}
+    opened = check_operations.update_outbox(outbox, first)
+    for event in opened:
+        check_operations.update_outbox(outbox, acknowledge=event["event_id"])
+
+    receipt(path, healthy)
+    os.link(path, alias)
+    before = path.read_bytes()
+    observed = snapshot()
+    project(observed, path, 60, 1000)
+    assert [alert["code"] for alert in observed["alerts"]] == [stale]
+    events = check_operations.update_outbox(outbox, observed)
+    assert all(event["transition"] != "resolved" for event in events)
+    assert code in observed["unconfirmed_alert_codes"]
+    with pytest.raises(ValueError, match="one filesystem link"):
+        publish()
+    assert path.samefile(alias) and path.read_bytes() == before
+    alias.unlink()
+    recovered = snapshot()
+    project(recovered, path, 60, 1000)
+    resolved = check_operations.update_outbox(outbox, recovered)
+    assert any(event["code"] == code and event["transition"] == "resolved" for event in resolved)
+
+
+def test_retention_health_refuses_clock_rollback(tmp_path):
+    from scripts import recovery_retention
+
+    path = tmp_path / "retention.json"
+    inventory = tmp_path / "unavailable.json"
+    recovery_retention.publish_health(path, inventory, now=1000)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="clock rollback"):
+        recovery_retention.publish_health(path, inventory, now=999)
+    assert path.read_bytes() == before

@@ -227,11 +227,17 @@ def publish_health(path, inventory, *, candidate_key=None, now=None, require_dis
     private_dir(path.parent)
     # A dedicated status directory avoids nesting the inventory's copy locks.
     with custody_lock(path.parent):
-        if path.exists() or path.is_symlink():
-            validate_health(load_private(path, 4096))
+        previous = (
+            validate_health(load_private(path, 4096, single_link=True))
+            if path.exists() or path.is_symlink()
+            else None
+        )
+        checked_at = int(time.time()) if now is None else now
+        if previous is not None and checked_at < previous["checked_at_epoch"]:
+            raise ValueError("Retention health clock rollback")
         result = {
             "version": 1,
-            "checked_at_epoch": int(time.time()) if now is None else now,
+            "checked_at_epoch": checked_at,
             "inventory": "failed",
             "redundancy": "unknown",
             "key_review": "unknown",
@@ -272,7 +278,7 @@ def read_health(path, now, maximum_age):
     try:
         path = Path(path)
         private_dir(path.parent)
-        result = validate_health(load_private(path, 4096))
+        result = validate_health(load_private(path, 4096, single_link=True))
         if not 0 <= now - result["checked_at_epoch"] <= maximum_age:
             raise ValueError("Retention health receipt is stale")
     except (OSError, ValueError):

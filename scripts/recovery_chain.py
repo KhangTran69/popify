@@ -88,8 +88,10 @@ def unique_json(raw):
     return json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid)
 
 
-def load_private(path, limit, *, expected_sha256=None):
+def load_private(path, limit, *, expected_sha256=None, single_link=False):
     with private_reader(path) as (source, before):
+        if single_link and before.st_nlink != 1:
+            raise ValueError("Mutable recovery evidence must have one filesystem link")
         if before.st_size > limit:
             raise ValueError("Recovery metadata exceeds size bound")
         raw = source.read(limit + 1)
