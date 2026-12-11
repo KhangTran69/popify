@@ -430,3 +430,22 @@ per-process queue serialization, mock-only extra support dispatch and
 existing polling/batch limits remain unchanged. This is a best-effort
 latency improvement, not a durable dispatch guarantee; durable intake,
 worker idempotency and scheduled recovery remain authoritative.
+
+
+### Worker incident continuity and mutable health custody
+
+A stale, future-dated or disabled worker observation cannot resolve an
+existing worker failure incident. The monitor retains the earlier incident
+as unconfirmed while separately opening the stale-worker alert if the
+worker is enabled. A fresh healthy poll is required to resolve the failure;
+a fresh failed poll confirms only that polling has resumed. Keep the
+existing 180-second worker staleness and 120-second queue age thresholds.
+The operational status view remains a snapshot, not the durable incident
+history; inspect the independently maintained outbox for unconfirmed codes.
+
+Mutable recovery, stack, audit and retention receipts now use the same
+stable private descriptor reader as selected generation evidence. A
+substitution during parsing or an additional filesystem link cannot provide
+a valid observation. Immutable catalog verification keeps its existing
+digest and archive semantics. These checks do not replace independent
+custody and authenticated evidence transport.

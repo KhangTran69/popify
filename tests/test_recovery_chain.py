@@ -636,3 +636,23 @@ def test_postgres_key_check_rejects_transient_ciphertext_replacement(tmp_path, m
         recovery_health.check_key_usability(root, catalog, digest, keyring)
     assert not calls
     assert verify_set(root, digest) == catalog
+
+
+def test_mutable_recovery_metadata_refuses_substitution_during_parse(tmp_path, monkeypatch):
+    from scripts import recovery_chain
+
+    path = tmp_path / "status.json"
+    private_write(path, b'{"version":1}')
+    original = recovery_chain.unique_json
+
+    def substitute(raw):
+        replacement = tmp_path / "replacement"
+        private_write(replacement, raw)
+        replacement.replace(path)
+        return original(raw)
+
+    monkeypatch.setattr(recovery_chain, "unique_json", substitute)
+    with pytest.raises(ValueError, match="changed"):
+        recovery_chain.load_private(path, 4096, single_link=True)
+    monkeypatch.setattr(recovery_chain, "unique_json", original)
+    assert recovery_chain.load_private(path, 4096, single_link=True) == {"version": 1}

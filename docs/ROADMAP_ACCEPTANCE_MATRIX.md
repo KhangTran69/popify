@@ -80,3 +80,11 @@ HTTP deadline, worker transaction limits and scheduled fallback. Validate
 the current dispatch and fixed workload profiles before treating the
 candidate as ready. No representative deployment or latency improvement
 is claimed from the deterministic dispatch regressions alone.
+
+
+The worker incident continuity candidate preserves known failures when the
+current poll is stale, future-dated or disabled, and centralizes private
+mutable health receipt identity checks across PostgreSQL, stack, audit
+and retention health. Its regressions exercise the real database-derived
+snapshot and durable alert transitions. No external availability or audit
+acceptance is inferred.

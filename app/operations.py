@@ -221,6 +221,11 @@ def operational_snapshot(db, *, preview=False):
                 "last_failure_reason": last_failure_reason,
             }
         )
+        if state in ("stale", "disabled"):
+            # An absent or invalid current poll cannot prove a known failure resolved.
+            preserve_codes.append(f"worker_{item['number']}_failed")
+        if state == "disabled":
+            preserve_codes.append(f"worker_{item['number']}_stale")
         if state in ("stale", "failed"):
             alert(
                 f"worker_{item['number']}_{state}",
