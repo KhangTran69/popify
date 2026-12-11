@@ -26,7 +26,7 @@ from scripts.delivery_evidence import (
 )
 from scripts.delivery_evidence import inspect as inspect_delivery
 from scripts.local_evidence import read_private_bytes
-from scripts.relay_alerts import retry_matches_event, retry_record
+from scripts.relay_alerts import require_retry_receiver, retry_matches_event, retry_record
 from scripts.watchdog_history import policy_binding, publish_policy, record, schedule
 
 
@@ -46,7 +46,7 @@ def heartbeat_status(path, component, now, maximum_age):
     }
 
 
-def relay_retry_status(outbox, pending):
+def relay_retry_status(outbox, pending, expected_binding=None):
     """Observe durable retry state without taking the relay's long-lived lock."""
     path = outbox.with_name(outbox.name + ".retry.json")
     try:
@@ -57,6 +57,10 @@ def relay_retry_status(outbox, pending):
     if not pending or retry.get("event_id") != pending[0]["event_id"]:
         return {"status": "clear", "attempts": 0}
     if not retry_matches_event(retry, pending[0]):
+        return {"status": "unavailable", "attempts": None}
+    try:
+        require_retry_receiver(retry, pending[0], expected_binding)
+    except ValueError:
         return {"status": "unavailable", "attempts": None}
     status = retry["reason"]
     if status == "in_flight":
@@ -108,7 +112,7 @@ def inspect(
             if any(event["observed_at_epoch"] > now for event in data["pending"]):
                 raise ValueError("Future alert event")
             handoff = handoff_summary(data["pending"], now, max_pending_age)
-            retry = relay_retry_status(outbox, data["pending"])
+            retry = relay_retry_status(outbox, data["pending"], delivery_binding)
     except (OSError, ValueError):
         handoff = {"status": "unavailable", "pending_count": None, "oldest_pending_seconds": None}
         retry = {"status": "unavailable", "attempts": None}
@@ -183,7 +187,9 @@ def main(argv=None):
     if args.publish_history_policy != args.confirm_approved_history_policy or (
         args.publish_history_policy and not all(policy_files)
     ):
-        parser.error("Publishing a selected policy requires explicit approval and both private files")
+        parser.error(
+            "Publishing a selected policy requires explicit approval and both private files"
+        )
     try:
         now = int(time.time())
         receiver = expected_receiver_binding(*binding_files) if all(binding_files) else None

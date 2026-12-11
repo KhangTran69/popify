@@ -6,6 +6,7 @@ No external receiver is contacted unless explicitly configured and confirmed.
 
 import argparse
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -34,6 +35,7 @@ from scripts.delivery_evidence import (
     https_endpoint,
     read_binding_key,
     receiver_binding,
+    valid_binding,
 )
 from scripts.delivery_evidence import record as record_delivery
 
@@ -304,6 +306,12 @@ def retry_matches_event(retry, event):
     return retry.get("event_sha256") in (None, event_digest(event))
 
 
+def require_retry_receiver(retry, event, binding):
+    if retry.get("event_id") == event["event_id"] and retry.get("version") == 3:
+        if binding is None or not hmac.compare_digest(retry["receiver_binding"], binding):
+            raise ValueError("Receiver differs from durable selection in retry evidence")
+
+
 def relay_pending(outbox, sink, *, limit=100):
     if not 1 <= limit <= 500:
         raise ValueError("Invalid relay limit")
@@ -311,6 +319,9 @@ def relay_pending(outbox, sink, *, limit=100):
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
         enforce_selection(path, None)
         events = update_outbox(path)
+        if events:
+            with locked_state(path.with_name(path.name + ".retry.json")) as (_, previous):
+                require_retry_receiver(retry_record(previous), events[0], None)
         delivered = 0
         for event in events[:limit]:
             if not current_head_matches(update_outbox(path), event):
@@ -332,13 +343,15 @@ def retry_record(previous):
     ):
         return {}
     fields = {"version", "event_id", "attempts", "next_attempt_epoch", "reason"}
-    if isinstance(previous, dict) and previous.get("version") == 2:
+    if isinstance(previous, dict) and previous.get("version") in (2, 3):
         fields.add("event_sha256")
+    if isinstance(previous, dict) and previous.get("version") == 3:
+        fields.add("receiver_binding")
     if (
         not isinstance(previous, dict)
         or set(previous) != fields
         or type(previous["version"]) is not int
-        or previous["version"] not in (1, 2)
+        or previous["version"] not in (1, 2, 3)
         or not isinstance(previous["event_id"], str)
         or not re.fullmatch(r"[0-9a-f]{32}", previous["event_id"])
         or type(previous["attempts"]) is not int
@@ -348,11 +361,13 @@ def retry_record(previous):
         or previous["reason"] not in ("in_flight", "temporary", "blocked")
     ):
         raise ValueError("Invalid relay retry state")
-    if previous["version"] == 2 and (
+    if previous["version"] in (2, 3) and (
         not isinstance(previous["event_sha256"], str)
         or not re.fullmatch(r"[0-9a-f]{64}", previous["event_sha256"])
     ):
         raise ValueError("Invalid relay retry digest")
+    if previous["version"] == 3 and not valid_binding(previous["receiver_binding"]):
+        raise ValueError("Invalid relay retry receiver binding")
     return previous
 
 
@@ -407,6 +422,8 @@ def relay_with_retry(
         delivered = 0
         status = "clear"
         events = update_outbox(path)
+        if events:
+            require_retry_receiver(retry, events[0], binding)
         enforce_selection(
             path,
             binding,
@@ -447,6 +464,8 @@ def relay_with_retry(
                 "next_attempt_epoch": current + delay,
                 "reason": "in_flight",
             }
+            if binding is not None:
+                retry.update(version=3, receiver_binding=binding)
             write_retry(retry_path, retry)
             try:
                 sink(event.copy())

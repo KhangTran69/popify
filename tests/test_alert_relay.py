@@ -603,6 +603,20 @@ def test_bound_outbox_rejects_receiver_switch_and_downgrade_after_interruption(t
             relay.relay_with_retry(path, sink, now=lambda: 1005, **configuration)
     with pytest.raises(ValueError, match="durable selection"):
         relay.relay_pending(path, lambda event: pytest.fail("Must not send"))
+    from scripts.delivery_evidence import selection_path
+
+    selection = selection_path(path)
+    saved_selection = selection.read_bytes()
+    selection.unlink()
+    with pytest.raises(ValueError, match="retry evidence"):
+        relay.relay_with_retry(path, original, now=lambda: 1005)
+    with pytest.raises(ValueError, match="retry evidence"):
+        relay.relay_pending(path, lambda event: pytest.fail("Must not send"))
+    # A missing selection cannot be silently repaired even with the same key.
+    with pytest.raises(ValueError, match="unresolved legacy delivery"):
+        relay.relay_with_retry(path, original, now=lambda: 1005, **options)
+    selection.write_bytes(saved_selection)
+    selection.chmod(0o600)
     assert sent == [(original.host, events[0]["event_id"])]
     assert update_outbox(path) == events
     assert relay.relay_with_retry(path, original, now=lambda: 1005, **options)["delivered"] == 2
@@ -624,7 +638,10 @@ def test_cannot_assign_unresolved_legacy_retry_to_selected_receiver(tmp_path):
     sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts", "synthetic-token-123")
     with pytest.raises(ValueError, match="unresolved legacy delivery"):
         relay.relay_with_retry(
-            path, sink, now=lambda: 1005,
-            record_delivery_evidence=True, delivery_binding_key=b"k" * 32,
+            path,
+            sink,
+            now=lambda: 1005,
+            record_delivery_evidence=True,
+            delivery_binding_key=b"k" * 32,
         )
     assert update_outbox(path) == events

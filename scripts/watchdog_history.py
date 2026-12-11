@@ -45,7 +45,9 @@ def policy_binding(key_file, window, outbox, policy):
         "policy": policy,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-    return hmac.new(key, b"popify-watchdog-history-policy-v1\0" + encoded, hashlib.sha256).hexdigest()
+    return hmac.new(
+        key, b"popify-watchdog-history-policy-v1\0" + encoded, hashlib.sha256
+    ).hexdigest()
 
 
 def publish_policy(path, binding):

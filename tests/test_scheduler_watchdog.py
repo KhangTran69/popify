@@ -315,12 +315,20 @@ def test_watchdog_refuses_wrong_or_missing_selected_receiver(tmp_path, monkeypat
     assert check(path)["status"] == "unavailable"
     for other in ("b" * 64, binding):
         result = inspect(
-            path, max_monitor_age=60, max_relay_age=60, max_pending_age=90,
-            now=1000, required_delivery_kind="https", max_delivery_age=60,
+            path,
+            max_monitor_age=60,
+            max_relay_age=60,
+            max_pending_age=90,
+            now=1000,
+            required_delivery_kind="https",
+            max_delivery_age=60,
             delivery_binding=other,
         )
         assert result["receiver_selection"] == ("matched" if other == binding else "unavailable")
         assert result["status"] == ("healthy" if other == binding else "unavailable")
     with pytest.raises(ValueError, match="bound receipt"):
         delivery_evidence.record(path, "local", 1001)
-    assert delivery_evidence.inspect(path, "https", 1001, 60, expected_binding=binding)["status"] == "observed"
+    assert (
+        delivery_evidence.inspect(path, "https", 1001, 60, expected_binding=binding)["status"]
+        == "observed"
+    )

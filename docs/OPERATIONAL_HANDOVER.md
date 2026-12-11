@@ -108,3 +108,10 @@ The watchdog reports a mismatched/missing expectation as unavailable for a
 selected receiver. Preserve the original outbox and receiver selection;
 use a distinct approved outbox for a new receiver, not manual state deletion.
 No external receiver is contacted by these synthetic regressions.
+
+The bound retry marker also records the receiver binding before any delivery.
+Removing only the selection file cannot make an interrupted bound event
+eligible for an unbound or different receiver. Missing selected state fails
+closed; recover the independently retained selection using the approved
+incident process. This is local continuity protection, not protection
+against arbitrary replacement of every private state file.

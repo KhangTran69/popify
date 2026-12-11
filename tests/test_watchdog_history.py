@@ -138,7 +138,10 @@ def test_bound_history_rejects_policy_changes_and_unbound_reports(tmp_path):
     assert report["policy_binding_verified"]
     assert binding not in json.dumps(report)
     assert str(source) not in before.decode()
-    assert watchdog_history.policy_binding(key, window(), source.with_suffix(".other"), policy) != binding
+    assert (
+        watchdog_history.policy_binding(key, window(), source.with_suffix(".other"), policy)
+        != binding
+    )
 
 
 def test_bound_history_refuses_legacy_upgrade(tmp_path):
@@ -160,17 +163,28 @@ def test_policy_selection_cli_is_no_clobber_and_rejects_drift(tmp_path, monkeypa
     outbox = tmp_path / "missing-outbox.json"
     monkeypatch.setattr(watch_operations.time, "time", lambda: 1000)
     args = [
-        "--outbox-file", str(outbox),
-        "--max-monitor-age-seconds", "60",
-        "--max-relay-age-seconds", "60",
-        "--max-pending-age-seconds", "60",
-        "--history-file", str(path),
-        "--history-scope", "synthetic",
-        "--history-start-epoch", "1000",
-        "--history-end-epoch", "1300",
-        "--history-interval-seconds", "60",
-        "--history-policy-key-file", str(key),
-        "--expected-history-policy-file", str(selected),
+        "--outbox-file",
+        str(outbox),
+        "--max-monitor-age-seconds",
+        "60",
+        "--max-relay-age-seconds",
+        "60",
+        "--max-pending-age-seconds",
+        "60",
+        "--history-file",
+        str(path),
+        "--history-scope",
+        "synthetic",
+        "--history-start-epoch",
+        "1000",
+        "--history-end-epoch",
+        "1300",
+        "--history-interval-seconds",
+        "60",
+        "--history-policy-key-file",
+        str(key),
+        "--expected-history-policy-file",
+        str(selected),
     ]
     publish = args + ["--publish-history-policy", "--confirm-approved-history-policy"]
     assert watch_operations.main(publish) == 0
