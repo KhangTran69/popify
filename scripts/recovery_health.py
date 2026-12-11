@@ -24,7 +24,13 @@ from scripts.archive_custody import (
 from scripts.archive_lifecycle import custody_lock
 from scripts.local_evidence import read_bounded
 from scripts.recovery_binding import generation_binding, public_status, require_binding
-from scripts.recovery_chain import load_private, unique_json, valid_digest, verify_set, write_private
+from scripts.recovery_chain import (
+    load_private,
+    unique_json,
+    valid_digest,
+    verify_set,
+    write_private,
+)
 from scripts.recovery_objectives import evaluate
 
 RECEIPT_LIMIT = 4096
