@@ -1174,6 +1174,65 @@ def verify_identity_lock_contention(sessions):
     )
 
 
+
+def verify_global_session_maintenance(sessions, admin, support):
+    """Exercise audited maintenance against the isolated PostgreSQL schema."""
+    with sessions() as db:
+        expected = {}
+        for row in db.scalars(select(OperatorSession)):
+            expected[row.account_id] = expected.get(row.account_id, 0) + 1
+        accounts_before = [
+            (row.id, row.username, row.role, row.active, row.password_hash)
+            for row in db.scalars(select(OperatorAccount).order_by(OperatorAccount.id))
+        ]
+        buckets_before = [
+            (row.key, row.failures, row.expires_at)
+            for row in db.scalars(select(LoginBucket).order_by(LoginBucket.key))
+        ]
+        expected_summary = {
+            "affected_accounts": len(expected),
+            "sessions": sum(expected.values()),
+        }
+        assert expected_summary["sessions"] >= 2
+        assert identity.revoke_all_operator_sessions(
+            db, reason="policy_change"
+        ) == expected_summary
+        assert len(list(db.scalars(select(OperatorSession)))) == expected_summary["sessions"]
+        existing_audit_ids = set(db.scalars(select(Audit.id)))
+        assert identity.revoke_all_operator_sessions(
+            db, reason="policy_change", apply=True
+        ) == expected_summary
+        assert not list(db.scalars(select(OperatorSession)))
+        new_events = [
+            row for row in db.scalars(select(Audit)) if row.id not in existing_audit_ids
+        ]
+        assert len(new_events) == len(expected)
+        assert {row.entity_id: row.details["revoked_sessions"] for row in new_events} == expected
+        assert all(
+            row.event == "operator_account_revoke"
+            and row.actor == "deployment_admin"
+            and row.details["reason"] == "policy_change"
+            for row in new_events
+        )
+        assert [
+            (row.id, row.username, row.role, row.active, row.password_hash)
+            for row in db.scalars(select(OperatorAccount).order_by(OperatorAccount.id))
+        ] == accounts_before
+        assert [
+            (row.key, row.failures, row.expires_at)
+            for row in db.scalars(select(LoginBucket).order_by(LoginBucket.key))
+        ] == buckets_before
+        assert identity.revoke_all_operator_sessions(
+            db, reason="policy_change", apply=True
+        ) == {"affected_accounts": 0, "sessions": 0}
+        assert len(list(db.scalars(select(Audit)))) == len(existing_audit_ids) + len(expected)
+    assert admin.get("/operators").status_code == 401
+    assert support.get("/").status_code == 401
+    sign_in(admin, "ci-admin")
+    assert admin.get("/operators").status_code == 200
+    print("PASS: PostgreSQL maintenance revokes old sessions, preserves login budgets and accounts, audits actual deletions, and permits fresh authorized login")
+
+
 def run():
     if (
         os.environ.get("POPIFY_CONFIRM_DISPOSABLE") != "1"
@@ -1329,6 +1388,7 @@ def run():
             replay = TestClient(main.app, base_url="https://testserver", follow_redirects=False)
             replay.cookies.set("session", cookie)
             assert replay.get("/").status_code == 401
+            verify_global_session_maintenance(sessions, admin, support)
         print(
             "PASS: production configuration, secure cookie attributes, PostgreSQL-backed roles, attributable triage and approval, mock execution and session revocation"
         )
