@@ -223,7 +223,9 @@ def main(argv=None):
     try:
         with locked_state(args.history_file) as (_, data):
             expected, window = (
-                read_policy(args.expected_policy_file) if args.expected_policy_file else (None, None)
+                read_policy(args.expected_policy_file)
+                if args.expected_policy_file
+                else (None, None)
             )
             result = summarize(
                 data, int(time.time()), expected_binding=expected, expected_window=window
