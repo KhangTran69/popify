@@ -170,3 +170,25 @@ valid entered fields and assigns a replay-stable opaque key, but queues nothing.
 Only a subsequent explicit queue submission can create the new inquiry. Include
 this conflict/correction journey in the agreed error rubric and active handling
 observation protocol; do not infer an actual handling-time improvement from CI.
+
+### Selected measurement protocol
+
+For a new bound capture, the approved measurement method and error rubric may
+be selected as one exact, owner-only UTF-8 document (maximum 65,536 bytes).
+Keep the document in a separate approved private directory, with no customer
+or participant identifiers. Initialize with `--bind-plan --protocol-file`
+and the selected file path. Supply `--expected-protocol-file` on plan publication,
+recording, missing observations, export, sealing and evaluation. The capture
+and preregistration bind the exact bytes; changing even a document with the
+same numeric revisions blocks the operation, including finalization of a
+running observation. Resolve an interrupted observation as missing using the
+original approved protocol; never retime it.
+
+For strict finalized evaluation add `--require-selected-protocol` to
+`--require-finalized-operator-evidence` and supply all three independently
+selected files (plan, export digest and protocol). Legacy descriptive captures
+remain readable through the existing modes but cannot satisfy the new selected
+protocol mode. The report discloses only whether the protocol matched, never
+its text or digest. This comparison does not establish independent custody,
+participant uniqueness, actual consent, error assessment quality or an
+approved M9/M12 decision. Actual protocol and scope approval are still required.

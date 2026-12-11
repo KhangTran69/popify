@@ -195,3 +195,12 @@ the historical latency cause or approves a release. All 13 entries and seven
 decision gates above remain controlling, including separate review, approved
 host/receiver/key custody, real Shopify development store, manual accessibility,
 merchant participation, legal/commercial and sustainable ownership decisions.
+
+The support conflict continuation preserves the saved inquiry and allows a
+separate draft only after explicit operator preparation, with a stable opaque
+key and no mutation until a later queue submission. The protocol-bound capture
+candidate additionally binds the exact selected private measurement/rubric
+document into preregistration, recording and finalized evaluation. Require
+current-revision application, browser and evidence regression validation.
+Neither synthetic handling-time records nor document equality establish
+merchant participation, privacy approval or measured commercial value.
