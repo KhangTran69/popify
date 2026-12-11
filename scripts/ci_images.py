@@ -13,7 +13,10 @@ RETRY_DELAYS = (5, 15)
 
 # Recognize transient registry transport failures, not permanent authorization,
 # missing tags, integrity failures, configuration errors or failed assertions.
-TRANSIENT_STATUS = re.compile(r"\b(?:500|502|503|504)\s+(?:internal server error|bad gateway|service unavailable|gateway timeout)\b", re.I)
+TRANSIENT_STATUS = re.compile(
+    r"\b(?:500|502|503|504)\s+(?:internal server error|bad gateway|service unavailable|gateway timeout)\b",
+    re.I,
+)
 
 
 def transient_registry_error(output):
@@ -51,7 +54,11 @@ def acquire(image, *, run=subprocess.run, sleep=time.sleep):
                 return True
             transient = transient_registry_error(result.stdout + "\n" + result.stderr)
         if not transient or attempt == ATTEMPTS - 1:
-            reason = "transient registry attempts exhausted" if transient else "nonretryable pull failure"
+            reason = (
+                "transient registry attempts exhausted"
+                if transient
+                else "nonretryable pull failure"
+            )
             print(f"Image acquisition failed: {image} ({reason})", flush=True)
             return False
         print(f"Transient registry failure for {image}; retry {attempt + 2}/{ATTEMPTS}", flush=True)
