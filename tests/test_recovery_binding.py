@@ -140,7 +140,12 @@ def test_publisher_binds_exact_digest_and_redacts_cli_status(tmp_path, monkeypat
     unbound = {k: v for k, v in options.items() if k != "binding_key_file"}
     with pytest.raises(ValueError, match="cannot be downgraded"):
         module.publish(
-            receipt, primary, secondary, digest, witness, require_measured_rehearsal=True,
+            receipt,
+            primary,
+            secondary,
+            digest,
+            witness,
+            require_measured_rehearsal=True,
             **unbound,
         )
     assert receipt.read_bytes() == before

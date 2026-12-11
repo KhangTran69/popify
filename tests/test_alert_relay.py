@@ -579,7 +579,9 @@ def test_legacy_retry_state_can_resume_and_upgrade_without_changing_event(tmp_pa
     assert update_outbox(path)[0] == event
 
 
-def test_bound_outbox_rejects_receiver_switch_and_downgrade_after_interruption(tmp_path, monkeypatch):
+def test_bound_outbox_rejects_receiver_switch_and_downgrade_after_interruption(
+    tmp_path, monkeypatch
+):
     from scripts import relay_alerts as relay
 
     path = tmp_path / "outbox.json"
@@ -634,7 +636,9 @@ def test_cannot_assign_unresolved_legacy_retry_to_selected_receiver(tmp_path):
     def unavailable(event):
         raise relay.TemporaryDeliveryError("Synthetic legacy failure")
 
-    assert relay.relay_with_retry(path, unavailable, now=lambda: 1000)["status"] == "temporary_failure"
+    assert (
+        relay.relay_with_retry(path, unavailable, now=lambda: 1000)["status"] == "temporary_failure"
+    )
     sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts", "synthetic-token-123")
     with pytest.raises(ValueError, match="unresolved legacy delivery"):
         relay.relay_with_retry(

@@ -307,9 +307,12 @@ def retry_matches_event(retry, event):
 
 
 def require_retry_receiver(retry, event, binding):
-    if retry.get("event_id") == event["event_id"] and retry.get("version") == 3:
-        if binding is None or not hmac.compare_digest(retry["receiver_binding"], binding):
-            raise ValueError("Receiver differs from durable selection in retry evidence")
+    if (
+        retry.get("event_id") == event["event_id"]
+        and retry.get("version") == 3
+        and (binding is None or not hmac.compare_digest(retry["receiver_binding"], binding))
+    ):
+        raise ValueError("Receiver differs from durable selection in retry evidence")
 
 
 def relay_pending(outbox, sink, *, limit=100):
