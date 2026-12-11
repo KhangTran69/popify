@@ -163,10 +163,9 @@ def prune_redundant(
         # copy. No recursive deletion, glob-based selection or WAL-chain pruning.
         verify(retained, expected_sha256)
         check_directories()
-        if (
-            fingerprint(retained.lstat()) != fingerprint(retained_identity)
-            or fingerprint(retained_receipt.lstat()) != fingerprint(retained_receipt_identity)
-        ):
+        if fingerprint(retained.lstat()) != fingerprint(retained_identity) or fingerprint(
+            retained_receipt.lstat()
+        ) != fingerprint(retained_receipt_identity):
             raise ValueError("Retained copy changed")
         if fingerprint(source_receipt.lstat()) != fingerprint(receipt_identity):
             raise ValueError("Redundant copy receipt changed")
