@@ -148,3 +148,46 @@ def test_bound_history_refuses_legacy_upgrade(tmp_path):
     with pytest.raises(ValueError, match="selected policy"):
         watchdog_history.record(path, window(), 1001, "healthy", binding="a" * 64)
     assert path.read_bytes() == before
+
+
+def test_policy_selection_cli_is_no_clobber_and_rejects_drift(tmp_path, monkeypatch, capsys):
+    tmp_path.chmod(0o700)
+    key = tmp_path / "history-key"
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    selected = tmp_path / "selected"
+    path = tmp_path / "history.json"
+    outbox = tmp_path / "missing-outbox.json"
+    monkeypatch.setattr(watch_operations.time, "time", lambda: 1000)
+    args = [
+        "--outbox-file", str(outbox),
+        "--max-monitor-age-seconds", "60",
+        "--max-relay-age-seconds", "60",
+        "--max-pending-age-seconds", "60",
+        "--history-file", str(path),
+        "--history-scope", "synthetic",
+        "--history-start-epoch", "1000",
+        "--history-end-epoch", "1300",
+        "--history-interval-seconds", "60",
+        "--history-policy-key-file", str(key),
+        "--expected-history-policy-file", str(selected),
+    ]
+    publish = args + ["--publish-history-policy", "--confirm-approved-history-policy"]
+    assert watch_operations.main(publish) == 0
+    original = selected.read_bytes()
+    assert not path.exists() and not outbox.exists()
+    assert watch_operations.main(publish) == 2
+    assert selected.read_bytes() == original
+    assert watch_operations.main(args) == 2
+    before = path.read_bytes()
+    assert json.loads(before)["observations"] == [[1000, "unavailable"]]
+    changed = list(args)
+    changed[changed.index("--max-relay-age-seconds") + 1] = "120"
+    monkeypatch.setattr(watch_operations.time, "time", lambda: 1001)
+    assert watch_operations.main(changed) == 2
+    assert path.read_bytes() == before
+    assert watchdog_history.main([str(path)]) == 2
+    assert watchdog_history.main([str(path), "--expected-policy-file", str(selected)]) == 0
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report["policy_binding_verified"] and report["gate_decision"] == "not_evaluated"
+    assert original.decode().strip() not in json.dumps(report)

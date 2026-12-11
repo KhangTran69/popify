@@ -5,6 +5,7 @@ Route exit 2 through an independently owned scheduler escalation path.
 """
 
 import argparse
+import hmac
 import json
 import time
 from pathlib import Path
@@ -19,8 +20,9 @@ from scripts.check_operations import (
 )
 from scripts.delivery_evidence import evidence_path, expected_receiver_binding
 from scripts.delivery_evidence import inspect as inspect_delivery
+from scripts.local_evidence import read_private_bytes
 from scripts.relay_alerts import retry_matches_event, retry_record
-from scripts.watchdog_history import policy_binding, record, schedule
+from scripts.watchdog_history import policy_binding, publish_policy, record, schedule
 
 
 def heartbeat_status(path, component, now, maximum_age):
@@ -145,6 +147,8 @@ def main(argv=None):
     parser.add_argument("--history-file")
     parser.add_argument("--history-policy-key-file")
     parser.add_argument("--expected-history-policy-file")
+    parser.add_argument("--publish-history-policy", action="store_true")
+    parser.add_argument("--confirm-approved-history-policy", action="store_true")
     parser.add_argument("--history-scope", choices=("synthetic", "operator_supplied"))
     parser.add_argument("--history-start-epoch", type=int)
     parser.add_argument("--history-end-epoch", type=int)
@@ -168,6 +172,10 @@ def main(argv=None):
     policy_files = (args.history_policy_key_file, args.expected_history_policy_file)
     if any(policy_files) and (not all(policy_files) or not args.history_file):
         parser.error("Bound history requires a history file, policy key and selected expectation")
+    if args.publish_history_policy != args.confirm_approved_history_policy or (
+        args.publish_history_policy and not all(policy_files)
+    ):
+        parser.error("Publishing a selected policy requires explicit approval and both private files")
     try:
         now = int(time.time())
         receiver = expected_receiver_binding(*binding_files) if all(binding_files) else None
@@ -184,14 +192,30 @@ def main(argv=None):
                 outbox.with_name(outbox.name + ".relay.heartbeat.json"),
             ]
             protected += [path.with_name(path.name + ".lock") for path in protected]
-            protected += [Path(path) for path in (*binding_files, *policy_files) if path is not None]
-            if Path(args.history_file).resolve() in {path.resolve() for path in protected}:
-                raise ValueError("History must not replace scheduler evidence")
+            protected_names = {path.resolve() for path in protected}
+            inputs = [Path(path).resolve() for path in (*binding_files, *policy_files) if path]
+            history = Path(args.history_file)
+            history_names = {history.resolve(), history.with_name(history.name + ".lock").resolve()}
+            if (
+                history_names & (protected_names | set(inputs))
+                or protected_names & set(inputs)
+                or len(inputs) != len(set(inputs))
+            ):
+                raise ValueError("History and its policy inputs must not alias scheduler evidence")
             window = schedule(*fields)
             if all(policy_files):
-                from scripts.local_evidence import read_private_bytes
-                import hmac
-
+                if any(
+                    not 60 <= age <= 86400
+                    for age in (
+                        args.max_monitor_age_seconds,
+                        args.max_relay_age_seconds,
+                        args.max_pending_age_seconds,
+                    )
+                ) or (
+                    args.max_delivery_age_seconds is not None
+                    and not 60 <= args.max_delivery_age_seconds <= 366 * 86400
+                ):
+                    raise ValueError("Invalid selected watchdog ages")
                 history_binding = policy_binding(
                     policy_files[0],
                     window,
@@ -205,7 +229,13 @@ def main(argv=None):
                         "receiver_binding": receiver,
                     },
                 )
-                expected = read_private_bytes(policy_files[1], 65).decode("ascii").removesuffix("\n")
+                if args.publish_history_policy:
+                    publish_policy(policy_files[1], history_binding)
+                    print(json.dumps({"status": "published", "gate_decision": "not_evaluated"}))
+                    return 0
+                expected = (
+                    read_private_bytes(policy_files[1], 65).decode("ascii").removesuffix("\n")
+                )
                 if not hmac.compare_digest(history_binding, expected):
                     raise ValueError("Watchdog policy differs from selected expectation")
         result = inspect(

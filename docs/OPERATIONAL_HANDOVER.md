@@ -86,3 +86,14 @@ rejects changed policy or source rather than mixing it into the old history;
 reporting also requires the selected expectation. Legacy history remains
 explicitly unbound and cannot be upgraded in place. Retain previous windows.
 A matching policy is not evidence of independent ownership or continuous uptime.
+
+Prepare the selected binding using the exact approved watchdog command
+(with its complete history window, age settings, outbox and any receiver
+binding), plus `--history-policy-key-file KEY --expected-history-policy-file SELECTION`
+and `--publish-history-policy --confirm-approved-history-policy`. This
+publishes only the opaque selection without observing or mutating scheduler
+state, refuses overwrite, and does not establish approval itself. Remove the
+two publishing flags when recording. To summarize, use
+`python -m scripts.watchdog_history HISTORY --expected-policy-file SELECTION`.
+Keep the selected file separately held; this binding checks policy consistency,
+not authenticity of all history observations or independent custody.

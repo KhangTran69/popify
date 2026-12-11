@@ -4,9 +4,12 @@ import argparse
 import hashlib
 import hmac
 import json
+import os
+import tempfile
 import time
 from pathlib import Path
 
+from scripts.archive_custody import private_dir, require_same_directory, sync_dir
 from scripts.check_operations import atomic_write, locked_state
 from scripts.delivery_evidence import valid_binding
 from scripts.local_evidence import read_private_bytes
@@ -43,6 +46,24 @@ def policy_binding(key_file, window, outbox, policy):
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     return hmac.new(key, b"popify-watchdog-history-policy-v1\0" + encoded, hashlib.sha256).hexdigest()
+
+
+def publish_policy(path, binding):
+    """Publish a private selection once; never replace an earlier selection."""
+    if not valid_binding(binding):
+        raise ValueError("Invalid history policy")
+    path = Path(path)
+    parent = private_dir(path.parent)
+    with tempfile.TemporaryDirectory(prefix=".watchdog-policy-", dir=path.parent) as temp:
+        candidate = Path(temp) / "binding"
+        with candidate.open("xb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write((binding + "\n").encode("ascii"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        require_same_directory(path.parent, parent)
+        os.link(candidate, path, follow_symlinks=False)
+        sync_dir(path.parent)
 
 
 def require_binding(data, expected_binding):
