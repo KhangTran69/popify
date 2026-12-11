@@ -15,6 +15,7 @@ WEBHOOK_BODY_LIMIT = 1_000_000
 FORM_API_BODY_LIMIT = 128 * 1024
 MAX_CONCURRENT_MUTATIONS = 64
 MAX_CONCURRENT_LOGINS = 4
+RESERVED_WORKER_MUTATIONS = 4
 BODY_TIMEOUT_SECONDS = 15
 
 
@@ -30,6 +31,14 @@ def secure_equal(left: str, right: str) -> bool:
 
 def valid_integration_secret(candidate: str | None, configured: str) -> bool:
     return bool(configured and candidate and secure_equal(candidate, configured))
+
+
+def valid_worker_header(values: list[str] | None) -> bool:
+    return bool(
+        values
+        and len(values) == 1
+        and valid_integration_secret(values[0], settings.n8n_webhook_secret)
+    )
 
 
 def trusted_client_address(request) -> str:
@@ -107,6 +116,9 @@ class RequestBodyLimitMiddleware:
         self.app = app
         self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_MUTATIONS)
         self._login_slots = threading.BoundedSemaphore(MAX_CONCURRENT_LOGINS)
+        self._non_worker_slots = threading.BoundedSemaphore(
+            MAX_CONCURRENT_MUTATIONS - RESERVED_WORKER_MUTATIONS
+        )
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}:
@@ -121,7 +133,23 @@ class RequestBodyLimitMiddleware:
                 "Sign-in service busy; retry later",
                 {"Retry-After": "1"},
             )(scope, receive, send)
+        reserved_eligible = (
+            scope["method"] == "POST"
+            and scope["path"].startswith("/api/n8n/")
+            and valid_worker_header(Request(scope).headers.getlist("x-n8n-secret"))
+        )
+        non_worker_acquired = False
         try:
+            if not reserved_eligible:
+                non_worker_acquired = self._non_worker_slots.acquire(blocking=False)
+                if not non_worker_acquired:
+                    return await admission_response(
+                        scope,
+                        "mutation_capacity",
+                        503,
+                        "Service busy; retry later",
+                        {"Retry-After": "1"},
+                    )(scope, receive, send)
             if not self._slots.acquire(blocking=False):
                 return await admission_response(
                     scope,
@@ -135,6 +163,8 @@ class RequestBodyLimitMiddleware:
             finally:
                 self._slots.release()
         finally:
+            if non_worker_acquired:
+                self._non_worker_slots.release()
             if login:
                 self._login_slots.release()
 
