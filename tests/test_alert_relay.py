@@ -337,9 +337,9 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
         )
         assert result["delivered"] == 1 and len(requests) == 2
         assert inspect(path, "https", 1005, 60) == {
-            "status": "observed",
+            "status": "unobserved",
             "kind": "https",
-            "age_seconds": 0,
+            "age_seconds": None,
         }
         assert inspect(path, "local", 1005, 60)["status"] == "unobserved"
         assert event["event_id"] not in evidence_path(path).read_text()

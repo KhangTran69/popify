@@ -112,6 +112,8 @@ def inspect(outbox, kind, now, maximum_age, *, expected_binding=None):
         age = now - data["verified_at_epoch"]
         if age < 0 or data["kind"] != kind:
             raise ValueError("Delivery evidence does not match required scope")
+        if data["version"] == 2 and expected_binding is None:
+            raise ValueError("Bound delivery evidence requires its selected receiver")
         if expected_binding is not None and (
             data["version"] != 2
             or not hmac.compare_digest(expected_binding, data["receiver_binding"])

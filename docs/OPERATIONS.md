@@ -391,3 +391,42 @@ Mutable PostgreSQL, full-stack, audit and retention health receipts now reject a
 A fresh health timestamp alone cannot prove that the selected backup generation was checked. After independent custody approval, use a dedicated 32-byte generation-binding key on the custodian only. The optional bound mode requires measured rehearsal mode. Create a new private expected-generation file with the recovery_binding command using --kind postgres or stack, --expected-sha256, --key-file, --output and --confirm-approved-generation. Verify the chosen catalog through the existing independent custody procedure; transport only the opaque expectation over an approved authenticated path, not the binding key, catalog or recovery keys. Do not reuse a binding key for another purpose.
 
 Pass --generation-binding-key-file to the appropriate recovery_health or stack_health publisher and --require-measured-rehearsal. Configure check_operations with --recovery-generation-binding-file or --stack-generation-binding-file alongside the corresponding health receipt and all already required key, rehearsal and point-witness checks. Version 4 receipts carry a purpose-separated keyed binding to the actual supplied catalog digest. They require the matching expectation; legacy, mismatched, invalid or unconfigured bound receipts are unavailable rather than healthy. The status CLI and monitor do not expose the binding. Changing the selected catalog requires a new independently selected expected file, then a fresh matching check. A binding is not an authentication mechanism for the entire health receipt or proof of independent custody, approved recovery, actual operational RPO/RTO or deployment authorization. Preserve existing receipt protection, trusted scheduling and independently reviewed evidence.
+
+
+### Independent rehearsal expiry and receiver selection
+
+Measured PostgreSQL and full-stack publishers now emit version 5 receipts
+(version 6 when generation-bound). Their rehearsal validity deadline is
+derived from the actual validated completion epoch and the configured
+maximum rehearsal age, not from the time the health receipt is republished.
+The monitor checks that deadline on each read, even while the receipt itself
+is fresh. Expired rehearsal evidence opens or retains the existing critical
+rehearsal alert while independent integrity, redundancy and key observations
+remain visible. Strict measured-rehearsal monitoring requires the deadline;
+older version 3/4 receipts remain readable but cannot satisfy strict measured
+mode. Republish from the genuine measured witness after upgrading both
+publisher and monitor; do not edit the receipt or extend a deadline to clear
+an incident. The existing 24-hour RPO and four-hour RTO checks are unchanged.
+The private rehearsal and point-witness readers also reject multiply linked
+or substituted files and private directory aliases.
+
+A receiver-bound HTTPS delivery receipt requires the matching independently
+selected receiver even when inspecting without the binding options. Missing
+receiver configuration cannot downgrade a bound receipt to generic observed
+HTTPS delivery. Continue to require actual approved receiver verification
+and separate scheduler escalation; no live receiver or custody configuration
+is modified by this repository change.
+
+
+### Bounded trailing wake-up hint
+
+An enqueue received during an active optional n8n wake-up now coalesces into
+at most one trailing notice for that queue after the existing minimum
+interval. This avoids losing the hint when the first worker has already
+selected its batch. A continuous burst cannot keep extending a response's
+background task: additional work during the follow-up relies on the durable
+scheduled polls. The two-second HTTP deadline, minimum notice interval,
+per-process queue serialization, mock-only extra support dispatch and
+existing polling/batch limits remain unchanged. This is a best-effort
+latency improvement, not a durable dispatch guarantee; durable intake,
+worker idempotency and scheduled recovery remain authoritative.

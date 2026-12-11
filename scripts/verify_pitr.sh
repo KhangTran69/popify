@@ -276,10 +276,15 @@ publish_expected(expected, key, "postgres", digest)
 publish_expected(wrong, key, "stack", digest)
 assert read_status(health, healthy["checked_at_epoch"], 3600, expected_binding_file=expected) is None
 bound = publish(health, primary, secondary, digest, evidence, binding_key_file=key, **options)
-assert bound["version"] == 4
+assert bound["version"] == 6
 assert read_status(health, bound["checked_at_epoch"], 3600, expected_binding_file=wrong) is None
 assert read_status(health, bound["checked_at_epoch"], 3600, expected_binding_file=expected)["integrity"] == "verified"
 assert read_status(health, bound["checked_at_epoch"], 3600) is None
+expiry = bound["rehearsal_valid_until_epoch"]
+assert read_status(health, expiry, 3600, expected_binding_file=expected)["rehearsal"] == "passed"
+expired = read_status(health, expiry + 1, 3601, expected_binding_file=expected)
+assert expired["rehearsal"] == "unavailable" and expired["integrity"] == "verified"
+print("PASS: actual catalog-bound rehearsal expires independently of receipt freshness")
 print("PASS: actual recovery generation bound to independently selected expectation")
 secondary.rename(secondary.with_name("temporarily-unavailable"))
 degraded = publish(root / "health.json", primary, secondary, digest, evidence, **options)

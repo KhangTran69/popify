@@ -132,7 +132,7 @@ def test_publisher_binds_exact_digest_and_redacts_cli_status(tmp_path, monkeypat
     result = module.publish(
         receipt, primary, secondary, digest, witness, require_measured_rehearsal=True, **options
     )
-    assert result["version"] == 4
+    assert result["version"] == 6
     binding = generation_binding(key, kind, digest)
     assert result["generation_binding"] == binding
     assert digest not in receipt.read_text()
