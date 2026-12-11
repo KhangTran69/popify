@@ -25,9 +25,8 @@ from scripts.delivery_evidence import (
     selection_path,
 )
 from scripts.delivery_evidence import inspect as inspect_delivery
-from scripts.local_evidence import read_private_bytes
 from scripts.relay_alerts import require_retry_receiver, retry_matches_event, retry_record
-from scripts.watchdog_history import policy_binding, publish_policy, record, schedule
+from scripts.watchdog_history import policy_binding, publish_policy, read_policy, record, schedule
 
 
 def heartbeat_status(path, component, now, maximum_age):
@@ -245,13 +244,13 @@ def main(argv=None):
                     },
                 )
                 if args.publish_history_policy:
-                    publish_policy(policy_files[1], history_binding)
+                    publish_policy(policy_files[1], history_binding, window)
                     print(json.dumps({"status": "published", "gate_decision": "not_evaluated"}))
                     return 0
-                expected = (
-                    read_private_bytes(policy_files[1], 65).decode("ascii").removesuffix("\n")
-                )
-                if not hmac.compare_digest(history_binding, expected):
+                expected, selected_window = read_policy(policy_files[1])
+                if (selected_window is not None and selected_window != window) or not hmac.compare_digest(
+                    history_binding, expected
+                ):
                     raise ValueError("Watchdog policy differs from selected expectation")
         result = inspect(
             args.outbox_file,

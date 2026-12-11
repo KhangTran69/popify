@@ -292,6 +292,31 @@ jobs:
           docker compose logs --no-color --tail=80 || true
           docker compose down --volumes --remove-orphans
 
+  cold-receipt-startup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      N8N_DISPATCH_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure disposable signed-intake fixture
+        run: |
+          cp .env.example .env
+          sed -i 's/^SHOPIFY_WEBHOOK_SECRET=$/SHOPIFY_WEBHOOK_SECRET=synthetic-ci-scheduled-intake-only/' .env
+      - name: Acquire disposable database image
+        run: python3 -m scripts.ci_images postgres:16-alpine
+      - name: Exercise first signed receipt across six fresh API processes
+        run: python3 -m scripts.verify_cold_receipts --confirm-disposable
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cold-receipts
+          path: cold-receipts.json
+          if-no-files-found: error
+      - name: Remove disposable cold-start stack
+        if: always()
+        run: docker compose -p popify-cold-start-ci down --volumes --remove-orphans
+
   browser-accessibility:
     # Playwright 1.51 is supported on Ubuntu 24.04, not the latest 26.04 runner.
     runs-on: ubuntu-24.04

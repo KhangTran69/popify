@@ -10,9 +10,9 @@ import time
 from pathlib import Path
 
 from scripts.archive_custody import private_dir, require_same_directory, sync_dir
-from scripts.check_operations import atomic_write, locked_state
+from scripts.check_operations import atomic_write, locked_state, strict_json_loads
 from scripts.delivery_evidence import valid_binding
-from scripts.local_evidence import read_private_bytes
+from scripts.local_evidence import read_bounded, read_private_bytes
 from scripts.recovery_health import valid_epoch
 
 MAX_OBSERVATIONS = 10000
@@ -50,17 +50,45 @@ def policy_binding(key_file, window, outbox, policy):
     ).hexdigest()
 
 
-def publish_policy(path, binding):
+def validate_selected_window(window):
+    if not isinstance(window, dict) or set(window) != {"scope", "start", "end", "interval"}:
+        raise ValueError("Invalid selected observation window")
+    return schedule(**window)
+
+
+def read_policy(path):
+    """Read either the historical opaque token or the independently selected window."""
+
+    def parse(raw):
+        token = raw.decode("ascii").removesuffix("\n")
+        if valid_binding(token):
+            return token, None
+        data = strict_json_loads(raw)
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"version", "binding", "window"}
+            or type(data["version"]) is not int
+            or data["version"] != 2
+            or not valid_binding(data["binding"])
+        ):
+            raise ValueError("Invalid selected watchdog policy")
+        return data["binding"], validate_selected_window(data["window"])
+
+    return read_bounded(path, 512, parse, private=True)
+
+
+def publish_policy(path, binding, window):
     """Publish a private selection once; never replace an earlier selection."""
     if not valid_binding(binding):
         raise ValueError("Invalid history policy")
+    selection = {"version": 2, "binding": binding, "window": validate_selected_window(window)}
     path = Path(path)
     parent = private_dir(path.parent)
     with tempfile.TemporaryDirectory(prefix=".watchdog-policy-", dir=path.parent) as temp:
         candidate = Path(temp) / "binding"
         with candidate.open("xb") as handle:
             os.fchmod(handle.fileno(), 0o600)
-            handle.write((binding + "\n").encode("ascii"))
+            handle.write((json.dumps(selection, sort_keys=True) + "\n").encode("ascii"))
             handle.flush()
             os.fsync(handle.fileno())
         require_same_directory(path.parent, parent)
@@ -142,10 +170,14 @@ def record(path, window, observed_at, status, *, binding=None):
         atomic_write(target, validate(data))
 
 
-def summarize(data, now, *, expected_binding=None):
+def summarize(data, now, *, expected_binding=None, expected_window=None):
     data = validate(data)
     require_binding(data, expected_binding)
     window, observations = data["schedule"], data["observations"]
+    if expected_window is not None and (
+        expected_binding is None or window != validate_selected_window(expected_window)
+    ):
+        raise ValueError("History window does not match independently selected window")
     if (
         not valid_epoch(now)
         or now < window["start"]
@@ -177,6 +209,7 @@ def summarize(data, now, *, expected_binding=None):
         "observations_in_open_slot": partial,
         "window_complete": now >= window["end"],
         "policy_binding_verified": expected_binding is not None,
+        "policy_window_verified": expected_window is not None,
         "gate_decision": "not_evaluated",
         "interpretation": "Sampled watchdog states only, not elapsed availability or service SLA.",
     }
@@ -189,12 +222,12 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         with locked_state(args.history_file) as (_, data):
-            expected = (
-                read_private_bytes(args.expected_policy_file, 65).decode("ascii").removesuffix("\n")
-                if args.expected_policy_file
-                else None
+            expected, window = (
+                read_policy(args.expected_policy_file) if args.expected_policy_file else (None, None)
             )
-            result = summarize(data, int(time.time()), expected_binding=expected)
+            result = summarize(
+                data, int(time.time()), expected_binding=expected, expected_window=window
+            )
     except (OSError, ValueError):
         print(json.dumps({"status": "unavailable"}))
         return 2
