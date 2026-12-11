@@ -69,6 +69,6 @@ def test_image_allowlist_matches_existing_compose_and_gateway_references():
     images = {item["image"] for item in compose["services"].values() if "image" in item}
     gateway = (root / "deploy/staging.compose.yml").read_text()
     assert "image: nginx:1.28-alpine" in gateway
-    assert ci_images.ALLOWED_IMAGES == images | {"nginx:1.28-alpine"}
+    assert images | {"nginx:1.28-alpine"} == ci_images.ALLOWED_IMAGES
     with pytest.raises(ValueError):
         ci_images.acquire("unreviewed:latest")
