@@ -97,3 +97,14 @@ two publishing flags when recording. To summarize, use
 `python -m scripts.watchdog_history HISTORY --expected-policy-file SELECTION`.
 Keep the selected file separately held; this binding checks policy consistency,
 not authenticity of all history observations or independent custody.
+
+Bound HTTPS relay mode now durably selects its receiver before the first
+attempt. A different receiver/key or unbound relay cannot replay that
+outbox, even after interruption or complete drainage. An unresolved legacy
+retry cannot be assigned a new selected receiver; reconcile it with the
+previous authorized destination before migration. Bound delivery receipts
+cannot be overwritten by generic or different-receiver observations.
+The watchdog reports a mismatched/missing expectation as unavailable for a
+selected receiver. Preserve the original outbox and receiver selection;
+use a distinct approved outbox for a new receiver, not manual state deletion.
+No external receiver is contacted by these synthetic regressions.

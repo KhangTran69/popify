@@ -18,7 +18,12 @@ from scripts.check_operations import (
     validate_heartbeat,
     validate_outbox,
 )
-from scripts.delivery_evidence import evidence_path, expected_receiver_binding
+from scripts.delivery_evidence import (
+    evidence_path,
+    expected_receiver_binding,
+    selected_receiver_status,
+    selection_path,
+)
 from scripts.delivery_evidence import inspect as inspect_delivery
 from scripts.local_evidence import read_private_bytes
 from scripts.relay_alerts import retry_matches_event, retry_record
@@ -123,6 +128,8 @@ def inspect(
             outbox, required_delivery_kind, now, max_delivery_age, expected_binding=delivery_binding
         )
         failed = failed or delivery["status"] != "observed"
+    receiver_selection = selected_receiver_status(outbox, delivery_binding)
+    failed = failed or receiver_selection == "unavailable"
     attention = monitor["exit_code"] == 1 or relay["exit_code"] == 1 or handoff["pending_count"]
     return {
         "status": "unavailable" if failed else "attention" if attention else "healthy",
@@ -130,6 +137,7 @@ def inspect(
         "relay": relay,
         "handoff": handoff,
         "relay_retry": retry,
+        "receiver_selection": receiver_selection,
         **({"delivery_evidence": delivery} if delivery is not None else {}),
     }
 
@@ -185,6 +193,7 @@ def main(argv=None):
             protected = [
                 outbox,
                 evidence_path(outbox),
+                selection_path(outbox),
                 outbox.with_name(outbox.name + ".retry.json"),
                 outbox.with_name(outbox.name + ".relay.lock"),
                 outbox.with_name(outbox.name + ".poll.lock"),

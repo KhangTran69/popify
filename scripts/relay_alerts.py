@@ -29,7 +29,12 @@ from scripts.check_operations import (
     strict_json_loads,
     update_outbox,
 )
-from scripts.delivery_evidence import https_endpoint, read_binding_key, receiver_binding
+from scripts.delivery_evidence import (
+    enforce_selection,
+    https_endpoint,
+    read_binding_key,
+    receiver_binding,
+)
 from scripts.delivery_evidence import record as record_delivery
 
 
@@ -304,6 +309,7 @@ def relay_pending(outbox, sink, *, limit=100):
         raise ValueError("Invalid relay limit")
     path = Path(outbox)
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        enforce_selection(path, None)
         events = update_outbox(path)
         delivered = 0
         for event in events[:limit]:
@@ -401,6 +407,12 @@ def relay_with_retry(
         delivered = 0
         status = "clear"
         events = update_outbox(path)
+        enforce_selection(
+            path,
+            binding,
+            initialize=True,
+            unresolved_retry=bool(events and retry.get("event_id") == events[0]["event_id"]),
+        )
         for event in events[:limit]:
             current = int(clock())
             # A manual receipt acknowledgement can advance the head while
