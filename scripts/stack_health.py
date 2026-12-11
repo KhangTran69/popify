@@ -185,7 +185,9 @@ def assess(
         if status["version"] == 1:
             status.update(point_scope="unavailable", point_age_seconds=None)
         status.update(
-            version=5, rehearsal_scope=scope, rehearsal=outcome,
+            version=5,
+            rehearsal_scope=scope,
+            rehearsal=outcome,
             rehearsal_valid_until_epoch=deadline,
         )
     return validate_receipt(status)

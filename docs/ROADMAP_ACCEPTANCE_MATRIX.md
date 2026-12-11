@@ -72,3 +72,11 @@ HTTPS delivery evidence from being treated as generic delivery evidence.
 These remain engineering prerequisites for operational health and backup/
 recovery; actual independent custody, rehearsal, approved receiver and staffed
 escalation are required separately. No gate has been advanced by this work.
+
+
+The same candidate coalesces new durable arrivals during an active optional
+dispatch into one bounded trailing notice, retaining the existing interval,
+HTTP deadline, worker transaction limits and scheduled fallback. Validate
+the current dispatch and fixed workload profiles before treating the
+candidate as ready. No representative deployment or latency improvement
+is claimed from the deterministic dispatch regressions alone.

@@ -416,3 +416,17 @@ receiver configuration cannot downgrade a bound receipt to generic observed
 HTTPS delivery. Continue to require actual approved receiver verification
 and separate scheduler escalation; no live receiver or custody configuration
 is modified by this repository change.
+
+
+### Bounded trailing wake-up hint
+
+An enqueue received during an active optional n8n wake-up now coalesces into
+at most one trailing notice for that queue after the existing minimum
+interval. This avoids losing the hint when the first worker has already
+selected its batch. A continuous burst cannot keep extending a response's
+background task: additional work during the follow-up relies on the durable
+scheduled polls. The two-second HTTP deadline, minimum notice interval,
+per-process queue serialization, mock-only extra support dispatch and
+existing polling/batch limits remain unchanged. This is a best-effort
+latency improvement, not a durable dispatch guarantee; durable intake,
+worker idempotency and scheduled recovery remain authoritative.

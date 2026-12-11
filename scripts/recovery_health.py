@@ -261,7 +261,9 @@ def assess(
         )
         status.setdefault("key_usability", "unavailable")
         status.update(
-            version=5, rehearsal_scope=scope, rehearsal=outcome,
+            version=5,
+            rehearsal_scope=scope,
+            rehearsal=outcome,
             rehearsal_valid_until_epoch=deadline,
         )
     return status
