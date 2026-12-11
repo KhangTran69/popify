@@ -326,9 +326,7 @@ def test_trusted_administration_preserves_last_admin_and_sessions(identity_db, a
         account, token, wait = managed_login(db, "test-admin", PASSWORD, "synthetic-lockout")
         assert account and token and not wait
         with pytest.raises(ValueError, match="At least one active administrator"):
-            manage_account(
-                db, "test-admin", action, role=role, preserve_active_admin=True
-            )
+            manage_account(db, "test-admin", action, role=role, preserve_active_admin=True)
         db.rollback()
         assert session_account(db, token).role == "admin"
         manage_account(db, "backup-admin", "create", role="admin", password=PASSWORD)

@@ -581,3 +581,8 @@ checks exactly-once records, pending human approvals, absence of unintended
 execution and zero active slots after recovery. This is complementary to,
 not a replacement for, the unchanged real-network scheduled n8n profiles
 and approved deployed capacity measurement.
+
+The approval-page browser scan found a WCAG 2.2 target-size violation on
+the two top toolbar links. Preserve their minimum dimensions and separation
+when the header wraps; the browser regression checks the actual target
+rectangles and retains the full axe, reflow and spacing assertions.
