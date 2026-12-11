@@ -280,3 +280,67 @@ def test_custody_lock_reports_replacement_during_operation(tmp_path):
     with pytest.raises(ValueError, match="replaced custody lock"), custody_lock(tmp_path):
         lock.rename(tmp_path / "old-lock")
         lock.touch(mode=0o600)
+
+
+def test_prune_rechecks_copy_identity_after_survivor_verification(tmp_path, monkeypatch):
+    from scripts import archive_lifecycle
+
+    local, remote, digest = copies(tmp_path)
+    original = archive_lifecycle.verify
+    calls = 0
+
+    def replace_copy(path, expected):
+        nonlocal calls
+        result = original(path, expected)
+        if path == remote:
+            calls += 1
+            if calls == 2:
+                local.rename(local.with_name("saved.gpg"))
+                local.write_bytes(b"new synthetic copy")
+                local.chmod(0o600)
+        return result
+
+    monkeypatch.setattr(archive_lifecycle, "verify", replace_copy)
+    with pytest.raises(ValueError, match="copy changed"):
+        prune_redundant(
+            local,
+            remote,
+            digest,
+            minimum_receipt_age_days=1,
+            now=100000,
+            require_distinct_device=False,
+            apply=True,
+        )
+    assert local.read_bytes() == b"new synthetic copy"
+    assert local.with_name("saved.gpg").exists()
+    assert manifest_path(local).exists()
+    assert original(remote, digest)["sha256"] == digest
+
+
+def test_rotation_refuses_competing_source_lifecycle_lock(tmp_path, monkeypatch):
+    from scripts import archive_lifecycle
+
+    local, _, digest = copies(tmp_path)
+    destination, old, public = (tmp_path / name for name in ("rotated", "old", "public"))
+    for folder in (destination, old, public):
+        folder.mkdir(mode=0o700)
+    monkeypatch.setattr(archive_lifecycle, "gpg_check", lambda *_: b"")
+    with custody_lock(local.parent), pytest.raises(BlockingIOError):
+        rotate(local, digest, destination, "new", old, public, "A" * 40)
+    assert verify(local, digest)["sha256"] == digest
+    assert not (destination / "new").exists()
+
+
+def test_rotation_receipt_rejects_duplicate_fields_and_multiple_links(tmp_path):
+    from scripts.archive_lifecycle import verify_rotation
+
+    entry = tmp_path / "rotation"
+    entry.mkdir(mode=0o700)
+    receipt = entry / "rotation.json"
+    receipt.write_text('{"version":1,"version":1}')
+    receipt.chmod(0o600)
+    with pytest.raises(ValueError, match="Duplicate"):
+        verify_rotation(entry, "a" * 64, "B" * 40)
+    os.link(receipt, tmp_path / "alias")
+    with pytest.raises(ValueError, match="one filesystem link"):
+        verify_rotation(entry, "a" * 64, "B" * 40)
