@@ -21,7 +21,8 @@ from scripts.archive_custody import (
     verify_ciphertext_stream,
 )
 from scripts.archive_lifecycle import custody_lock
-from scripts.recovery_chain import load_private, verify_set, write_private
+from scripts.recovery_binding import generation_binding, public_status, require_binding
+from scripts.recovery_chain import load_private, valid_digest, verify_set, write_private
 from scripts.recovery_objectives import evaluate
 
 RECEIPT_LIMIT = 4096
@@ -218,22 +219,24 @@ def assess(
 
 def validate_receipt(data):
     fields = {"version", "checked_at_epoch", "integrity", "redundancy", "rehearsal"}
-    if isinstance(data, dict) and data.get("version") in (2, 3):
+    if isinstance(data, dict) and data.get("version") in (2, 3, 4):
         fields.add("key_usability")
-    if isinstance(data, dict) and data.get("version") == 3:
+    if isinstance(data, dict) and data.get("version") in (3, 4):
         fields.add("rehearsal_scope")
+    if isinstance(data, dict) and data.get("version") == 4:
+        fields.add("generation_binding")
     if (
         not isinstance(data, dict)
         or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] not in (1, 2, 3)
+        or data["version"] not in (1, 2, 3, 4)
         or not valid_epoch(data["checked_at_epoch"])
         or data["integrity"] not in ("verified", "failed")
         or data["redundancy"] not in ("verified", "failed")
         or data["rehearsal"] not in ("passed", "failed", "unavailable")
         or (data["integrity"] == "failed" and data["redundancy"] == "verified")
         or (
-            data["version"] in (2, 3)
+            data["version"] in (2, 3, 4)
             and (
                 data["key_usability"] not in ("verified", "failed", "unavailable")
                 or (data["integrity"] == "failed" and data["key_usability"] != "unavailable")
@@ -241,11 +244,13 @@ def validate_receipt(data):
         )
     ):
         raise ValueError("Invalid recovery health receipt")
-    if data["version"] == 3 and (
+    if data["version"] in (3, 4) and (
         data["rehearsal_scope"] not in ("synthetic", "operator_supplied", "unavailable")
         or ((data["rehearsal_scope"] == "unavailable") != (data["rehearsal"] == "unavailable"))
     ):
         raise ValueError("Invalid measured PostgreSQL rehearsal scope")
+    if data["version"] == 4 and not valid_digest(data["generation_binding"]):
+        raise ValueError("Invalid recovery generation binding")
     return data
 
 
@@ -274,9 +279,17 @@ def publish(
     key_check_budget=900,
     require_measured_rehearsal=False,
     allow_synthetic=False,
+    binding_key_file=None,
 ):
     path, primary, secondary = Path(path), Path(primary), Path(secondary)
-    protect_health_destination(path, roots=(primary, secondary, keyring), inputs=(rehearsal,))
+    protect_health_destination(
+        path, roots=(primary, secondary, keyring), inputs=(rehearsal, binding_key_file)
+    )
+    binding = None
+    if binding_key_file is not None:
+        if not require_measured_rehearsal:
+            raise ValueError("Bound generation requires measured rehearsal mode")
+        binding = generation_binding(binding_key_file, "postgres", digest)
     private_dir(path.parent)
     # Use the same ordered custody locks as full-stack health and lifecycle
     # changes so verification cannot race cooperative rotation or quarantine.
@@ -302,6 +315,8 @@ def publish(
             require_measured_rehearsal=require_measured_rehearsal,
             allow_synthetic=allow_synthetic,
         )
+        if binding is not None:
+            result.update(version=4, generation_binding=binding)
         if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
             raise ValueError("Recovery health clock rollback")
         # Use a uniquely named private directory so crash remnants cannot
@@ -314,17 +329,18 @@ def publish(
         return result
 
 
-def read_status(path, now, maximum_age):
+def read_status(path, now, maximum_age, *, expected_binding_file=None):
     try:
         path = Path(path)
         private_dir(path.parent)
         status = validate_receipt(load_private(path, RECEIPT_LIMIT, single_link=True))
+        require_binding(status, expected_binding_file)
         age = now - status["checked_at_epoch"]
         if age < 0 or age > maximum_age:
             raise ValueError("Recovery health receipt is stale")
     except (OSError, ValueError):
         return None
-    return {**status, "age_seconds": age}
+    return {**public_status(status), "age_seconds": age}
 
 
 def main(argv=None):
@@ -340,6 +356,7 @@ def main(argv=None):
     )
     parser.add_argument("--key-check-budget-seconds", type=int, default=900)
     parser.add_argument("--require-measured-rehearsal", action="store_true")
+    parser.add_argument("--generation-binding-key-file", help="private custodian binding key")
     args = parser.parse_args(argv)
     try:
         result = publish(
@@ -352,6 +369,7 @@ def main(argv=None):
             keyring=args.recovery_keyring,
             key_check_budget=args.key_check_budget_seconds,
             require_measured_rehearsal=args.require_measured_rehearsal,
+            binding_key_file=args.generation_binding_key_file,
         )
     except (OSError, ValueError):
         print(
@@ -363,7 +381,7 @@ def main(argv=None):
             )
         )
         return 2
-    print(json.dumps(result, sort_keys=True))
+    print(json.dumps(public_status(result), sort_keys=True))
     healthy = (result["integrity"], result["redundancy"], result["rehearsal"]) == (
         "verified",
         "verified",
