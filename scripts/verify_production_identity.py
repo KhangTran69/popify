@@ -1012,7 +1012,7 @@ def verify_admin_logout_order(sessions):
 
 
 def verify_account_version_contention(sessions, admin, admin_token):
-    """Two competing browser forms cannot both mutate a reviewed account version."""
+    """Competing HTTP clients cannot both mutate a reviewed account version."""
     username = "ci-stale-account"
     with sessions() as db:
         manage_account(db, username, "create", role="support", password=PASSWORD)
@@ -1020,12 +1020,20 @@ def verify_account_version_contention(sessions, admin, admin_token):
         observed = db.scalar(select(identity.account_change_version(account.id)))
         account_id = account.id
 
-    def change(role):
+    missing = admin.post(
+        f"/operators/{username}",
+        headers={"Accept": "application/json"},
+        data={"action": "role", "role": "auditor", "csrf_token": admin_token},
+    )
+    assert missing.status_code == 409
+
+    def change(candidate):
+        role, accept = candidate
         with TestClient(main.app, base_url="https://testserver", follow_redirects=False) as client:
             client.cookies.set("session", admin.cookies.get("session"))
             response = client.post(
                 f"/operators/{username}",
-                headers={"Accept": "text/html"},
+                headers={"Accept": accept},
                 data={
                     "action": "role",
                     "role": role,
@@ -1036,7 +1044,9 @@ def verify_account_version_contention(sessions, admin, admin_token):
             return role, response.status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(change, ("reviewer", "auditor")))
+        results = list(
+            pool.map(change, (("reviewer", "text/html"), ("auditor", "application/json")))
+        )
     assert sorted(status for _, status in results) == [303, 409], results
     winner = next(role for role, status in results if status == 303)
     with sessions() as db:
@@ -1378,9 +1388,19 @@ def run():
             verify_order_pilot(sessions, admin, reviewer, reviewer_token)
             verify_recovery(sessions, admin, support, support_token, reviewer, reviewer_token)
             cookie = reviewer.cookies.get("session")
+            with sessions() as db:
+                account = db.scalar(
+                    select(OperatorAccount).where(OperatorAccount.username == "ci-reviewer")
+                )
+                observed = db.scalar(select(identity.account_change_version(account.id)))
             assert (
                 admin.post(
-                    "/operators/ci-reviewer", data={"action": "revoke", "csrf_token": admin_token}
+                    "/operators/ci-reviewer",
+                    data={
+                        "action": "revoke",
+                        "csrf_token": admin_token,
+                        "observed_version": observed,
+                    },
                 ).status_code
                 == 303
             )

@@ -196,6 +196,18 @@ decision gates above remain controlling, including separate review, approved
 host/receiver/key custody, real Shopify development store, manual accessibility,
 merchant participation, legal/commercial and sustainable ownership decisions.
 
+
+The account administration form precondition now applies to every HTTP
+client regardless of requested response format. Missing/stale versions
+cannot change roles, revoke sessions or create a success audit event.
+Regression checks retain unauthorized/CSRF rejection and verify that missing
+versions leave existing sessions and role intact. The real PostgreSQL
+contention verifier mixes HTML and JSON clients; private HTTPS staging
+checks missing, valid and stale account versions. Trusted CLI boundaries
+and last-administrator protection are unchanged. Current integrated tests
+and independent security review remain required; no actual account change
+or external identity acceptance is authorized.
+
 The support conflict continuation preserves the saved inquiry and allows a
 separate draft only after explicit operator preparation, with a stable opaque
 key and no mutation until a later queue submission. The protocol-bound capture
