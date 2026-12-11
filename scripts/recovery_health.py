@@ -36,6 +36,7 @@ def valid_epoch(value):
 def read_witness(path):
     return load_private(path, RECEIPT_LIMIT, single_link=True)
 
+
 def verify_rehearsal(path, digest, now, maximum_age):
     try:
         data = read_witness(path)

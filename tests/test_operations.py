@@ -371,7 +371,8 @@ def test_stale_worker_cannot_resolve_previous_failure_without_fresh_poll(tmp_pat
         recovered = operational_snapshot(db)
         assert recovered["workers"][0]["state"] == "healthy"
         events = check_operations.update_outbox(outbox, recovered)
-        assert {
-            event["code"] for event in events if event["transition"] == "resolved"
-        } == {"worker_1_failed", "worker_1_stale"}
+        assert {event["code"] for event in events if event["transition"] == "resolved"} == {
+            "worker_1_failed",
+            "worker_1_stale",
+        }
     engine.dispose()
