@@ -230,10 +230,10 @@ def exclusive_file_lock(lock_path, *, wait_seconds, create=True):
         current = private_regular(lock_fd, single_link=True)
         named = lock_path.lstat()
         named_parent = private_directory(lock_path.parent)
-        if (
-            (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino)
-            or (parent.st_dev, parent.st_ino) != (named_parent.st_dev, named_parent.st_ino)
-        ):
+        if (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino) or (
+            parent.st_dev,
+            parent.st_ino,
+        ) != (named_parent.st_dev, named_parent.st_ino):
             raise ValueError("Monitor lock or directory changed while acquiring")
         yield
     finally:
