@@ -111,3 +111,79 @@ def test_bound_capture_detects_changed_denominator_before_observation(tmp_path):
     path.write_text(json.dumps(value))
     with pytest.raises(ValueError, match="preregistration"):
         mark_missing(root, "order_review", "baseline", expected_plan=root / "plan.json")
+
+
+def test_plan_changed_during_observation_leaves_recording_marker(tmp_path):
+    from scripts.pilot_capture import read_state
+
+    root = tmp_path / "capture"
+    initialize(root)
+    publish_plan(root)
+    plan = root / "plan.json"
+    original = plan.read_bytes()
+
+    def finish(_prompt):
+        value = json.loads(original)
+        value["target_percent"] = 10
+        plan.write_text(json.dumps(value))
+        return "finish-ok"
+
+    timer = iter((0, 100_000_000_000))
+    with pytest.raises(ValueError, match="preregistration"):
+        record_case(
+            root,
+            "order_review",
+            "baseline",
+            read_command=finish,
+            clock=lambda: next(timer),
+            expected_plan=plan,
+        )
+    plan.write_bytes(original)
+    state = read_state(root)
+    case = state["sessions"]["order_review"]["baseline"]["cases"][0]
+    assert case == {"state": "recording", "intervals": None, "error": None}
+    with pytest.raises(ValueError, match="interrupted"):
+        observe(root, "baseline", plan, 100)
+    mark_missing(root, "order_review", "baseline", expected_plan=plan)
+
+
+@pytest.mark.parametrize("scope, expected", [("synthetic", 2), ("operator_supplied", 0)])
+def test_finalized_operator_mode_requires_both_bindings_and_correct_scope(
+    tmp_path, capsys, scope, expected
+):
+    # Both branches use simulated clocks and fixtures; no actual merchant evidence.
+    root, review = tmp_path / "capture", tmp_path / "review"
+    root.mkdir(mode=0o700)
+    review.mkdir(mode=0o700)
+    options = {"minimum": 2, "confirmed": True} if scope == "operator_supplied" else {}
+    init_capture(
+        root,
+        {"order_review": 2},
+        scope=scope,
+        measurement_revision=1,
+        error_rubric_revision=2,
+        bound=True,
+        **options,
+    )
+    publish_plan(root)
+    plan = review / "plan.json"
+    copy_private(root / "plan.json", plan)
+    for _ in range(2):
+        observe(root, "baseline", plan, 100)
+        observe(root, "observed", plan, 80)
+    export_capture(root, expected_plan=plan)
+    seal = review / "seal.json"
+    seal_export(root, plan, seal)
+    args = [str(root / "evidence.json"), "--require-finalized-operator-evidence"]
+    assert main(args) == 2
+    assert main([*args, "--expected-plan-file", str(plan)]) == 2
+    assert not capsys.readouterr().out
+    assert main([*args, "--expected-plan-file", str(plan), "--expected-export-digest-file", str(seal)]) == expected
+    output = capsys.readouterr().out
+    if expected == 0:
+        report = json.loads(output)
+        assert report["gate_decision"] == "not_evaluated"
+        assert report["comparison"]["meets_supplied_target"] is None
+        assert report["comparison"]["error_rate_change_percentage_points"] is None
+    else:
+        assert not output
