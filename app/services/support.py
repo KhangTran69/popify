@@ -1,3 +1,4 @@
+import hmac
 import json
 import logging
 import uuid
@@ -164,6 +165,28 @@ def _same_support_request(case, message, order_ref, email):
         and (case.order_ref or None) == (order_ref or None)
         and (case.customer_email or "").strip().casefold() == (email or "").strip().casefold()
     )
+
+
+def prepare_separate_support_key(db, message, order_ref, email, request_key):
+    """A deliberately separate draft may be prepared only for a real conflict.
+
+    Repeating the preparation with the same inquiry yields the same opaque
+    key. It never creates a case, changes the old one, or queues any action.
+    """
+    existing = db.scalar(select(Case).where(Case.request_key == request_key))
+    if existing is None or _same_support_request(existing, message, order_ref, email):
+        raise SupportRequestKeyConflict("There is no conflicting saved inquiry to separate.")
+    material = json.dumps(
+        [request_key, message, order_ref or None, (email or "").strip().casefold()],
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("ascii")
+    digest = hmac.digest(
+        settings.app_secret.encode("utf-8"),
+        b"popify-support-separate-draft-v1\0" + material,
+        "sha256",
+    ).hex()
+    return "separate-" + digest
 
 
 def process_support(db, case):

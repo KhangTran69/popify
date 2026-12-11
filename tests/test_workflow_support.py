@@ -1,6 +1,7 @@
 """Workflows: support triage, inquiry intake and LLM behaviour tests."""
 
 import json
+import re
 from datetime import timedelta
 
 import pytest
@@ -587,3 +588,85 @@ def test_classifier_fallback_logs_do_not_export_request_key(monkeypatch, caplog)
         )
     assert "llm_fallback" in caplog.text
     assert marker not in caplog.text and "synthetic private diagnostic" not in caplog.text
+
+
+def test_prepare_separate_inquiry_is_nonmutating_replay_safe_and_explicit():
+    token = sign_in()
+    headers = {"Accept": "text/html"}
+    original = {
+        "csrf_token": token,
+        "request_key": "synthetic-separate-conflict",
+        "message": "Original synthetic inquiry",
+        "email": "buyer@example.test",
+        "order_ref": "#SYNTH-CONFLICT",
+    }
+    first = client.post("/support", data=original, headers=headers, follow_redirects=False)
+    assert first.status_code == 303
+    with TestingSession() as db:
+        saved = db.scalar(select(Case))
+        original_id = saved.id
+        assert saved.message == original["message"]
+    changed = {**original, "message": "A different synthetic inquiry"}
+    conflict = client.post("/support", data=changed, headers=headers, follow_redirects=False)
+    assert conflict.status_code == 409
+    assert f'href="/cases/{original_id}"' in conflict.text
+    assert "Prepare separate inquiry" in conflict.text
+    prepared = client.post(
+        "/support", data={**changed, "intent": "prepare_separate"}, headers=headers
+    )
+    repeated = client.post(
+        "/support", data={**changed, "intent": "prepare_separate"}, headers=headers
+    )
+    assert prepared.status_code == repeated.status_code == 200
+    key = re.search(r'name="request_key" value="([^"]+)"', prepared.text).group(1)
+    assert key != original["request_key"]
+    assert f'value="{key}"' in repeated.text
+    assert "Separate inquiry prepared" in prepared.text
+    assert changed["message"] in prepared.text
+    assert original["message"] not in prepared.text
+    with TestingSession() as db:
+        assert len(list(db.scalars(select(Case)))) == 1
+        assert len(list(db.scalars(select(Audit).where(Audit.event == "inquiry_queued")))) == 1
+        assert db.scalar(select(Approval)) is None
+    # Only an explicit queue submission can create a new case.
+    followup = {**changed, "request_key": key, "intent": "queue"}
+    saved = client.post("/support", data=followup, headers=headers, follow_redirects=False)
+    replay = client.post("/support", data=followup, headers=headers, follow_redirects=False)
+    assert saved.status_code == replay.status_code == 303
+    assert saved.headers["location"] == replay.headers["location"]
+    assert saved.headers["location"] != first.headers["location"]
+    with TestingSession() as db:
+        assert len(list(db.scalars(select(Case)))) == 2
+        assert db.get(Case, original_id).message == original["message"]
+        assert len(list(db.scalars(select(Audit).where(Audit.event == "inquiry_queued")))) == 2
+        assert db.scalar(select(Approval)) is None
+
+
+def test_prepare_separate_requires_actual_conflict_and_valid_csrf():
+    token = sign_in()
+    headers = {"Accept": "text/html"}
+    fields = {
+        "csrf_token": token,
+        "request_key": "synthetic-no-conflict",
+        "message": "Original synthetic inquiry",
+        "intent": "prepare_separate",
+    }
+    denied = client.post("/support", data=fields, headers=headers)
+    assert denied.status_code == 409
+    with TestingSession() as db:
+        assert db.scalar(select(Case)) is None
+    first = client.post(
+        "/support", data={**fields, "intent": "queue"}, headers=headers, follow_redirects=False
+    )
+    assert first.status_code == 303
+    assert client.post("/support", data=fields, headers=headers).status_code == 409
+    assert (
+        client.post(
+            "/support",
+            data={**fields, "message": "Changed inquiry", "csrf_token": "invalid"},
+            headers=headers,
+        ).status_code
+        == 403
+    )
+    with TestingSession() as db:
+        assert len(list(db.scalars(select(Case)))) == 1

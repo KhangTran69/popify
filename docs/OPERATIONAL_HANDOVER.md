@@ -122,3 +122,11 @@ with a generic receipt. A new approved catalog may still publish a new
 bound generation; the monitor must independently select that generation.
 Keep the earlier selection and evidence. No key retirement, restoration,
 or custody acceptance is performed by this safeguard.
+
+For a support request-key conflict, open the saved inquiry to verify its state.
+If the typed content is genuinely a separate request, use **Prepare separate
+inquiry**, review the preserved fields, then explicitly queue it. Repeated
+preparation of the same conflicting content yields the same key while the
+application signing secret is unchanged. Preparation alone records no case or
+approval; the existing inquiry and history remain intact. Do not prepare a new
+request merely to bypass a replay or a pending approval.

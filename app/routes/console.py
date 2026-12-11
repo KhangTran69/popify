@@ -69,6 +69,7 @@ from app.services import (
 )
 from app.services.approvals import verified_linked_order
 from app.services.reconciliation import reconciliation_field_errors
+from app.services.support import prepare_separate_support_key
 from app.templating import templates
 
 router = APIRouter()
@@ -1107,7 +1108,17 @@ def retry_case(
     return RedirectResponse(f"/cases/{case.id}{suffix}", 303)
 
 
-def support_form_response(request, actor, request_key, *, values=None, errors=None, status=200):
+def support_form_response(
+    request,
+    actor,
+    request_key,
+    *,
+    values=None,
+    errors=None,
+    status=200,
+    conflict_case_id=None,
+    separate_prepared=False,
+):
     return templates.TemplateResponse(
         request,
         "support.html",
@@ -1121,6 +1132,8 @@ def support_form_response(request, actor, request_key, *, values=None, errors=No
             "values": values or {},
             "errors": errors or {},
             "title": "New inquiry",
+            "conflict_case_id": conflict_case_id,
+            "separate_prepared": separate_prepared,
         },
         status_code=status,
     )
@@ -1139,10 +1152,13 @@ def support_submit(
     email: str = Form(""),
     request_key: str = Form(...),
     csrf_token: str = Form(...),
+    intent: str = Form("queue"),
     actor=Depends(support_operator),
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
+    if intent not in ("queue", "prepare_separate"):
+        raise HTTPException(422, "Unsupported inquiry action")
     errors = {}
     values = {}
     for name, value, maximum in (
@@ -1169,14 +1185,30 @@ def support_submit(
                 status=422,
             )
         raise HTTPException(422, "Check the inquiry fields")
-    try:
+try:
+        if intent == "prepare_separate":
+            new_key = prepare_separate_support_key(
+                db, message, order_ref or None, email or None, request_key
+            )
+            return support_form_response(
+                request,
+                actor,
+                new_key,
+                values=values,
+                separate_prepared=True,
+            )
         case = queue_support(
             db, message, order_ref or None, email or None, request_key=request_key, actor=actor
         )
     except SupportRequestKeyConflict:
         db.rollback()
-        detail = "This request key is already associated with different inquiry details."
+        detail = (
+            "There is no conflicting saved inquiry to separate."
+            if intent == "prepare_separate"
+            else "This request key is already associated with different inquiry details."
+        )
         if "text/html" in request.headers.get("accept", ""):
+            existing_id = db.scalar(select(Case.id).where(Case.request_key == request_key))
             return support_form_response(
                 request,
                 actor,
@@ -1184,6 +1216,7 @@ def support_submit(
                 values=values,
                 errors={"request_key": detail},
                 status=409,
+                conflict_case_id=existing_id if intent == "queue" else None,
             )
         raise HTTPException(409, detail) from None
     return RedirectResponse(f"/cases/{case.id}", status_code=303)
