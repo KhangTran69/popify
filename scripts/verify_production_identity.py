@@ -4,6 +4,7 @@ The HTTPS TestClient models secure cookies, not a real TLS network connection.
 Run only on an explicitly disposable database; each run owns a unique schema.
 """
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -16,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
 
+import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.orm import sessionmaker
@@ -39,6 +41,7 @@ from app.models import (
     utcnow,
 )
 from app.operations import operational_snapshot
+from app.security import MAX_CONCURRENT_MUTATIONS, RESERVED_WORKER_MUTATIONS
 from app.reconciliation_guard import valid_confirmation
 from app.recovery import recovery_page
 from app.schema import migration_paths
@@ -384,6 +387,122 @@ def verify_signed_event_contention(sessions):
         )
         assert response.json()["status"] == "processed"
     print("PASS: competing signed event bodies preserve one accepted delivery and conflict audit")
+
+
+def verify_admission_recovery(sessions):
+    """Exercise real ASGI routing and PostgreSQL work while intake holds its budget."""
+    keys = [f"ci-admission-{i}" for i in range(3)]
+    workers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as client:
+            for key in keys:
+                now = utcnow()
+                raw = json.dumps(
+                    {
+                        "id": key,
+                        "name": key,
+                        "created_at": (
+                            now - timedelta(hours=settings.order_delay_hours + 1)
+                        ).isoformat(),
+                        "updated_at": now.isoformat(),
+                        "fulfillment_status": "unfulfilled",
+                    }
+                ).encode()
+                signature = base64.b64encode(
+                    hmac.new(settings.shopify_webhook_secret.encode(), raw, hashlib.sha256).digest()
+                ).decode()
+                response = await client.post(
+                    "/webhooks/shopify/orders",
+                    content=raw,
+                    headers={
+                        "X-Shopify-Hmac-SHA256": signature,
+                        "X-Shopify-Webhook-Id": key,
+                        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                        "X-Shopify-Topic": "orders/create",
+                    },
+                )
+                assert response.status_code == 202
+                response = await client.post(
+                    "/api/support",
+                    json={"message": "Synthetic admission inquiry", "request_key": key},
+                    headers=workers,
+                )
+                assert response.status_code == 202
+
+            entered = asyncio.Queue()
+            release = asyncio.Event()
+
+            async def synthetic_body():
+                await entered.put(True)
+                await release.wait()
+                yield b"{}"
+
+            ordinary = MAX_CONCURRENT_MUTATIONS - RESERVED_WORKER_MUTATIONS
+            held = [
+                asyncio.create_task(
+                    client.post("/webhooks/shopify/orders", content=synthetic_body())
+                )
+                for _ in range(ordinary)
+            ]
+            try:
+                async with asyncio.timeout(12):
+                    for _ in held:
+                        await entered.get()
+                    metrics = await client.get("/metrics")
+                    assert (
+                        f'popify_mutation_admission_active{{kind="ordinary"}} {ordinary}'
+                        in metrics.text
+                    )
+                    rejected = await client.post("/webhooks/shopify/orders", content=b"{}")
+                    assert rejected.status_code == 503
+                    order, support = await asyncio.gather(
+                        client.post("/api/n8n/process-next?batch_size=5", headers=workers),
+                        client.post("/api/n8n/triage-next?batch_size=5", headers=workers),
+                    )
+                    assert order.status_code == support.status_code == 200
+                    assert order.json()["outcomes"]["processed"] == len(keys)
+                    assert support.json()["outcomes"]["needs_review"] == len(keys)
+                    scan = await client.post("/api/n8n/delayed-exceptions", headers=workers)
+                    assert scan.status_code == 200 and scan.json()["new_exceptions"] >= len(keys)
+            finally:
+                release.set()
+                results = await asyncio.gather(*held, return_exceptions=True)
+            assert all(
+                isinstance(result, httpx.Response) and result.status_code == 401
+                for result in results
+            )
+            assert (await client.post("/webhooks/shopify/orders", content=b"{}")).status_code == 401
+            metrics = await client.get("/metrics")
+            for kind in ("ordinary", "orders", "support", "approvals"):
+                assert f'popify_mutation_admission_active{{kind="{kind}"}} 0' in metrics.text
+
+    asyncio.run(scenario())
+    with sessions() as db:
+        deliveries = list(db.scalars(select(Delivery).where(Delivery.webhook_id.in_(keys))))
+        cases = list(db.scalars(select(Case).where(Case.request_key.in_(keys))))
+        orders = list(db.scalars(select(Order).where(Order.external_id.in_(keys))))
+        assert len(deliveries) == len(cases) == len(orders) == len(keys)
+        assert all(d.status == "processed" and d.attempts == 1 for d in deliveries)
+        assert all(c.status == "needs_review" and c.attempts == 1 for c in cases)
+        for subject_type, subjects in (("order", orders), ("case", cases)):
+            for subject in subjects:
+                approvals = list(
+                    db.scalars(
+                        select(Approval).where(
+                            Approval.subject_type == subject_type,
+                            Approval.subject_id == subject.id,
+                        )
+                    )
+                )
+                assert len(approvals) == 1 and approvals[0].status == "pending"
+                assert not db.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{approvals[0].id}"
+                    )
+                )
+    print("PASS: saturated ASGI intake preserves PostgreSQL worker progress and pending approvals")
 
 
 def verify_order_pilot(sessions, worker, reviewer, reviewer_token):
@@ -1197,6 +1316,7 @@ def run():
             verify_worker_lock_contention(sessions)
             verify_delayed_scan_contention(sessions)
             verify_signed_event_contention(sessions)
+            verify_admission_recovery(sessions)
             verify_order_pilot(sessions, admin, reviewer, reviewer_token)
             verify_recovery(sessions, admin, support, support_token, reviewer, reviewer_token)
             cookie = reviewer.cookies.get("session")

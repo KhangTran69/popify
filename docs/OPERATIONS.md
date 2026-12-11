@@ -573,3 +573,11 @@ The fixed-label private `popify_mutation_admission_active` gauge reports
 actual acquired mutation slots per process (ordinary, orders, support and
 approvals), including the body-read interval. Saturation and recovery tests
 check all four values and their return to zero.
+
+The disposable PostgreSQL identity verifier now uses actual ASGI HTTP routing
+to hold the full ordinary budget, then processes committed synthetic orders,
+support and exception work through the authenticated worker endpoints. It
+checks exactly-once records, pending human approvals, absence of unintended
+execution and zero active slots after recovery. This is complementary to,
+not a replacement for, the unchanged real-network scheduled n8n profiles
+and approved deployed capacity measurement.
