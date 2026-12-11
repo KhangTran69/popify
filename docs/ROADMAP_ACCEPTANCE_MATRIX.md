@@ -142,3 +142,10 @@ bound and simultaneous intake/cancellation regressions. Trusted CLI
 account management also preserves the last administrator unless an
 explicit emergency lockout is confirmed. No new operational authorization
 or external acceptance is inferred.
+
+Identity lifecycle continuation: trusted global session revocation is
+preview-only by default, requires explicit apply confirmation, preserves
+rate-limit budgets and writes attributable audit events atomically. Managed
+account actions have contextual names and one-time committed feedback;
+manual assistive review and actual approved session-policy changes remain
+separate acceptance conditions.

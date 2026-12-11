@@ -335,3 +335,34 @@ def test_trusted_administration_preserves_last_admin_and_sessions(identity_db, a
         assert db.scalar(
             select(OperatorAccount).where(OperatorAccount.username == "backup-admin")
         ).active
+
+
+def test_account_success_feedback_is_committed_contextual_and_one_time(identity_db):
+    admin = TestClient(main.app, follow_redirects=False)
+    token = login(admin, "admin")
+    page = admin.get("/operators", headers={"Accept": "text/html"})
+    row = re.search(
+        r'<form method="post" action="/operators/test-support">(.*?)</form>',
+        page.text,
+        re.S,
+    ).group(1)
+    version = re.search(r'name="observed_version" value="(\d+)"', row).group(1)
+    assert 'aria-label="Revoke sessions for test-support"' in row
+    assert (
+        admin.post(
+            "/operators/test-support",
+            headers={"Accept": "text/html"},
+            data={"action": "revoke", "observed_version": version, "csrf_token": token},
+        ).status_code
+        == 303
+    )
+    saved = admin.get("/operators", headers={"Accept": "text/html"})
+    assert "Account change saved" in saved.text and 'id="account-saved"' in saved.text
+    assert "Account change saved" not in admin.get("/operators").text
+    stale = admin.post(
+        "/operators/test-support",
+        headers={"Accept": "text/html"},
+        data={"action": "revoke", "observed_version": version, "csrf_token": token},
+    )
+    assert stale.status_code == 409 and "Account change not saved" in stale.text
+    assert "Account change saved" not in stale.text

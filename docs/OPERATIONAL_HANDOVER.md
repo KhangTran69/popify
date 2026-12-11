@@ -71,3 +71,10 @@ When reviewing notification delivery, distinguish scheduler heartbeat, observed 
 During approved audit custody reviews, compare against the explicitly selected checkpoint authentication held separately by the custodian. Do not accept an older valid checkpoint as a replacement for the selected baseline or discard previous integrity findings on unavailable evidence. A matching supplied anchor is a prerequisite, not independent custody attestation.
 
 Where the owner requires receiver-specific evidence, configure the private endpoint-binding key on the relay and an independently supplied approved URL/key on the watchdog. Verify the aggregate result without exporting the binding or destination. A matching observation is still not an external availability or escalation attestation.
+
+For a stricter session policy or approved incident revocation, coordinate
+private maintenance access and the recovery owner, preview the aggregate
+session-revocation operation, and apply only after explicit authorization.
+Retain the audit events and login failure budgets. Verify a prior cookie
+is denied and a newly authorized sign-in receives the configured policy.
+This does not cancel an already committed mutation or disable an account.

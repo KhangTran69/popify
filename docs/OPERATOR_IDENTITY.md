@@ -39,3 +39,16 @@ on a disable or demotion operation. This does not bypass browser session
 revalidation, transaction serialization, session revocation or audit
 attribution. Do not use the override without independent incident approval
 and a documented recovery owner. No real account action is performed in CI.
+
+For an approved global session-policy change or incident, the trusted
+`python -m scripts.revoke_operator_sessions --reason policy_change` command
+previews aggregate affected accounts and sessions. Applying it requires both
+`--apply` and `--confirm-approved-session-revocation`. The same PostgreSQL
+identity lock serializes the revocation with login/account changes; session
+deletions and per-account audit events commit together. Login failure
+budgets, operator accounts, passwords and business evidence remain intact.
+This is not an account disable or a persistent login freeze; arrange the
+approved private maintenance window and stricter configuration before
+allowing fresh sign-ins. No tokens or usernames appear in CLI output.
+The console now announces committed changes once and identifies each
+account action by its visible action plus target name for assistive users.
