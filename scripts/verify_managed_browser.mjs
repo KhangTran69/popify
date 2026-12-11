@@ -108,12 +108,12 @@ try {
   await admin.page.reload();
   assert.equal(await saved.count(),0,"Saved notice must not replay after refresh");
   const staleRow = staleAccount.getByRole("row").filter({hasText:"ci-staging-auditor"});
-  await staleRow.getByLabel("Role for ci-staging-auditor").selectOption("support");
+  await staleRow.getByRole("combobox",{name:"Role for ci-staging-auditor",exact:true}).selectOption("support");
   await staleRow.getByRole("button",{name:"Change role for ci-staging-auditor",exact:true}).focus();
   await Promise.all([staleAccount.waitForNavigation(),staleAccount.keyboard.press("Enter")]);
   const accountError = staleAccount.getByRole("heading",{name:"Account change not saved"});
   assert(await accountError.evaluate(el=>document.activeElement===el));
-  assert.equal(await staleRow.getByLabel("Role for ci-staging-auditor").inputValue(),"auditor");
+  assert.equal(await staleRow.getByRole("combobox",{name:"Role for ci-staging-auditor",exact:true}).inputValue(),"auditor");
   await staleAccount.getByRole("link",{name:"Review current accounts"}).focus();
   await staleAccount.keyboard.press("Enter");
   assert.equal(await staleAccount.evaluate(()=>document.activeElement.id),"account-list");
