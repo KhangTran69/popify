@@ -540,3 +540,13 @@ cleanup, fails closed. The existing dry-run default, minimum receipt age,
 independent retained-device requirement, expected digest and separate
 retention authorization remain controlling. This does not add automatic
 deletion, authorize key retirement or establish actual independent custody.
+
+
+Archive hashing and manifest verification now also compare the open
+descriptor against the current filename and directory identity. Complete
+archive verification rechecks both named objects after hashing, and
+redundant-copy cleanup verifies the retained identities again before
+removing a source. These checks do not establish remote immutability or
+eliminate the need to quiesce noncooperating processes in approved custody
+directories. Do not acknowledge a copy or remove a redundant archive if
+verification reports a changed name, directory or retained copy.

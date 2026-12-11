@@ -344,3 +344,37 @@ def test_rotation_receipt_rejects_duplicate_fields_and_multiple_links(tmp_path):
     os.link(receipt, tmp_path / "alias")
     with pytest.raises(ValueError, match="one filesystem link"):
         verify_rotation(entry, "a" * 64, "B" * 40)
+
+
+def test_prune_refuses_retained_copy_substitution_after_verification(tmp_path, monkeypatch):
+    from scripts import archive_lifecycle
+
+    local, remote, digest = copies(tmp_path)
+    original = archive_lifecycle.verify
+    calls = 0
+
+    def replace_retained(path, expected):
+        nonlocal calls
+        result = original(path, expected)
+        if path == remote:
+            calls += 1
+            if calls == 2:
+                remote.rename(remote.with_name("saved.gpg"))
+                remote.write_bytes(b"new synthetic copy")
+                remote.chmod(0o600)
+        return result
+
+    monkeypatch.setattr(archive_lifecycle, "verify", replace_retained)
+    with pytest.raises(ValueError, match="Retained copy changed"):
+        prune_redundant(
+            local,
+            remote,
+            digest,
+            minimum_receipt_age_days=1,
+            now=100000,
+            require_distinct_device=False,
+            apply=True,
+        )
+    assert original(local, digest)["sha256"] == digest
+    assert manifest_path(local).exists()
+    assert remote.with_name("saved.gpg").exists()

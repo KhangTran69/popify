@@ -128,6 +128,9 @@ def prune_redundant(
         for directory in sorted((source.parent.resolve(), retained.parent.resolve())):
             locks.enter_context(custody_lock(directory))
         check_directories()
+        retained_identity = retained.lstat()
+        retained_receipt = manifest_path(retained)
+        retained_receipt_identity = retained_receipt.lstat()
         survivor = verify(retained, expected_sha256)
         source_receipt = manifest_path(source)
         if (
@@ -159,6 +162,11 @@ def prune_redundant(
         # copy. No recursive deletion, glob-based selection or WAL-chain pruning.
         verify(retained, expected_sha256)
         check_directories()
+        if (
+            fingerprint(retained.lstat()) != fingerprint(retained_identity)
+            or fingerprint(retained_receipt.lstat()) != fingerprint(retained_receipt_identity)
+        ):
+            raise ValueError("Retained copy changed")
         if fingerprint(source_receipt.lstat()) != fingerprint(receipt_identity):
             raise ValueError("Redundant copy receipt changed")
         if source_identity is not None:
@@ -166,9 +174,9 @@ def prune_redundant(
                 raise ValueError("Redundant copy changed")
             source.unlink()
             sync_dir(source.parent)
-        elif source.exists() or source.is_symlink():
-            raise ValueError("Redundant copy reappeared during cleanup")
         check_directories()
+        if source.exists() or source.is_symlink():
+            raise ValueError("Redundant copy reappeared during cleanup")
         if fingerprint(source_receipt.lstat()) != fingerprint(receipt_identity):
             raise ValueError("Redundant copy receipt changed")
         source_receipt.unlink()
