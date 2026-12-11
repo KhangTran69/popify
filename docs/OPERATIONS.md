@@ -598,3 +598,11 @@ customer fields, delivery IDs or raw signatures are logged by the timing
 projection. Missing/invalid chronology is reported as unavailable, not zero.
 These diagnostics isolate cold-start and runtime causes; do not infer a
 specific cause or resolution from a successful repeat alone.
+
+The scheduled workload CI artifact also contains `webhook-timing.json` with
+identifier-free first and slowest observed 202 signed receipt phase timings.
+A successful workload must have one valid timing observation per new order;
+missing or inconsistent observations fail the diagnostic check separately.
+On a failed workload the collector still preserves available observations.
+These are server-side completion-order timings, not a replacement for the
+existing network acknowledgment measurements or a root-cause conclusion.

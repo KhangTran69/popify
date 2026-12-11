@@ -1,6 +1,8 @@
 import json
+import subprocess
+import sys
 
-from scripts.collect_webhook_timing import LABELS, collect
+from scripts.collect_webhook_timing import LABELS, collect, expected_receipts
 
 
 def receipt(duration, phases):
@@ -48,3 +50,40 @@ def test_missing_or_invalid_phases_are_not_fabricated():
     assert report["slowest"]["duration_ms"] == 5000
     assert report["slowest"]["phases_ms"] is None
     assert collect([])["status"] == "no_observations"
+
+
+def test_inconsistent_duration_is_not_valid_phase_evidence():
+    report = collect([json.dumps(receipt(4000, dict.fromkeys(LABELS, 1.0)))])
+    assert report["invalid_count"] == 1
+    assert report["slowest"]["duration_ms"] == 4000
+    assert report["slowest"]["phases_ms"] is None
+
+
+def test_requires_one_positive_workload_count():
+    summary = 'SCHEDULED WORKLOAD {"orders": 2}'
+    assert expected_receipts(["noise", summary]) == 2
+    assert expected_receipts([summary, summary]) is None
+    assert expected_receipts(['SCHEDULED WORKLOAD {"orders": true}']) is None
+    assert expected_receipts(["SCHEDULED WORKLOAD invalid"]) is None
+
+
+def test_cli_requires_complete_evidence_for_successful_workload(tmp_path):
+    workload = tmp_path / "workload.log"
+    workload.write_text('SCHEDULED WORKLOAD {"orders": 2}\n')
+    sample = json.dumps(receipt(7, dict.fromkeys(LABELS, 1.0))) + "\n"
+    command = [
+        sys.executable,
+        "-m",
+        "scripts.collect_webhook_timing",
+        "--workload-report",
+        str(workload),
+    ]
+    for count in (0, 1, 2, 3):
+        result = subprocess.run(
+            command, input=sample * count, text=True, capture_output=True, check=False
+        )
+        report = json.loads(result.stdout)
+        assert report["receipt_count"] == count
+        assert report["expected_receipts"] == 2
+        assert report["complete"] is (count == 2)
+        assert result.returncode == (0 if count == 2 else 1)

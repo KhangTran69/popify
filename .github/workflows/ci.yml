@@ -251,6 +251,7 @@ jobs:
           N8N_DISPATCH_ENABLED: ${{ matrix.profile == 'sustained-dispatch' && 'true' || 'false' }}
         run: docker compose up --pull never --build --detach --wait --wait-timeout 240
       - name: Measure real scheduled order and support queue latency
+        id: workload
         run: |
           set -o pipefail
           if [ "${{ matrix.profile }}" = sustained-dispatch ]; then
@@ -268,10 +269,15 @@ jobs:
           fi
       - name: Preserve identifier-free signed receipt timing evidence
         if: always()
-        continue-on-error: true
+        env:
+          WORKLOAD_OUTCOME: ${{ steps.workload.outcome }}
         run: |
           set -o pipefail
-          docker compose logs --no-color --no-log-prefix api | python3 -m scripts.collect_webhook_timing > webhook-timing.json
+          args=()
+          if [ "$WORKLOAD_OUTCOME" = success ]; then
+            args+=(--workload-report scheduled-workload.log)
+          fi
+          docker compose logs --no-color --no-log-prefix api 2>&1 | python3 -m scripts.collect_webhook_timing "${args[@]}" > webhook-timing.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
