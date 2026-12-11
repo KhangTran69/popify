@@ -318,3 +318,22 @@ def test_ambiguous_cross_origin_headers_denied(identity_db, headers):
     assert response.status_code == 403
     with identity_db() as db:
         assert db.scalar(select(Case).where(Case.request_key == "ambiguous-origin")) is None
+
+
+@pytest.mark.parametrize("action,role", [("disable", None), ("role", "auditor")])
+def test_trusted_administration_preserves_last_admin_and_sessions(identity_db, action, role):
+    with identity_db() as db:
+        account, token, wait = managed_login(db, "test-admin", PASSWORD, "synthetic-lockout")
+        assert account and token and not wait
+        with pytest.raises(ValueError, match="At least one active administrator"):
+            manage_account(
+                db, "test-admin", action, role=role, preserve_active_admin=True
+            )
+        db.rollback()
+        assert session_account(db, token).role == "admin"
+        manage_account(db, "backup-admin", "create", role="admin", password=PASSWORD)
+        manage_account(db, "test-admin", action, role=role, preserve_active_admin=True)
+        assert session_account(db, token) is None
+        assert db.scalar(
+            select(OperatorAccount).where(OperatorAccount.username == "backup-admin")
+        ).active

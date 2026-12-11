@@ -282,6 +282,7 @@ def manage_account(
     *,
     actor="deployment_admin",
     protect_last_admin=False,
+    preserve_active_admin=False,
     administrator_token=None,
     observed_version=None,
 ):
@@ -308,7 +309,7 @@ def manage_account(
     ):
         raise ValueError("Account access changed. Review the current account before trying again.")
     if (
-        protect_last_admin
+        (protect_last_admin or preserve_active_admin)
         and account
         and account.active
         and account.role == "admin"

@@ -550,3 +550,20 @@ removing a source. These checks do not establish remote immutability or
 eliminate the need to quiesce noncooperating processes in approved custody
 directories. Do not acknowledge a copy or remove a redundant archive if
 verification reports a changed name, directory or retained copy.
+
+
+### Worker class fairness during mutation admission
+
+The aggregate cap stays 64, with the ordinary mutation cap of 60 and
+login cap of four. The shared pool has 61 slots; order processing,
+support triage and exception scanning each have one separate worker
+slot available when the shared pool is full. Each authenticated worker
+class is bounded to four concurrent requests across both pools. Only
+recognized POST worker routes with exactly one valid credential qualify.
+An ordinary request cannot acquire a reserved slot. Slots are released on
+completion, cancellation, timeout and failure. This is process-local
+admission protection, not a distributed fairness or latency guarantee.
+The concurrent ASGI regression holds 60 actual intake calls open, admits
+all three worker classes, rejects excess traffic, cancels and replaces
+one reserved call, and verifies recovery. Keep actual HTTP/n8n workload
+and approved deployed capacity validation separate.

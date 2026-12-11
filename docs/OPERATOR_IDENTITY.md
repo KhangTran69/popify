@@ -28,3 +28,14 @@ Account administration acquires the acting administrator account and session loc
 The private staging overlay supplies `OPERATOR_ORIGIN` from `POPIFY_STAGING_OPERATOR_ORIGIN` (default `https://localhost:8444`). Set it to the actual approved HTTPS origin when using a different private hostname. The gateway binds to `POPIFY_STAGING_OPERATOR_BIND` (default `127.0.0.1`); use a protected interface only when that ingress preserves distinct client source addresses. Managed forms deny cross-site and same-site cross-origin browser submissions even if a CSRF token is supplied; when an explicit Origin header is present and the origin is configured, it must match exactly. Clients without these headers still need a valid session-bound CSRF token. The gateway allowlists existing operator routes and rejects newly added unlisted routes by default; changes to the console route surface require ingress review. The gateway also caps aggregate traffic and connections. Public webhook ingress remains separate.
 
 Managed sessions now allow a bounded policy of `OPERATOR_SESSION_MINUTES` (15–480, default 480) and `OPERATOR_MAX_SESSIONS` (1–5, default 5). Reducing either setting does not retroactively shorten previously issued database sessions: revoke existing sessions under approved account administration before applying a stricter policy. New sessions honor the shorter lifetime and cap. PostgreSQL mutation authorization rechecks expiration after the session row lock is acquired, and a concurrent expiry regression exercises this boundary. Ambiguous or unsupported browser fetch-site headers, multiple Origin values and opaque Origin null are denied before CSRF-protected mutations.
+
+
+Trusted CLI administration now also preserves the last active administrator
+by default. Provision a second authorized administrator before disabling or
+demoting the last one. In an approved emergency where deliberately locking
+out the console is required, the privileged CLI retains its existing
+break-glass capability only with explicit `--confirm-last-admin-lockout`
+on a disable or demotion operation. This does not bypass browser session
+revalidation, transaction serialization, session revocation or audit
+attribution. Do not use the override without independent incident approval
+and a documented recovery owner. No real account action is performed in CI.

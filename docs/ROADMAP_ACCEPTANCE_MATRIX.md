@@ -134,3 +134,11 @@ stable private reads, and redundant-copy cleanup rechecks source and
 directory identities before mutation. Require exact-revision CI and the
 existing independent custody/key-recovery and approved retention exercise;
 no actual archive deletion or key retirement is authorized by this change.
+
+
+The next candidate partitions the existing worker admission reservation
+among order, support and exception work, with an authenticated per-class
+bound and simultaneous intake/cancellation regressions. Trusted CLI
+account management also preserves the last administrator unless an
+explicit emergency lockout is confirmed. No new operational authorization
+or external acceptance is inferred.
