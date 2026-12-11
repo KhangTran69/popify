@@ -451,3 +451,34 @@ def test_private_state_read_counts_bytes_not_unicode_characters(tmp_path):
             read_private_bytes(fd, 10)
     finally:
         os.close(fd)
+
+
+def test_monitor_state_substitution_during_parse_never_initializes_empty_outbox(
+    tmp_path, monkeypatch
+):
+    from scripts import check_operations as monitor
+
+    path = tmp_path / "outbox.json"
+    original = monitor.strict_json_loads
+    monitor.atomic_write(path, {"version": 1})
+    before = path.read_bytes()
+
+    def substitute(raw):
+        replacement = tmp_path / "replacement"
+        monitor.atomic_write(replacement, {"version": 2})
+        replacement.replace(path)
+        return original(raw)
+
+    monkeypatch.setattr(monitor, "strict_json_loads", substitute)
+    with pytest.raises(ValueError, match="changed while reading"), monitor.locked_state(path):
+        pytest.fail("Substituted metadata reached the consumer")
+    assert path.read_bytes() != before
+
+    def remove(raw):
+        path.unlink()
+        return original(raw)
+
+    monkeypatch.setattr(monitor, "strict_json_loads", remove)
+    with pytest.raises((OSError, ValueError)), monitor.locked_state(path):
+        pytest.fail("Removed metadata must not be treated as initially absent")
+    assert not path.exists()

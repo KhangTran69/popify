@@ -499,3 +499,24 @@ capacity metric. This protects scheduled draining under concurrent intake;
 the reservation size is a provisional per-process engineering choice,
 not a deployed capacity claim. Verify the original workload profiles and
 representative approved topology before release.
+
+
+### Interrupted delivery versus active relay
+
+The independent watchdog checks the existing relay lock without waiting when
+the durable pending head has an in-flight retry marker. A held valid lock
+means the relay can still be processing the receipt. An available lock means
+the previous attempt was interrupted, and immediately reports unavailable
+through the independent scheduler exit-2 escalation, even if the preceding
+relay heartbeat is fresh. An invalid or missing lock fails closed. The
+watchdog never acknowledges, rewrites or retries delivery; the existing
+idempotent retry path retains the original event and backoff.
+
+Monitor, outbox, heartbeat, retry, receipt and observation history readers
+now validate file identity through parsing, using the same private bounded
+reader as other mutable health evidence. Substitution or removal after the
+initial lookup fails rather than initializing empty state. The lock
+acquisition also rechecks the owner-only directory identity. This remains
+local consistency protection in a trusted private directory; independently
+owned scheduler escalation and actual external receipt recovery must still
+be exercised before operational acceptance.

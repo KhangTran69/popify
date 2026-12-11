@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 
 from scripts.check_operations import (
+    MonitorLockBusy,
+    exclusive_file_lock,
     handoff_summary,
     locked_state,
     validate_heartbeat,
@@ -49,7 +51,19 @@ def relay_retry_status(outbox, pending):
         return {"status": "clear", "attempts": 0}
     if not retry_matches_event(retry, pending[0]):
         return {"status": "unavailable", "attempts": None}
-    return {"status": retry["reason"], "attempts": retry["attempts"]}
+    status = retry["reason"]
+    if status == "in_flight":
+        # The caller holds the outbox lock. Never wait for the relay lock:
+        # an active sender may need the outbox to acknowledge its receipt.
+        relay_lock = outbox.with_name(outbox.name + ".relay.lock")
+        try:
+            with exclusive_file_lock(relay_lock, wait_seconds=0, create=False):
+                status = "interrupted"
+        except MonitorLockBusy:
+            pass
+        except (OSError, ValueError):
+            return {"status": "unavailable", "attempts": None}
+    return {"status": status, "attempts": retry["attempts"]}
 
 
 def inspect(
@@ -95,7 +109,7 @@ def inspect(
         monitor["status"] != "fresh"
         or relay["status"] != "fresh"
         or handoff["status"] in ("overdue", "unavailable")
-        or retry["status"] in ("temporary", "blocked", "unavailable")
+        or retry["status"] in ("temporary", "blocked", "interrupted", "unavailable")
     )
     delivery = None
     if (

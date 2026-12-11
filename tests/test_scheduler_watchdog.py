@@ -246,8 +246,15 @@ def test_watchdog_detects_durable_failure_before_next_heartbeat(tmp_path, monkey
         relay_with_retry(path, interrupted, now=lambda: 1000)
     report = check(path)
     assert report["relay"]["status"] == "fresh"
-    assert report["relay_retry"] == {"status": reason, "attempts": 1}
-    assert report["status"] == ("attention" if reason == "in_flight" else "unavailable")
+    expected = "interrupted" if reason == "in_flight" else reason
+    assert report["relay_retry"] == {"status": expected, "attempts": 1}
+    assert report["status"] == "unavailable"
+    if reason == "in_flight":
+        relay_lock = path.with_name(path.name + ".relay.lock")
+        with monitor.exclusive_file_lock(relay_lock, wait_seconds=0):
+            active = check(path)
+            assert active["relay_retry"] == {"status": "in_flight", "attempts": 1}
+            assert active["status"] == "attention"
     assert events[0]["event_id"] not in json.dumps(report)
     monitor.update_outbox(path, acknowledge=events[0]["event_id"])
     assert check(path)["relay_retry"] == {"status": "clear", "attempts": 0}

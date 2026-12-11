@@ -23,6 +23,7 @@ from app.db import SessionLocal, configure_monitor_transaction
 from app.operations import operational_snapshot
 from scripts.archive_custody import fingerprint, validate_json_depth
 from scripts.audit_health import read_status as read_audit_health
+from scripts.local_evidence import read_bounded
 from scripts.recovery_health import read_status
 from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.recovery_retention import read_health as read_retention_health
@@ -168,6 +169,7 @@ def private_directory(path):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ValueError("Use an existing owner-only state directory")
+    return info
 
 
 def private_regular(fd, *, single_link=False):
@@ -200,11 +202,18 @@ def read_private_bytes(fd, maximum, *, single_link=True):
 STATE_LOCK_WAIT_SECONDS = 2
 
 
+class MonitorLockBusy(ValueError):
+    """A valid state lock is held by another operation."""
+
+
 @contextmanager
-def exclusive_file_lock(lock_path, *, wait_seconds):
-    private_directory(lock_path.parent)
+def exclusive_file_lock(lock_path, *, wait_seconds, create=True):
+    parent = private_directory(lock_path.parent)
     # Nonblocking open prevents a planted FIFO from hanging the scheduler.
-    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    if create:
+        flags |= os.O_CREAT
+    lock_fd = os.open(lock_path, flags, 0o600)
     try:
         # Inspect the descriptor before creating a seekable text stream.
         private_regular(lock_fd, single_link=True)
@@ -216,12 +225,15 @@ def exclusive_file_lock(lock_path, *, wait_seconds):
             except BlockingIOError:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise ValueError("Monitor lock is busy") from None
+                    raise MonitorLockBusy("Monitor lock is busy") from None
                 time.sleep(min(0.05, remaining))
         current = private_regular(lock_fd, single_link=True)
         named = lock_path.lstat()
-        if (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino):
-            raise ValueError("Monitor lock changed while acquiring")
+        named_parent = private_directory(lock_path.parent)
+        if (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino) or (
+            parent.st_dev, parent.st_ino
+        ) != (named_parent.st_dev, named_parent.st_ino):
+            raise ValueError("Monitor lock or directory changed while acquiring")
         yield
     finally:
         os.close(lock_fd)
@@ -234,16 +246,15 @@ def locked_state(path):
         path.with_name(path.name + ".lock"), wait_seconds=STATE_LOCK_WAIT_SECONDS
     ):
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            path.lstat()
         except FileNotFoundError:
             previous = None
         else:
-            try:
-                previous = strict_json_loads(read_private_bytes(fd, 512_000))
-                if previous is None:
-                    raise ValueError("Invalid monitor state file")
-            finally:
-                os.close(fd)
+            # Missing after the initial lookup is corruption/substitution,
+            # not permission to initialize an empty outbox or retry record.
+            previous = read_bounded(path, 512_000, strict_json_loads, private=True)
+            if previous is None:
+                raise ValueError("Invalid monitor state file")
         yield path, previous
 
 
