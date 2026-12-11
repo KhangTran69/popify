@@ -456,6 +456,8 @@ def test_private_state_read_counts_bytes_not_unicode_characters(tmp_path):
 def test_monitor_state_substitution_during_parse_never_initializes_empty_outbox(
     tmp_path, monkeypatch
 ):
+    import pytest
+
     from scripts import check_operations as monitor
 
     path = tmp_path / "outbox.json"
