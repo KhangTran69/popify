@@ -15,6 +15,7 @@ from app.recovery import RECOVERY_CATEGORIES, recovery_counts
 
 PROM_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
+
 def _escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 

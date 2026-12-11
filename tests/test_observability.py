@@ -314,6 +314,5 @@ def test_worker_completion_metric_uses_latest_validated_observation(monkeypatch)
     body = client.get("/metrics").text
     assert 'popify_worker_invalid_timestamp_items{workflow="1"} 0.0' in body
     assert (
-        f'popify_worker_last_completed_timestamp_seconds{{workflow="1"}} {now.timestamp()}'
-        in body
+        f'popify_worker_last_completed_timestamp_seconds{{workflow="1"}} {now.timestamp()}' in body
     )
