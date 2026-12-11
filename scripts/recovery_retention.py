@@ -28,7 +28,7 @@ KEY = re.compile(r"[0-9A-F]{40}")
 def read_inventory(path):
     path = Path(path)
     private_dir(path.parent)
-    data = load_private(path, MAX_INVENTORY)
+    data = load_private(path, MAX_INVENTORY, single_link=True)
     if (
         not isinstance(data, dict)
         or set(data) != {"version", "sets"}

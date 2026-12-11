@@ -520,3 +520,33 @@ acquisition also rechecks the owner-only directory identity. This remains
 local consistency protection in a trusted private directory; independently
 owned scheduler escalation and actual external receipt recovery must still
 be exercised before operational acceptance.
+
+
+### Standalone archive rotation and retention custody
+
+Standalone rotation now holds both source and destination lifecycle locks
+in deterministic order, matching complete-set rotation and redundant-copy
+cleanup. The source is verified while locked, and original bytes and both
+directory identities are checked again before publishing a replacement.
+Competing cooperative cleanup cannot remove the original during rotation.
+Rotation receipts and mutable retention inventories require a stable,
+owner-only single-link read with strict metadata validation.
+
+Before applying explicitly approved redundant-copy cleanup, both directory
+identities, the reserved recovery-set catalog boundary and the source
+ciphertext/receipt identities are rechecked after survivor verification.
+A replaced source or receipt, or a source that reappears during interrupted
+cleanup, fails closed. The existing dry-run default, minimum receipt age,
+independent retained-device requirement, expected digest and separate
+retention authorization remain controlling. This does not add automatic
+deletion, authorize key retirement or establish actual independent custody.
+
+
+Archive hashing and manifest verification now also compare the open
+descriptor against the current filename and directory identity. Complete
+archive verification rechecks both named objects after hashing, and
+redundant-copy cleanup verifies the retained identities again before
+removing a source. These checks do not establish remote immutability or
+eliminate the need to quiesce noncooperating processes in approved custody
+directories. Do not acknowledge a copy or remove a redundant archive if
+verification reports a changed name, directory or retained copy.
