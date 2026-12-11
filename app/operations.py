@@ -59,6 +59,10 @@ def workflow_activity(db):
                 "success": success,
                 "failure": failure,
                 "recent": recent,
+                "success_timestamp_valid": bool(success and as_utc(success.created_at) <= now),
+                "invalid_timestamps": sum(
+                    as_utc(row.created_at) > now for row in (success, failure, poll) if row
+                ),
             }
         )
     return result

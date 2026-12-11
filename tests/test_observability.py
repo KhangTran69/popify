@@ -273,3 +273,47 @@ def test_worker_and_recovery_metrics_reflect_persisted_state(monkeypatch):
 
     monkeypatch.setattr(settings, "preview_mode", True)
     assert 'popify_worker_attention{workflow="3",state="stale"} 0.0' in client.get("/metrics").text
+
+
+def test_worker_completion_metric_uses_latest_validated_observation(monkeypatch):
+    from datetime import timedelta
+
+    from app import operations
+    from app.models import Audit, utcnow
+    from tests.conftest import TestingSession
+
+    now = utcnow()
+    monkeypatch.setattr(operations, "utcnow", lambda: now)
+    with TestingSession() as db:
+        for timestamp in (now - timedelta(seconds=10), now + timedelta(hours=1)):
+            db.add(
+                Audit(
+                    correlation_id="synthetic-worker-clock",
+                    entity_type="workflow",
+                    entity_id=1,
+                    event="work_completed",
+                    created_at=timestamp,
+                )
+            )
+        db.commit()
+
+    body = client.get("/metrics").text
+    assert 'popify_worker_last_completed_timestamp_seconds{workflow="1"} 0.0' in body
+    assert 'popify_worker_invalid_timestamp_items{workflow="1"} 1.0' in body
+    with TestingSession() as db:
+        db.add(
+            Audit(
+                correlation_id="synthetic-worker-clock",
+                entity_type="workflow",
+                entity_id=1,
+                event="work_completed",
+                created_at=now,
+            )
+        )
+        db.commit()
+    body = client.get("/metrics").text
+    assert 'popify_worker_invalid_timestamp_items{workflow="1"} 0.0' in body
+    assert (
+        f'popify_worker_last_completed_timestamp_seconds{{workflow="1"}} {now.timestamp()}'
+        in body
+    )

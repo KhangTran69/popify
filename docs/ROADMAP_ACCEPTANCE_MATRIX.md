@@ -88,3 +88,15 @@ mutable health receipt identity checks across PostgreSQL, stack, audit
 and retention health. Its regressions exercise the real database-derived
 snapshot and durable alert transitions. No external availability or audit
 acceptance is inferred.
+
+
+PR #97 at `544fbff` completed all 16 CommerceOps jobs against main
+`c0cb8da` ([48861377731](https://github.com/KhangTran69/popify/actions/runs/48861377731)),
+with 677 tests, 90.11% application coverage and autofix. Sustained scheduled
+p95 acknowledgment/order/support were 10.961 ms/57.696 s/48.257 s;
+sustained dispatch were 10.018 ms/0.075 s/0.183 s. Both drained completely.
+#98 and #99 are subsequent candidates; preserve their exact-revision
+validation separately. This continuation adds zero-initialized queue
+histograms, bounded timing labels, invalid acknowledgment diagnostics,
+and consistent worker completion metrics with clock-integrity alerts.
+No deployed monitoring, merchant participation or gate acceptance is inferred.

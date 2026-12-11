@@ -449,3 +449,26 @@ substitution during parsing or an additional filesystem link cannot provide
 a valid observation. Immutable catalog verification keeps its existing
 digest and archive semantics. These checks do not replace independent
 custody and authenticated evidence transport.
+
+
+### Timing metric startup and integrity
+
+The two known first-attempt queue histograms now expose their zero counters
+and cumulative buckets before the first observation. A scraper can establish
+a baseline before work arrives; the first slow sample no longer disappears
+because the series was created with a nonzero counter. This cannot recover
+samples recorded before the first scrape or during a monitoring outage.
+Unknown queue labels and invalid timing samples are excluded and counted
+through the existing fixed-label invalid queue counter. Invalid webhook
+acknowledgment durations are excluded from timing histograms and reported
+by a separate counter and alert; accepted HTTP requests still contribute to
+request counts. The 120-second and 500-ms objectives remain unchanged.
+
+Worker completion timestamps and attention metrics now derive from the same
+latest-by-audit-ID snapshot, avoiding three extra independent database
+queries and rejecting future-dated completion timestamps. A zero completion
+timestamp means unavailable evidence, not a recent success. A separate
+fixed-workflow metric and alert identifies future timestamps in the latest
+poll, completion or failure observations. This complements durable incident
+continuity; actual scraper, receiver and on-call verification remains
+necessary before operational acceptance.

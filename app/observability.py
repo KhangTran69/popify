@@ -9,15 +9,11 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 
 from app.config import settings
-from app.models import ActionExecution, Approval, Audit, Case, Delivery
+from app.models import ActionExecution, Approval, Case, Delivery
 from app.operations import queue_summary, workflow_activity
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts
 
 PROM_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
-
-_WORKFLOW_EVENT = "work_completed"
-_WORKFLOW_NUMBERS = ("1", "2", "3")
-
 
 def _escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
@@ -125,6 +121,21 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
         snapshot.append(("popify_recovery_attention_items", float(queues[kind]), {"kind": kind}))
     for item in workflow_activity(db):
         last = item["last"]
+        workflow = {"workflow": str(item["number"])}
+        snapshot.extend(
+            [
+                (
+                    "popify_worker_last_completed_timestamp_seconds",
+                    _epoch(item["success"].created_at) if item["success_timestamp_valid"] else 0.0,
+                    workflow,
+                ),
+                (
+                    "popify_worker_invalid_timestamp_items",
+                    float(item["invalid_timestamps"]),
+                    workflow,
+                ),
+            ]
+        )
         for state, active in (
             ("stale", not item["recent"]),
             ("failed", item["recent"] and last.event == "work_failed"),
@@ -139,21 +150,6 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
     counts = recovery_counts(db)
     for category in RECOVERY_CATEGORIES:
         snapshot.append(("popify_recovery_items", float(counts[category]), {"category": category}))
-    for workflow in _WORKFLOW_NUMBERS:
-        last = db.scalar(
-            select(func.max(Audit.created_at)).where(
-                Audit.entity_type == "workflow",
-                Audit.entity_id == int(workflow),
-                Audit.event == _WORKFLOW_EVENT,
-            )
-        )
-        snapshot.append(
-            (
-                "popify_worker_last_completed_timestamp_seconds",
-                _epoch(last) if last is not None else 0.0,
-                {"workflow": workflow},
-            )
-        )
     return snapshot
 
 
