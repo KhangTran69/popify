@@ -659,6 +659,8 @@ def test_mutable_recovery_metadata_refuses_substitution_during_parse(tmp_path, m
 
 
 def test_retention_inventory_requires_single_link_private_custody(tmp_path):
+    import os
+
     root, remote, digest = fixture_sets(tmp_path)
     path = tmp_path / "inventory.json"
     path.write_text(

@@ -216,7 +216,7 @@ def test_monitor_rejects_insecure_state_directory_and_files(tmp_path):
     first = update_outbox(path, snapshot("orders_overdue"))
     before = path.read_bytes()
     path.chmod(0o644)
-    with pytest.raises(ValueError, match="owner-only regular state file"):
+    with pytest.raises(ValueError, match="private owner-only custody and one filesystem link"):
         update_outbox(path)
     assert path.read_bytes() == before
     path.chmod(0o600)
@@ -393,7 +393,7 @@ def test_monitor_rejects_hardlinked_state_and_lock_without_discarding_events(tmp
     before = path.read_bytes()
     alias = tmp_path / "state-alias"
     os.link(path, alias)
-    with pytest.raises(ValueError, match="owner-only regular state file"):
+    with pytest.raises(ValueError, match="private owner-only custody and one filesystem link"):
         update_outbox(path, snapshot("support_overdue"))
     assert alias.read_bytes() == before == path.read_bytes()
     alias.unlink()
