@@ -128,3 +128,18 @@ binding inputs now share bounded descriptor reads that reject final-file links,
 private parent aliases, additional hardlinks and name or directory substitution
 during parsing. This is a local consistency check in trusted directories, not
 proof of independent ownership or remote immutability.
+
+
+### Arrival fidelity of representative synthetic exercises
+
+Scheduled-workload results distinguish executor task starts from actual HTTP
+invocations. For simultaneous replay, the earliest of the two actual HTTP
+invocations is attributed to the logical arrival; both response latencies retain
+their existing checks. Task-start observations remain available to diagnose
+harness overhead. The custom-plan option
+`--max-arrival-start-delay-seconds SECONDS` checks the largest actual request
+start delay against a separately agreed fidelity bound before the command can
+succeed. The check uses the unrounded measured delay; displayed values may be
+rounded. No new default is imposed on the fixed CI profiles and none of the
+original queue, acknowledgment, drain or mock-action gates change. A supplied
+bound does not establish that a fixture represents real merchant traffic.

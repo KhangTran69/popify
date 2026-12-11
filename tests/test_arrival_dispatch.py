@@ -2,7 +2,7 @@ from threading import Barrier
 
 import pytest
 
-from scripts.arrival_dispatch import execute_arrivals
+from scripts.arrival_dispatch import execute_arrivals, measure_request_start
 
 
 def test_concurrent_tasks_overlap_without_reordering_result_identity():
@@ -36,3 +36,23 @@ def test_failed_arrival_never_returns_successful_evidence():
 
     with pytest.raises(RuntimeError, match="synthetic failure"):
         execute_arrivals([lambda: 1, failed], parallelism=2)
+
+
+def test_request_start_preserves_first_actual_invocation_and_result():
+    def task(*, record_start):
+        record_start(12.0)
+        record_start(11.0)
+        return 3.0
+
+    assert measure_request_start(task) == (11.0, 3.0)
+
+
+@pytest.mark.parametrize("starts", [[], [float("nan")], [-1], [1, 2, 3]])
+def test_request_start_refuses_missing_or_invalid_evidence(starts):
+    def task(*, record_start):
+        for start in starts:
+            record_start(start)
+        return 3.0
+
+    with pytest.raises(ValueError, match="HTTP arrival"):
+        measure_request_start(task)

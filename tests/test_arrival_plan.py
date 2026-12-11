@@ -169,3 +169,12 @@ def test_operator_histogram_loader_refuses_shared_input(tmp_path):
         load_plan(path)
     path.chmod(0o600)
     assert load_plan(path) == ((0, 0, 0, 60, 60), (0, 0), 240)
+
+
+def test_supplied_fidelity_limit_uses_unrounded_actual_start_delay():
+    result = arrival_summary((0, 1), (0, 2.0001), maximum_start_delay=1)
+    assert result["start_delay_max_seconds"] == 1
+    assert result["within_supplied_start_delay"] is False
+    assert arrival_summary((0, 1), (0, 2), maximum_start_delay=1)["within_supplied_start_delay"]
+    with pytest.raises(ValueError):
+        arrival_summary((0,), (0,), maximum_start_delay=float("nan"))

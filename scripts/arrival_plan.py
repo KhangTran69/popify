@@ -134,8 +134,12 @@ def checked_timings(values):
     return samples
 
 
-def arrival_summary(planned, actual, *, require_ordered=True):
+def arrival_summary(planned, actual, *, require_ordered=True, maximum_start_delay=None):
     """Compare synthetic scheduled offsets with observed request-start offsets."""
+    if maximum_start_delay is not None and (
+        not checked_timings([maximum_start_delay]) or not 0 < maximum_start_delay <= 900
+    ):
+        raise ValueError("Invalid supplied arrival fidelity bound")
     if len(planned) != len(actual):
         raise ValueError("Incomplete arrival timing evidence")
     if not planned:
@@ -155,4 +159,12 @@ def arrival_summary(planned, actual, *, require_ordered=True):
         "observed_last_seconds": round(max(observed), 3),
         "start_delay_p95_seconds": percentile_ms(delay, 0.95),
         "start_delay_max_seconds": round(max(delay), 3),
+        **(
+            {
+                "supplied_maximum_start_delay_seconds": maximum_start_delay,
+                "within_supplied_start_delay": max(delay) <= maximum_start_delay,
+            }
+            if maximum_start_delay is not None
+            else {}
+        ),
     }

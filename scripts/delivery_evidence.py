@@ -34,6 +34,7 @@ def https_endpoint(url):
 def read_binding_input(path, maximum):
     return read_private_bytes(path, maximum)
 
+
 def read_binding_key(path):
     key = read_binding_input(path, 32)
     if len(key) != 32:

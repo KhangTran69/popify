@@ -24,7 +24,7 @@ from app.config import settings
 from app.db import SessionLocal
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.services import as_utc
-from scripts.arrival_dispatch import MAX_PARALLELISM, execute_arrivals
+from scripts.arrival_dispatch import MAX_PARALLELISM, execute_arrivals, measure_request_start
 from scripts.arrival_plan import arrival_summary, checked_timings, load_plan
 from scripts.arrival_replay import simultaneous_pair, validate_order_pair, validate_support_pair
 from scripts.benchmark import percentile_ms
@@ -38,7 +38,9 @@ PROFILES = {
 }
 
 
-def signed_order(client, key, *, delayed=False, duplicate_race=False, replay_timings=None):
+def signed_order(
+    client, key, *, delayed=False, duplicate_race=False, replay_timings=None, record_start=None
+):
     now = utcnow()
     payload = {
         "id": key,
@@ -59,12 +61,15 @@ def signed_order(client, key, *, delayed=False, duplicate_race=False, replay_tim
     }
     if duplicate_race:
         pair = simultaneous_pair(
-            lambda: client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+            lambda: client.post("/webhooks/shopify/orders", content=raw, headers=headers),
+            record_start=record_start,
         )
         accepted_ms, duplicate_ms = validate_order_pair(pair)
         replay_timings.append(duplicate_ms)
         return accepted_ms
     started = time.monotonic()
+    if record_start is not None:
+        record_start(started)
     response = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
     latency = (time.monotonic() - started) * 1000
     assert response.status_code == 202, response.status_code
@@ -73,7 +78,7 @@ def signed_order(client, key, *, delayed=False, duplicate_race=False, replay_tim
     return latency
 
 
-def submit_support(client, key, *, paired, duplicate_race=False):
+def submit_support(client, key, *, paired, duplicate_race=False, record_start=None):
     body = {
         "message": "Where is my order?" if paired else "My item arrived damaged",
         "order_ref": "#" + key if paired else None,
@@ -83,10 +88,15 @@ def submit_support(client, key, *, paired, duplicate_race=False):
     headers = {"X-N8N-Secret": settings.n8n_webhook_secret}
     if duplicate_race:
         latency = validate_support_pair(
-            simultaneous_pair(lambda: client.post("/api/support", json=body, headers=headers))
+            simultaneous_pair(
+                lambda: client.post("/api/support", json=body, headers=headers),
+                record_start=record_start,
+            )
         )
     else:
         started = time.monotonic()
+        if record_start is not None:
+            record_start(started)
         response = client.post("/api/support", json=body, headers=headers)
         latency = (time.monotonic() - started) * 1000
         assert response.status_code == 202, response.status_code
@@ -108,6 +118,7 @@ def run():
     mode.add_argument("--arrival-plan", help="local identifier-free synthetic arrival offsets")
     parser.add_argument("--expect-dispatch", action="store_true")
     parser.add_argument("--arrival-parallelism", type=int, default=1)
+    parser.add_argument("--max-arrival-start-delay-seconds", type=float)
     parser.add_argument("--duplicate-race", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.arrival_parallelism <= MAX_PARALLELISM or (
@@ -116,6 +127,10 @@ def run():
         parser.error("Concurrent arrivals require a bounded disposable custom plan")
     if args.duplicate_race and (not args.arrival_plan or args.arrival_parallelism > 2):
         parser.error("Duplicate races require a disposable plan and at most two arrival tasks")
+    if args.max_arrival_start_delay_seconds is not None and (
+        not args.arrival_plan or not 0 < args.max_arrival_start_delay_seconds <= 900
+    ):
+        parser.error("A supplied arrival fidelity limit requires a custom plan and bounded seconds")
     args.profile = "custom" if args.arrival_plan else args.profile or "steady"
     if args.arrival_plan:
         try:
@@ -154,6 +169,7 @@ def run():
     support_ack = []
     duplicate_ack = []
     actual_order_offsets, actual_independent_offsets = [], []
+    order_task_offsets, independent_task_offsets = [], []
     peak_concurrent_arrivals = 0
     last_support_submission = None
     start = time.monotonic()
@@ -201,17 +217,23 @@ def run():
                 if key not in independent_submitted and elapsed >= support_offsets[i]
             )
             observations, peak = execute_arrivals(
-                [task for _, _, task in due], parallelism=args.arrival_parallelism
+                [partial(measure_request_start, task) for _, _, task in due],
+                parallelism=args.arrival_parallelism,
             )
             peak_concurrent_arrivals = max(peak_concurrent_arrivals, peak)
-            for (kind, key, _), (began, ended, latency) in zip(due, observations, strict=True):
+            for (kind, key, _), (began, ended, observed) in zip(due, observations, strict=True):
+                request_start, latency = observed
+                if not began <= request_start <= ended:
+                    raise ValueError("HTTP arrival outside task observation")
                 if kind == "orders":
-                    actual_order_offsets.append(began - start)
+                    order_task_offsets.append(began - start)
+                    actual_order_offsets.append(request_start - start)
                     ack.append(latency)
                     submitted.add(key)
                     last_submission = max(last_submission or ended, ended)
                 else:
-                    actual_independent_offsets.append(began - start)
+                    independent_task_offsets.append(began - start)
+                    actual_independent_offsets.append(request_start - start)
                     support_ack.append(latency)
                     independent_submitted.add(key)
                     last_support_submission = max(last_support_submission or ended, ended)
@@ -446,10 +468,22 @@ def run():
     ordered_starts = args.arrival_parallelism == 1
     arrivals = {
         "orders": arrival_summary(
-            order_offsets, actual_order_offsets, require_ordered=ordered_starts
+            order_offsets,
+            actual_order_offsets,
+            require_ordered=ordered_starts,
+            maximum_start_delay=args.max_arrival_start_delay_seconds,
         ),
         "independent_support": arrival_summary(
-            support_offsets, actual_independent_offsets, require_ordered=ordered_starts
+            support_offsets,
+            actual_independent_offsets,
+            require_ordered=ordered_starts,
+            maximum_start_delay=args.max_arrival_start_delay_seconds,
+        ),
+    }
+    task_arrivals = {
+        "orders": arrival_summary(order_offsets, order_task_offsets, require_ordered=ordered_starts),
+        "independent_support": arrival_summary(
+            support_offsets, independent_task_offsets, require_ordered=ordered_starts
         ),
     }
     print(
@@ -475,6 +509,7 @@ def run():
                 ),
                 "elapsed_seconds": round(elapsed, 3),
                 "arrival_schedule_observations": arrivals,
+                "arrival_task_start_observations": task_arrivals,
                 "configured_arrival_parallelism": args.arrival_parallelism,
                 "simultaneous_duplicate_requests": args.duplicate_race,
                 "duplicate_order_ack_ms": (
@@ -518,6 +553,12 @@ def run():
             }
         )
     )
+    if args.max_arrival_start_delay_seconds is not None:
+        assert all(
+            summary["within_supplied_start_delay"]
+            for summary in arrivals.values()
+            if summary is not None
+        ), "Synthetic HTTP arrival fidelity exceeded the supplied limit"
     if args.arrival_parallelism > 1:
         assert peak_concurrent_arrivals > 1, "Concurrent arrival fixture did not exercise overlap"
     if args.profile == "steady":

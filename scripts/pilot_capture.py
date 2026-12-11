@@ -386,7 +386,11 @@ def main(argv=None):
             record_case(root, args.category, args.phase, expected_plan=args.expected_plan_file)
         elif args.command == "missing":
             mark_missing(
-                root, args.category, args.phase, ERRORS[args.error], expected_plan=args.expected_plan_file
+                root,
+                args.category,
+                args.phase,
+                ERRORS[args.error],
+                expected_plan=args.expected_plan_file,
             )
         elif args.command == "plan":
             publish_plan(root)

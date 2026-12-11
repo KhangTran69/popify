@@ -47,3 +47,20 @@ Controlling requirements: [release gates](RELEASE_GATES.md), [roadmap foundation
 Coverage at least 85%; signed webhook acknowledgment p95 at most 500 ms; normal queue waiting p95 at most 120 seconds; RPO at most 24 hours; RTO at most 4 hours; WCAG 2.2 AA; all original mixed and overload acceptance criteria. No extra technical check substitutes for these business requirements. The proposed at least 20% median active handling-time improvement requires explicit approval.
 
 Independent engineering work includes resolving any new candidate failures, examining untested accessibility and integration paths, verifying representative failure and overload conditions, and addressing substantive findings. Do not claim independent scope exhausted from passing synthetic checks. Keep the modular monolith, single-store mock execution, privacy and evidence-bound human approval. Do not merge, deploy, process real merchant data, execute live provider actions, circumvent restricted replication or fabricate approvals.
+
+
+## December 12 continuation
+
+At the time this candidate was prepared, #93 had been merged to main
+(`c0cb8da`), and #95 had been merged into the earlier integration branch.
+The #96 head `83b0270` has 664 passing tests, 90.11% application coverage and
+[16/16 CommerceOps jobs](https://github.com/KhangTran69/popify/actions/runs/48586259280)
+plus autofix. These are the established baseline only. The continuation adds
+independently selected pilot plan/export consistency, shared private input
+custody checks for pilot, recovery and delivery evidence, and actual HTTP
+arrival-start fidelity for synthetic representative workload preparation.
+Require its own current-revision results and independent review. None of the
+13 original acceptance entries or seven decision gates is marked externally
+satisfied by these additions. See the existing matrix above for outstanding
+approved infrastructure, custody, merchant, manual accessibility, security
+review and operational ownership requirements.

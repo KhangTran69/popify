@@ -40,3 +40,16 @@ def test_support_race_counts_slower_receipt_and_requires_same_case():
     assert validate_support_pair((first, second)) == 8
     with pytest.raises(AssertionError):
         validate_support_pair((first, (httpx.Response(202, json={"case_id": 10}), 4)))
+
+
+def test_simultaneous_replay_records_both_http_invocations():
+    lock = Lock()
+    starts = []
+
+    def record(started):
+        with lock:
+            starts.append(started)
+
+    pair = simultaneous_pair(lambda: httpx.Response(202), record_start=record)
+    assert len(starts) == len(pair) == 2
+    assert all(start >= 0 for start in starts)

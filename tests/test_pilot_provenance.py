@@ -82,6 +82,7 @@ def test_selected_plan_and_export_bind_evaluation_without_disclosure(tmp_path, c
         "--expected-export-digest-file",
         str(seal),
     ]
+    assert main([str(source)]) == 2
     assert main(args) == 0
     output = capsys.readouterr().out
     report = json.loads(output)

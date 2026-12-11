@@ -1,5 +1,6 @@
 """Bounded synchronous execution of explicitly synthetic arrival tasks."""
 
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
@@ -41,3 +42,24 @@ def execute_arrivals(tasks, *, parallelism, clock=time.monotonic):
         # A failed arrival is never counted as successful evidence.
         results = list(executor.map(measure, tasks))
     return results, peak
+
+
+def measure_request_start(task):
+    """Record the earliest actual HTTP invocation, including a simultaneous replay."""
+    starts = []
+    lock = Lock()
+
+    def record(started):
+        with lock:
+            starts.append(started)
+
+    result = task(record_start=record)
+    if not 1 <= len(starts) <= 2 or any(
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+        for value in starts
+    ):
+        raise ValueError("Incomplete or invalid HTTP arrival observation")
+    return min(starts), result

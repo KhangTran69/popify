@@ -18,6 +18,7 @@ KINDS = ("postgres", "stack")
 def private_input(path, maximum):
     return read_private_bytes(path, maximum)
 
+
 def generation_binding(key_file, kind, digest):
     if kind not in KINDS or not valid_digest(digest):
         raise ValueError("Invalid recovery generation")

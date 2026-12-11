@@ -309,7 +309,11 @@ def summarize_sessions(value):
             strata[category][phase] = derived
     report = summarize_stratified(
         {
-            **{key: item for key, item in value.items() if key not in ("sessions", "capture_binding")},
+            **{
+                key: item
+                for key, item in value.items()
+                if key not in ("sessions", "capture_binding")
+            },
             "strata": strata,
         }
     )
@@ -456,6 +460,8 @@ def main(argv=None):
         ):
             raise ValueError("Relative interval observations are required")
         report = summarize(evidence)
+        if "capture_binding" in evidence and not args.expected_plan_file:
+            raise ValueError("Bound session evidence requires its independently selected plan")
         if args.expected_plan_file:
             verify_plan(evidence, args.expected_plan_file, parse_evidence)
             report["plan_binding_status"] = "matched"
