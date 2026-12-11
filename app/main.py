@@ -283,7 +283,11 @@ async def request_log(request, call_next):
         "status": response.status_code,
         "duration_ms": round(duration_ms),
     }
-    if request.method == "POST" and route == "/webhooks/shopify/orders" and response.status_code == 202:
+    if (
+        request.method == "POST"
+        and route == "/webhooks/shopify/orders"
+        and response.status_code == 202
+    ):
         entry["webhook_phases_ms"] = phase_durations(
             started, completed, getattr(request.state, "webhook_timing", None)
         )
