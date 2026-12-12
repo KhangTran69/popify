@@ -115,3 +115,36 @@ def test_custody_directory_identity_change_refuses_ack(tmp_path):
     target.mkdir(mode=0o700)
     with pytest.raises(ValueError, match="directory identity changed"):
         require_same_directory(target, original)
+
+
+@pytest.mark.parametrize("part", ["archive", "manifest"])
+def test_archive_verification_refuses_named_file_substitution(tmp_path, monkeypatch, part):
+    from contextlib import contextmanager
+
+    from scripts import archive_custody
+
+    original_dir, copied_dir = tmp_path / "original", tmp_path / "copied"
+    original_dir.mkdir(mode=0o700)
+    copied_dir.mkdir(mode=0o700)
+    source = original_dir / "backup.gpg"
+    source.write_bytes(b"synthetic ciphertext")
+    source.chmod(0o600)
+    receipt = archive_custody.copy_archive(source, copied_dir, require_distinct_device=False)
+    archive = copied_dir / source.name
+    selected = archive if part == "archive" else archive_custody.manifest_path(archive)
+    original_reader = archive_custody.private_reader
+
+    @contextmanager
+    def substituted(path):
+        with original_reader(path) as (stream, before):
+            if path == selected:
+                selected.rename(selected.with_name("saved"))
+                selected.write_bytes(b"replacement")
+                selected.chmod(0o600)
+            yield stream, before
+
+    monkeypatch.setattr(archive_custody, "private_reader", substituted)
+    with pytest.raises(ValueError, match="changed while reading"):
+        archive_custody.verify(archive, receipt["sha256"])
+    assert selected.read_bytes() == b"replacement"
+    assert selected.with_name("saved").exists()

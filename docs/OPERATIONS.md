@@ -499,3 +499,54 @@ capacity metric. This protects scheduled draining under concurrent intake;
 the reservation size is a provisional per-process engineering choice,
 not a deployed capacity claim. Verify the original workload profiles and
 representative approved topology before release.
+
+
+### Interrupted delivery versus active relay
+
+The independent watchdog checks the existing relay lock without waiting when
+the durable pending head has an in-flight retry marker. A held valid lock
+means the relay can still be processing the receipt. An available lock means
+the previous attempt was interrupted, and immediately reports unavailable
+through the independent scheduler exit-2 escalation, even if the preceding
+relay heartbeat is fresh. An invalid or missing lock fails closed. The
+watchdog never acknowledges, rewrites or retries delivery; the existing
+idempotent retry path retains the original event and backoff.
+
+Monitor, outbox, heartbeat, retry, receipt and observation history readers
+now validate file identity through parsing, using the same private bounded
+reader as other mutable health evidence. Substitution or removal after the
+initial lookup fails rather than initializing empty state. The lock
+acquisition also rechecks the owner-only directory identity. This remains
+local consistency protection in a trusted private directory; independently
+owned scheduler escalation and actual external receipt recovery must still
+be exercised before operational acceptance.
+
+
+### Standalone archive rotation and retention custody
+
+Standalone rotation now holds both source and destination lifecycle locks
+in deterministic order, matching complete-set rotation and redundant-copy
+cleanup. The source is verified while locked, and original bytes and both
+directory identities are checked again before publishing a replacement.
+Competing cooperative cleanup cannot remove the original during rotation.
+Rotation receipts and mutable retention inventories require a stable,
+owner-only single-link read with strict metadata validation.
+
+Before applying explicitly approved redundant-copy cleanup, both directory
+identities, the reserved recovery-set catalog boundary and the source
+ciphertext/receipt identities are rechecked after survivor verification.
+A replaced source or receipt, or a source that reappears during interrupted
+cleanup, fails closed. The existing dry-run default, minimum receipt age,
+independent retained-device requirement, expected digest and separate
+retention authorization remain controlling. This does not add automatic
+deletion, authorize key retirement or establish actual independent custody.
+
+
+Archive hashing and manifest verification now also compare the open
+descriptor against the current filename and directory identity. Complete
+archive verification rechecks both named objects after hashing, and
+redundant-copy cleanup verifies the retained identities again before
+removing a source. These checks do not establish remote immutability or
+eliminate the need to quiesce noncooperating processes in approved custody
+directories. Do not acknowledge a copy or remove a redundant archive if
+verification reports a changed name, directory or retained copy.

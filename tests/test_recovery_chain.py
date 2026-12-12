@@ -656,3 +656,26 @@ def test_mutable_recovery_metadata_refuses_substitution_during_parse(tmp_path, m
         recovery_chain.load_private(path, 4096, single_link=True)
     monkeypatch.setattr(recovery_chain, "unique_json", original)
     assert recovery_chain.load_private(path, 4096, single_link=True) == {"version": 1}
+
+
+def test_retention_inventory_requires_single_link_private_custody(tmp_path):
+    import os
+
+    root, remote, digest = fixture_sets(tmp_path)
+    path = tmp_path / "inventory.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "sets": [
+                    {"id": "base", "catalog_sha256": digest, "copies": [str(root), str(remote)]}
+                ],
+            }
+        )
+    )
+    path.chmod(0o600)
+    os.link(path, tmp_path / "alias")
+    with pytest.raises(ValueError, match="one filesystem link"):
+        retention.read_inventory(path)
+    (tmp_path / "alias").unlink()
+    assert len(retention.read_inventory(path)) == 1

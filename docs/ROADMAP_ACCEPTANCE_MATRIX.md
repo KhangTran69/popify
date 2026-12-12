@@ -119,3 +119,18 @@ at 90.24% coverage; several Compose jobs encountered Docker Hub token
 weakened. The next candidate adds bounded CI image acquisition retries and
 a fixed authenticated-worker admission reserve within the existing aggregate
 mutation limit; require its own actual workload and integration checks.
+
+
+The following monitoring candidate distinguishes an abandoned durable
+in-flight relay attempt from an active relay without waiting on its lock,
+escalates interrupted attempts independently of fresh heartbeat evidence,
+and rejects scheduler state substitution during parsing. Existing
+idempotency, backoff, queue and recovery objectives are preserved.
+
+
+Standalone archive rotation now shares source/destination lifecycle locks
+with retention cleanup. Retention inventories and rotation receipts use
+stable private reads, and redundant-copy cleanup rechecks source and
+directory identities before mutation. Require exact-revision CI and the
+existing independent custody/key-recovery and approved retention exercise;
+no actual archive deletion or key retirement is authorized by this change.

@@ -42,7 +42,7 @@ def immutable_projection(catalog):
 
 def verify_rotation(source_catalog, destination, old_digest, recipient):
     private_dir(destination)
-    receipt = load_private(destination / "rotation.json", 4096)
+    receipt = load_private(destination / "rotation.json", 4096, single_link=True)
     if (
         not isinstance(receipt, dict)
         or set(receipt) != {"version", "original_sha256", "rotated_sha256", "recipient"}
