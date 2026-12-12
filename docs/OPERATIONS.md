@@ -644,3 +644,13 @@ remain historical evidence and cannot satisfy this new consistency check.
 The manifest is not a signature or independent proof of CI authenticity;
 use the trusted run record, all original jobs and independent review.
 The output is repository evidence only, never operational acceptance.
+
+Recovery key-usability checks now require the actual GnuPG decryption-key
+status to match the catalog's declared encryption subkey or its primary
+fingerprint, in addition to successful decryption and ciphertext integrity.
+This applies to the PostgreSQL base, every WAL/history member, and the n8n
+and configuration components. A keyring containing another working secret
+key is not proof that the selected recovery key works. No plaintext, key
+fingerprints or raw GnuPG status is published. Keep the original and rotated
+recovery sets intact; investigate a mismatch on the approved custodian before
+considering retirement. The change does not authorize a restore or key change.
