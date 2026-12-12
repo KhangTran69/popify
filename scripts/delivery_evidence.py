@@ -63,6 +63,60 @@ def evidence_path(outbox):
     return path.with_name(path.name + ".delivery.json")
 
 
+def selection_path(outbox):
+    path = Path(outbox)
+    return path.with_name(path.name + ".receiver.json")
+
+
+def validate_selection(data):
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"version", "receiver_binding"}
+        or type(data["version"]) is not int
+        or data["version"] != 1
+        or not valid_binding(data["receiver_binding"])
+    ):
+        raise ValueError("Invalid durable receiver selection")
+    return data["receiver_binding"]
+
+
+def enforce_selection(outbox, binding, *, initialize=False, unresolved_retry=False):
+    """Called under the relay lock before sending; never replace a selected receiver."""
+    if binding is not None and not valid_binding(binding):
+        raise ValueError("Invalid selected receiver")
+    with locked_state(evidence_path(outbox)) as (_, receipt):
+        if receipt is not None:
+            validate(receipt)
+            if receipt["version"] == 2 and (
+                binding is None or not hmac.compare_digest(receipt["receiver_binding"], binding)
+            ):
+                raise ValueError("Receiver differs from bound receipt")
+    with locked_state(selection_path(outbox)) as (path, previous):
+        if previous is not None:
+            actual = validate_selection(previous)
+            if binding is None or not hmac.compare_digest(actual, binding):
+                raise ValueError("Receiver differs from durable selection")
+            return
+        if binding is not None and initialize:
+            if unresolved_retry:
+                raise ValueError("Cannot bind an unresolved legacy delivery to a new receiver")
+            atomic_write(path, {"version": 1, "receiver_binding": binding})
+
+
+def selected_receiver_status(outbox, expected_binding):
+    """Observe the selection without changing it or exposing the destination."""
+    try:
+        with locked_state(selection_path(outbox)) as (_, data):
+            if data is None:
+                return "unselected"
+            actual = validate_selection(data)
+        if expected_binding is None or not hmac.compare_digest(actual, expected_binding):
+            return "unavailable"
+        return "matched"
+    except (OSError, ValueError):
+        return "unavailable"
+
+
 def validate(data):
     fields = {"version", "kind", "verified_at_epoch"}
     if isinstance(data, dict) and data.get("version") == 2:
@@ -89,8 +143,14 @@ def record(outbox, kind, now, *, binding=None):
         receipt.update(version=2, receiver_binding=binding)
     validate(receipt)
     with locked_state(evidence_path(outbox)) as (path, previous):
-        if previous is not None and now < validate(previous)["verified_at_epoch"]:
-            raise ValueError("Delivery evidence clock rollback")
+        if previous is not None:
+            validate(previous)
+            if now < previous["verified_at_epoch"]:
+                raise ValueError("Delivery evidence clock rollback")
+            if previous["version"] == 2 and (
+                binding is None or not hmac.compare_digest(previous["receiver_binding"], binding)
+            ):
+                raise ValueError("Receiver differs from bound receipt")
         atomic_write(path, receipt)
 
 

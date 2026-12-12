@@ -5,6 +5,7 @@ Route exit 2 through an independently owned scheduler escalation path.
 """
 
 import argparse
+import hmac
 import json
 import time
 from pathlib import Path
@@ -17,10 +18,16 @@ from scripts.check_operations import (
     validate_heartbeat,
     validate_outbox,
 )
-from scripts.delivery_evidence import evidence_path, expected_receiver_binding
+from scripts.delivery_evidence import (
+    evidence_path,
+    expected_receiver_binding,
+    selected_receiver_status,
+    selection_path,
+)
 from scripts.delivery_evidence import inspect as inspect_delivery
-from scripts.relay_alerts import retry_matches_event, retry_record
-from scripts.watchdog_history import record, schedule
+from scripts.local_evidence import read_private_bytes
+from scripts.relay_alerts import require_retry_receiver, retry_matches_event, retry_record
+from scripts.watchdog_history import policy_binding, publish_policy, record, schedule
 
 
 def heartbeat_status(path, component, now, maximum_age):
@@ -39,7 +46,7 @@ def heartbeat_status(path, component, now, maximum_age):
     }
 
 
-def relay_retry_status(outbox, pending):
+def relay_retry_status(outbox, pending, expected_binding=None):
     """Observe durable retry state without taking the relay's long-lived lock."""
     path = outbox.with_name(outbox.name + ".retry.json")
     try:
@@ -50,6 +57,10 @@ def relay_retry_status(outbox, pending):
     if not pending or retry.get("event_id") != pending[0]["event_id"]:
         return {"status": "clear", "attempts": 0}
     if not retry_matches_event(retry, pending[0]):
+        return {"status": "unavailable", "attempts": None}
+    try:
+        require_retry_receiver(retry, pending[0], expected_binding)
+    except ValueError:
         return {"status": "unavailable", "attempts": None}
     status = retry["reason"]
     if status == "in_flight":
@@ -101,7 +112,7 @@ def inspect(
             if any(event["observed_at_epoch"] > now for event in data["pending"]):
                 raise ValueError("Future alert event")
             handoff = handoff_summary(data["pending"], now, max_pending_age)
-            retry = relay_retry_status(outbox, data["pending"])
+            retry = relay_retry_status(outbox, data["pending"], delivery_binding)
     except (OSError, ValueError):
         handoff = {"status": "unavailable", "pending_count": None, "oldest_pending_seconds": None}
         retry = {"status": "unavailable", "attempts": None}
@@ -121,6 +132,8 @@ def inspect(
             outbox, required_delivery_kind, now, max_delivery_age, expected_binding=delivery_binding
         )
         failed = failed or delivery["status"] != "observed"
+    receiver_selection = selected_receiver_status(outbox, delivery_binding)
+    failed = failed or receiver_selection == "unavailable"
     attention = monitor["exit_code"] == 1 or relay["exit_code"] == 1 or handoff["pending_count"]
     return {
         "status": "unavailable" if failed else "attention" if attention else "healthy",
@@ -128,6 +141,7 @@ def inspect(
         "relay": relay,
         "handoff": handoff,
         "relay_retry": retry,
+        "receiver_selection": receiver_selection,
         **({"delivery_evidence": delivery} if delivery is not None else {}),
     }
 
@@ -143,6 +157,10 @@ def main(argv=None):
     parser.add_argument("--expected-delivery-url-file")
     parser.add_argument("--delivery-binding-key-file")
     parser.add_argument("--history-file")
+    parser.add_argument("--history-policy-key-file")
+    parser.add_argument("--expected-history-policy-file")
+    parser.add_argument("--publish-history-policy", action="store_true")
+    parser.add_argument("--confirm-approved-history-policy", action="store_true")
     parser.add_argument("--history-scope", choices=("synthetic", "operator_supplied"))
     parser.add_argument("--history-start-epoch", type=int)
     parser.add_argument("--history-end-epoch", type=int)
@@ -163,13 +181,25 @@ def main(argv=None):
         not args.history_file and any(value is not None for value in fields)
     ):
         parser.error("History recording requires a file and complete observation window")
+    policy_files = (args.history_policy_key_file, args.expected_history_policy_file)
+    if any(policy_files) and (not all(policy_files) or not args.history_file):
+        parser.error("Bound history requires a history file, policy key and selected expectation")
+    if args.publish_history_policy != args.confirm_approved_history_policy or (
+        args.publish_history_policy and not all(policy_files)
+    ):
+        parser.error(
+            "Publishing a selected policy requires explicit approval and both private files"
+        )
     try:
         now = int(time.time())
+        receiver = expected_receiver_binding(*binding_files) if all(binding_files) else None
+        history_binding = None
         if args.history_file:
             outbox = Path(args.outbox_file)
             protected = [
                 outbox,
                 evidence_path(outbox),
+                selection_path(outbox),
                 outbox.with_name(outbox.name + ".retry.json"),
                 outbox.with_name(outbox.name + ".relay.lock"),
                 outbox.with_name(outbox.name + ".poll.lock"),
@@ -177,10 +207,52 @@ def main(argv=None):
                 outbox.with_name(outbox.name + ".relay.heartbeat.json"),
             ]
             protected += [path.with_name(path.name + ".lock") for path in protected]
-            protected += [Path(path) for path in binding_files if path is not None]
-            if Path(args.history_file).resolve() in {path.resolve() for path in protected}:
-                raise ValueError("History must not replace scheduler evidence")
+            protected_names = {path.resolve() for path in protected}
+            inputs = [Path(path).resolve() for path in (*binding_files, *policy_files) if path]
+            history = Path(args.history_file)
+            history_names = {history.resolve(), history.with_name(history.name + ".lock").resolve()}
+            if (
+                history_names & (protected_names | set(inputs))
+                or protected_names & set(inputs)
+                or len(inputs) != len(set(inputs))
+            ):
+                raise ValueError("History and its policy inputs must not alias scheduler evidence")
             window = schedule(*fields)
+            if all(policy_files):
+                if any(
+                    not 60 <= age <= 86400
+                    for age in (
+                        args.max_monitor_age_seconds,
+                        args.max_relay_age_seconds,
+                        args.max_pending_age_seconds,
+                    )
+                ) or (
+                    args.max_delivery_age_seconds is not None
+                    and not 60 <= args.max_delivery_age_seconds <= 366 * 86400
+                ):
+                    raise ValueError("Invalid selected watchdog ages")
+                history_binding = policy_binding(
+                    policy_files[0],
+                    window,
+                    outbox,
+                    {
+                        "monitor_age": args.max_monitor_age_seconds,
+                        "relay_age": args.max_relay_age_seconds,
+                        "pending_age": args.max_pending_age_seconds,
+                        "delivery_kind": args.required_delivery_kind,
+                        "delivery_age": args.max_delivery_age_seconds,
+                        "receiver_binding": receiver,
+                    },
+                )
+                if args.publish_history_policy:
+                    publish_policy(policy_files[1], history_binding)
+                    print(json.dumps({"status": "published", "gate_decision": "not_evaluated"}))
+                    return 0
+                expected = (
+                    read_private_bytes(policy_files[1], 65).decode("ascii").removesuffix("\n")
+                )
+                if not hmac.compare_digest(history_binding, expected):
+                    raise ValueError("Watchdog policy differs from selected expectation")
         result = inspect(
             args.outbox_file,
             max_monitor_age=args.max_monitor_age_seconds,
@@ -189,12 +261,10 @@ def main(argv=None):
             now=now,
             required_delivery_kind=args.required_delivery_kind,
             max_delivery_age=args.max_delivery_age_seconds,
-            delivery_binding=(
-                expected_receiver_binding(*binding_files) if all(binding_files) else None
-            ),
+            delivery_binding=receiver,
         )
         if args.history_file:
-            record(args.history_file, window, now, result["status"])
+            record(args.history_file, window, now, result["status"], binding=history_binding)
     except (OSError, ValueError):
         print(json.dumps({"status": "unavailable"}))
         return 2

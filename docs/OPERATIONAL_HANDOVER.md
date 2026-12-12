@@ -78,3 +78,47 @@ session-revocation operation, and apply only after explicit authorization.
 Retain the audit events and login failure budgets. Verify a prior cookie
 is denied and a newly authorized sign-in receives the configured policy.
 This does not cancel an already committed mutation or disable an account.
+
+For a policy-bound watchdog history, select the observation window, outbox,
+age limits and required receiver evidence together. Use a separate private
+32-byte history key and independently held expected binding. The watchdog
+rejects changed policy or source rather than mixing it into the old history;
+reporting also requires the selected expectation. Legacy history remains
+explicitly unbound and cannot be upgraded in place. Retain previous windows.
+A matching policy is not evidence of independent ownership or continuous uptime.
+
+Prepare the selected binding using the exact approved watchdog command
+(with its complete history window, age settings, outbox and any receiver
+binding), plus `--history-policy-key-file KEY --expected-history-policy-file SELECTION`
+and `--publish-history-policy --confirm-approved-history-policy`. This
+publishes only the opaque selection without observing or mutating scheduler
+state, refuses overwrite, and does not establish approval itself. Remove the
+two publishing flags when recording. To summarize, use
+`python -m scripts.watchdog_history HISTORY --expected-policy-file SELECTION`.
+Keep the selected file separately held; this binding checks policy consistency,
+not authenticity of all history observations or independent custody.
+
+Bound HTTPS relay mode now durably selects its receiver before the first
+attempt. A different receiver/key or unbound relay cannot replay that
+outbox, even after interruption or complete drainage. An unresolved legacy
+retry cannot be assigned a new selected receiver; reconcile it with the
+previous authorized destination before migration. Bound delivery receipts
+cannot be overwritten by generic or different-receiver observations.
+The watchdog reports a mismatched/missing expectation as unavailable for a
+selected receiver. Preserve the original outbox and receiver selection;
+use a distinct approved outbox for a new receiver, not manual state deletion.
+No external receiver is contacted by these synthetic regressions.
+
+The bound retry marker also records the receiver binding before any delivery.
+Removing only the selection file cannot make an interrupted bound event
+eligible for an unbound or different receiver. Missing selected state fails
+closed; recover the independently retained selection using the approved
+incident process. This is local continuity protection, not protection
+against arbitrary replacement of every private state file.
+
+Once a PostgreSQL or full-stack recovery health receipt is generation-bound,
+publication without a binding key fails closed instead of overwriting it
+with a generic receipt. A new approved catalog may still publish a new
+bound generation; the monitor must independently select that generation.
+Keep the earlier selection and evidence. No key retirement, restoration,
+or custody acceptance is performed by this safeguard.

@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from scripts.archive_custody import private_dir, sync_dir
+from scripts.archive_custody import private_dir, require_same_directory, sync_dir
 from scripts.local_evidence import read_private_bytes
 from scripts.recovery_chain import valid_digest
 
@@ -54,7 +54,7 @@ def public_status(receipt):
 def publish_expected(output, key_file, kind, digest):
     """Write only the opaque expectation; never overwrite existing evidence."""
     output = Path(output)
-    private_dir(output.parent)
+    parent = private_dir(output.parent)
     if output.resolve() == Path(key_file).resolve():
         raise ValueError("Expected generation file must be separate from its key")
     binding = generation_binding(key_file, kind, digest)
@@ -65,6 +65,7 @@ def publish_expected(output, key_file, kind, digest):
             handle.write((binding + "\n").encode("ascii"))
             handle.flush()
             os.fsync(handle.fileno())
+        require_same_directory(output.parent, parent)
         os.link(candidate, output, follow_symlinks=False)
         sync_dir(output.parent)
 

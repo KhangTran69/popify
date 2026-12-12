@@ -287,8 +287,18 @@ assert expired["rehearsal"] == "unavailable" and expired["integrity"] == "verifi
 print("PASS: actual catalog-bound rehearsal expires independently of receipt freshness")
 print("PASS: actual recovery generation bound to independently selected expectation")
 secondary.rename(secondary.with_name("temporarily-unavailable"))
-degraded = publish(root / "health.json", primary, secondary, digest, evidence, **options)
+before = health.read_bytes()
+try:
+    publish(health, primary, secondary, digest, evidence, **options)
+except ValueError as exc:
+    assert "cannot be downgraded" in str(exc)
+else:
+    raise AssertionError("Bound recovery receipt was downgraded")
+assert health.read_bytes() == before
+degraded = publish(health, primary, secondary, digest, evidence, binding_key_file=key, **options)
 assert (degraded["integrity"], degraded["redundancy"], degraded["rehearsal"]) == ("verified", "failed", "passed")
+assert read_status(health, degraded["checked_at_epoch"], 60, expected_binding_file=expected)["redundancy"] == "failed"
+assert read_status(health, degraded["checked_at_epoch"], 60) is None
 print("PASS: actual recovery-set health verified against successful rehearsal; lost redundant copy detected")
 PY
 

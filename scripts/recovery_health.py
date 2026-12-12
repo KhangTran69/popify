@@ -343,6 +343,8 @@ def publish(
             if path.exists() or path.is_symlink()
             else None
         )
+        if previous is not None and previous["version"] in (4, 6) and binding is None:
+            raise ValueError("Bound health receipt cannot be downgraded")
         result = assess(
             primary,
             secondary,

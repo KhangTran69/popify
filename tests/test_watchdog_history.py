@@ -114,3 +114,94 @@ def test_watchdog_records_real_unavailable_observation_without_raw_details(
     assert watchdog_history.main([str(path)]) == 0
     output = capsys.readouterr().out.splitlines()
     assert json.loads(output[-1])["observations_in_open_slot"] == 1
+
+
+def test_bound_history_rejects_policy_changes_and_unbound_reports(tmp_path):
+    key = tmp_path / "key"
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    tmp_path.chmod(0o700)
+    path = tmp_path / "history.json"
+    source = tmp_path / "outbox.json"
+    policy = {"monitor_age": 60, "relay_age": 60, "receiver_binding": None}
+    binding = watchdog_history.policy_binding(key, window(), source, policy)
+    watchdog_history.record(path, window(), 1000, "healthy", binding=binding)
+    before = path.read_bytes()
+    changed = watchdog_history.policy_binding(key, window(), source, {**policy, "relay_age": 120})
+    for other in (None, changed):
+        with pytest.raises(ValueError, match="selected policy"):
+            watchdog_history.record(path, window(), 1001, "healthy", binding=other)
+        with pytest.raises(ValueError, match="selected policy"):
+            watchdog_history.summarize(json.loads(before), 1060, expected_binding=other)
+    assert path.read_bytes() == before
+    report = watchdog_history.summarize(json.loads(before), 1060, expected_binding=binding)
+    assert report["policy_binding_verified"]
+    assert binding not in json.dumps(report)
+    assert str(source) not in before.decode()
+    assert (
+        watchdog_history.policy_binding(key, window(), source.with_suffix(".other"), policy)
+        != binding
+    )
+
+
+def test_bound_history_refuses_legacy_upgrade(tmp_path):
+    path = tmp_path / "history.json"
+    watchdog_history.record(path, window(), 1000, "healthy")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="selected policy"):
+        watchdog_history.record(path, window(), 1001, "healthy", binding="a" * 64)
+    assert path.read_bytes() == before
+
+
+def test_policy_selection_cli_is_no_clobber_and_rejects_drift(tmp_path, monkeypatch, capsys):
+    tmp_path.chmod(0o700)
+    key = tmp_path / "history-key"
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    selected = tmp_path / "selected"
+    path = tmp_path / "history.json"
+    outbox = tmp_path / "missing-outbox.json"
+    monkeypatch.setattr(watch_operations.time, "time", lambda: 1000)
+    args = [
+        "--outbox-file",
+        str(outbox),
+        "--max-monitor-age-seconds",
+        "60",
+        "--max-relay-age-seconds",
+        "60",
+        "--max-pending-age-seconds",
+        "60",
+        "--history-file",
+        str(path),
+        "--history-scope",
+        "synthetic",
+        "--history-start-epoch",
+        "1000",
+        "--history-end-epoch",
+        "1300",
+        "--history-interval-seconds",
+        "60",
+        "--history-policy-key-file",
+        str(key),
+        "--expected-history-policy-file",
+        str(selected),
+    ]
+    publish = args + ["--publish-history-policy", "--confirm-approved-history-policy"]
+    assert watch_operations.main(publish) == 0
+    original = selected.read_bytes()
+    assert not path.exists() and not outbox.exists()
+    assert watch_operations.main(publish) == 2
+    assert selected.read_bytes() == original
+    assert watch_operations.main(args) == 2
+    before = path.read_bytes()
+    assert json.loads(before)["observations"] == [[1000, "unavailable"]]
+    changed = list(args)
+    changed[changed.index("--max-relay-age-seconds") + 1] = "120"
+    monkeypatch.setattr(watch_operations.time, "time", lambda: 1001)
+    assert watch_operations.main(changed) == 2
+    assert path.read_bytes() == before
+    assert watchdog_history.main([str(path)]) == 2
+    assert watchdog_history.main([str(path), "--expected-policy-file", str(selected)]) == 0
+    report = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert report["policy_binding_verified"] and report["gate_decision"] == "not_evaluated"
+    assert original.decode().strip() not in json.dumps(report)
