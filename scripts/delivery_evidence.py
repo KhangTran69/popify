@@ -111,9 +111,14 @@ def selected_receiver_status(outbox, expected_binding):
     """Observe the selection without changing it or exposing the destination."""
     try:
         with locked_state(selection_path(outbox)) as (_, data):
-            if data is None:
-                return "unavailable" if expected_binding is not None else "unselected"
-            actual = validate_selection(data)
+            actual = validate_selection(data) if data is not None else None
+        if actual is None:
+            if expected_binding is not None:
+                return "unavailable"
+            with locked_state(evidence_path(outbox)) as (_, receipt):
+                if receipt is not None and validate(receipt)["version"] == 2:
+                    return "unavailable"
+            return "unselected"
         if expected_binding is None or not hmac.compare_digest(actual, expected_binding):
             return "unavailable"
         return "matched"

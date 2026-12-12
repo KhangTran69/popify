@@ -149,12 +149,33 @@ def inspect(
 ESCALATION_CODE = "scheduler_watchdog_unavailable"
 
 
+def outbox_paths(outbox):
+    path = Path(outbox)
+    paths = [
+        path,
+        evidence_path(path),
+        selection_path(path),
+        path.with_name(path.name + ".retry.json"),
+        path.with_name(path.name + ".relay.lock"),
+        path.with_name(path.name + ".poll.lock"),
+        path.with_name(path.name + ".monitor.heartbeat.json"),
+        path.with_name(path.name + ".relay.heartbeat.json"),
+    ]
+    return {item.resolve() for item in paths} | {
+        item.with_name(item.name + ".lock").resolve() for item in paths
+    }
+
+
 def publish_escalation(primary, escalation, result, *, repeat_seconds=900, protected=()):
     """Publish a separate durable alert; never modify or acknowledge the primary."""
     primary, escalation = Path(primary), Path(escalation)
     if primary.parent.resolve() == escalation.parent.resolve():
         raise ValueError("Escalation requires a separate private directory")
-    if escalation.resolve() in {Path(path).resolve() for path in protected}:
+    protected_names = outbox_paths(primary)
+    for path in protected:
+        path = Path(path)
+        protected_names.update((path.resolve(), path.with_name(path.name + ".lock").resolve()))
+    if outbox_paths(escalation) & protected_names:
         raise ValueError("Escalation must not alias selected evidence")
     if not 60 <= repeat_seconds <= 86400:
         raise ValueError("Invalid escalation reminder interval")
@@ -173,7 +194,9 @@ def publish_escalation(primary, escalation, result, *, repeat_seconds=900, prote
         )
     elif status == "attention":
         snapshot["preserve_codes"] = [ESCALATION_CODE]
-    pending = update_outbox(escalation, snapshot, repeat_seconds)
+    pending = update_outbox(
+        escalation, snapshot, repeat_seconds, allowed_codes={ESCALATION_CODE}
+    )
     return {"pending_count": len(pending), "status": snapshot["status"]}
 
 
@@ -231,18 +254,7 @@ def main(argv=None):
         history_binding = None
         if args.history_file:
             outbox = Path(args.outbox_file)
-            protected = [
-                outbox,
-                evidence_path(outbox),
-                selection_path(outbox),
-                outbox.with_name(outbox.name + ".retry.json"),
-                outbox.with_name(outbox.name + ".relay.lock"),
-                outbox.with_name(outbox.name + ".poll.lock"),
-                outbox.with_name(outbox.name + ".monitor.heartbeat.json"),
-                outbox.with_name(outbox.name + ".relay.heartbeat.json"),
-            ]
-            protected += [path.with_name(path.name + ".lock") for path in protected]
-            protected_names = {path.resolve() for path in protected}
+            protected_names = outbox_paths(outbox)
             inputs = [Path(path).resolve() for path in (*binding_files, *policy_files) if path]
             history = Path(args.history_file)
             history_names = {history.resolve(), history.with_name(history.name + ".lock").resolve()}

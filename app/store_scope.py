@@ -49,6 +49,4 @@ def case_scope_condition(configured=None):
 
 
 def case_scope_allowed(db, case_id):
-    return (
-        db.scalar(select(Case.id).where(Case.id == case_id, case_scope_condition())) is not None
-    )
+    return db.scalar(select(Case.id).where(Case.id == case_id, case_scope_condition())) is not None

@@ -700,3 +700,6 @@ obtain independent recovery review rather than resetting receiver state.
 A definite provider nonexecution retry-after remains a lower bound even when
 the automatic retry budget becomes exhausted. An explicit operator requeue
 cannot waive it. No live provider adapter is registered.
+Use a dedicated escalation outbox: publication rejects unrelated pending or
+active alert codes atomically and rejects aliases involving state, retry,
+receiver, heartbeat or lock files, including selected history inputs.

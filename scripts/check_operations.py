@@ -346,7 +346,13 @@ def validate_outbox(data):
 
 
 def update_outbox(
-    path, snapshot=None, repeat_seconds=900, *, acknowledge=None, expected_event=None
+    path,
+    snapshot=None,
+    repeat_seconds=900,
+    *,
+    acknowledge=None,
+    expected_event=None,
+    allowed_codes=None,
 ):
     """Atomically persist alert transitions before exposing them to a relay.
 
@@ -366,6 +372,11 @@ def update_outbox(
         data = {"version": 1, "state": {}, "pending": []} if previous is None else previous
         validate_outbox(data)
         state, pending = data["state"], data["pending"]
+        if allowed_codes is not None:
+            existing_codes = set(state) | {event["code"] for event in pending}
+            incoming_codes = {item["code"] for item in snapshot["alerts"]} if snapshot else set()
+            if not (existing_codes | incoming_codes) <= set(allowed_codes):
+                raise ValueError("Outbox contains unrelated alert codes")
         if acknowledge is not None:
             if expected_event is not None:
                 matches = [event for event in pending if event["event_id"] == acknowledge]

@@ -345,6 +345,7 @@ def test_missing_receiver_selection_blocks_observation_and_automatic_repair(tmp_
     selection = delivery_evidence.selection_path(path)
     selection.unlink()
     assert delivery_evidence.selected_receiver_status(path, binding) == "unavailable"
+    assert delivery_evidence.selected_receiver_status(path, None) == "unavailable"
     assert (
         delivery_evidence.inspect(path, "https", 1001, 60, expected_binding=binding)["status"]
         == "unobserved"
@@ -379,3 +380,25 @@ def test_independent_escalation_preserves_incident_until_healthy(tmp_path, monke
         publish_escalation(primary, primary, {"status": "unavailable"})
     with pytest.raises(ValueError, match="alias selected evidence"):
         publish_escalation(primary, escalation, {"status": "unavailable"}, protected=[escalation])
+
+
+def test_escalation_cannot_resolve_an_unrelated_outbox_or_alias_its_lock(tmp_path):
+    from scripts.watch_operations import publish_escalation
+
+    primary_dir, escalation_dir = tmp_path / "primary", tmp_path / "escalation"
+    primary_dir.mkdir(mode=0o700)
+    escalation_dir.mkdir(mode=0o700)
+    primary, escalation = primary_dir / "outbox.json", escalation_dir / "outbox.json"
+    monitor.update_outbox(escalation, snapshot("orders_overdue"))
+    before = escalation.read_bytes()
+    with pytest.raises(ValueError, match="unrelated alert codes"):
+        publish_escalation(primary, escalation, {"status": "healthy"})
+    assert escalation.read_bytes() == before
+    with pytest.raises(ValueError, match="alias selected evidence"):
+        publish_escalation(
+            primary,
+            escalation,
+            {"status": "unavailable"},
+            protected=[escalation.with_name(escalation.name + ".lock")],
+        )
+    assert escalation.read_bytes() == before

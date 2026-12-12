@@ -65,7 +65,9 @@ def inspect_scope(db, selected_shop=None):
     return {
         "scope": "single_store_aggregate_review",
         "selection": "configured_store" if configured else "demo_default",
-        "status": "attention" if blocked_cases or any(counts.values()) else "no_observed_scope_conflicts",
+        "status": "attention"
+        if blocked_cases or any(counts.values())
+        else "no_observed_scope_conflicts",
         "counts": counts,
         "support_scope_blocked_cases": blocked_cases,
         "tenant_isolation": "not_evaluated",
