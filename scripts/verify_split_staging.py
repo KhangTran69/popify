@@ -8,6 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from scripts.staging_preflight import check as check_preflight
 from scripts.verify_staging import call, client, login
 
 BASE = ["docker", "compose", "-f", "docker-compose.yml", "-f", "deploy/staging.compose.yml"]
@@ -68,6 +69,8 @@ def verify_composed_environment(env, values, runtime_url):
     candidate = json.loads(
         execute([*RESTRICTED, "config", "--format", "json"], "restricted config", env=env)
     )
+    issues = check_preflight(candidate)
+    assert not issues, issues
     old_api = previous["services"]["api"]
     api = candidate["services"]["api"]
     variables = api["environment"]

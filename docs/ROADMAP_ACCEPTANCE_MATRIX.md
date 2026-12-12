@@ -244,3 +244,8 @@ subkey for each PostgreSQL, n8n and configuration object. A disposable
 multiple-secret-key regression rejects the wrong selected recipient even
 when ciphertext decryption otherwise succeeds. Require exact-revision PITR
 and coordinated recovery exercise results; no external custody is inferred.
+
+The restricted staging preflight provides a reusable read-only configuration
+check for the fixed loopback mock profile. Its negative regressions and actual
+rendered Compose validation are additional repository prerequisites, not
+proof of deployment, host isolation, TLS provenance or operational approval.
