@@ -50,7 +50,9 @@ from app.services import (
     refresh_approval,
 )
 from app.services.execution import ATTEMPT_CHECKPOINT
+from app.workers import process_next_delivery, scan_delayed_orders
 from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
+from scripts.single_store_review import inspect_scope
 
 
 def measure_workflow_index(isolated):
@@ -169,6 +171,137 @@ def verify_intake_contention(sessions, raw, headers):
     finally:
         main.app.dependency_overrides[get_db] = previous_override
     print("PASS: signed intake without event ID and support intake recover from bounded locks")
+
+
+def verify_equal_timestamp_conflict(sessions):
+    """Competing same-instant receipts preserve one order and the losing evidence."""
+    identity = "tied-" + uuid.uuid4().hex
+    delivery_ids = []
+    with sessions() as db:
+        for amount in ("10.00", "20.00"):
+            delivery = Delivery(
+                webhook_id=identity + amount,
+                topic="orders/updated",
+                shop_domain="demo.myshopify.com",
+                payload={
+                    "id": identity,
+                    "total_price": amount,
+                    "updated_at": "2026-01-01T00:00:00Z",
+                },
+            )
+            db.add(delivery)
+            db.flush()
+            delivery_ids.append(delivery.id)
+        db.commit()
+
+    def process(delivery_id):
+        with sessions() as db:
+            return process_delivery(db, delivery_id)["status"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(process, delivery_ids)) == ["processed", "processed"]
+    with sessions() as db:
+        order = db.scalar(select(Order).where(Order.external_id == identity))
+        assert order.total in ("10.00", "20.00")
+        deliveries = list(db.scalars(select(Delivery).where(Delivery.id.in_(delivery_ids))))
+        losing = next(row for row in deliveries if row.payload["total_price"] != order.total)
+        events = list(
+            db.scalars(
+                select(Audit).where(
+                    Audit.event == "source_timestamp_conflict",
+                    Audit.correlation_id == losing.webhook_id,
+                )
+            )
+        )
+        assert {(item.entity_type, item.entity_id) for item in events} == {
+            ("order", order.id),
+            ("delivery", losing.id),
+        }
+        assert all(item.details == {"differing_fields": ["total"]} for item in events)
+        assert all(row.status == "processed" and row.attempts == 1 for row in deliveries)
+    print(
+        "PASS: competing equal-timestamp receipts preserve the winning facts and conflict evidence"
+    )
+
+
+def verify_selected_store_scope(sessions):
+    """Verify queue claims and delayed scans on an actual isolated PostgreSQL schema."""
+    previous = settings.shopify_store_domain
+    selected = "selected-scope.myshopify.com"
+    foreign = "previous-scope.myshopify.com"
+    old_time = utcnow() - timedelta(hours=settings.order_delay_hours + 1)
+    try:
+        settings.shopify_store_domain = selected
+        with sessions() as db:
+            old = Delivery(
+                webhook_id="scope-old-receipt",
+                topic="orders/create",
+                shop_domain=foreign,
+                payload={"id": "scope-old", "created_at": old_time.isoformat()},
+            )
+            current = Delivery(
+                webhook_id="scope-current-receipt",
+                topic="orders/create",
+                shop_domain=selected,
+                payload={"id": "scope-current", "created_at": old_time.isoformat()},
+            )
+            db.add_all([old, current])
+            db.commit()
+            old_id = old.id
+            assert process_delivery(db, old_id)["status"] == "scope_blocked"
+            assert process_next_delivery(db)["status"] == "processed"
+            assert process_next_delivery(db)["status"] == "idle"
+            db.refresh(old)
+            db.refresh(current)
+            assert old.status == "received" and old.attempts == 0
+            assert current.status == "processed"
+            foreign_receipt_order = db.scalar(
+                select(Order.id).where(
+                    Order.shop_domain == foreign, Order.external_id == "scope-old"
+                )
+            )
+            assert foreign_receipt_order is None
+            foreign_order = Order(
+                shop_domain=foreign,
+                external_id="scope-foreign-delayed",
+                order_number="#SCOPE-FOREIGN",
+                created_at=old_time,
+            )
+            db.add(foreign_order)
+            db.commit()
+            foreign_order_id = foreign_order.id
+            selected_order_id = db.scalar(
+                select(Order.id).where(
+                    Order.shop_domain == selected, Order.external_id == "scope-current"
+                )
+            )
+            assert selected_order_id is not None
+            assert scan_delayed_orders(db) == (1, 1, False)
+            selected_approval = db.scalar(
+                select(Approval.id).where(
+                    Approval.subject_type == "order",
+                    Approval.subject_id == selected_order_id,
+                    Approval.proposed_action == "review_delayed_order",
+                )
+            )
+            assert selected_approval is not None
+            foreign_approval = db.scalar(
+                select(Approval.id).where(
+                    Approval.subject_type == "order", Approval.subject_id == foreign_order_id
+                )
+            )
+            assert foreign_approval is None
+        with sessions() as monitor:
+            configure_monitor_transaction(monitor)
+            review = inspect_scope(monitor)
+            assert review["status"] == "attention"
+            assert review["counts"]["orders_outside_selected_store"] >= 1
+            assert review["counts"]["deliveries_outside_selected_store"] >= 1
+            assert review["tenant_isolation"] == "not_evaluated"
+            assert foreign not in json.dumps(review)
+        print("PASS: PostgreSQL selected-store claims, delayed scan, and aggregate review.")
+    finally:
+        settings.shopify_store_domain = previous
 
 
 def verify_observation_contention(isolated, sessions):
@@ -1210,7 +1343,9 @@ def run():
             assert original.state == "ambiguous" and original.attempts == 1
 
         verify_intake_contention(sessions, raw, headers)
+        verify_equal_timestamp_conflict(sessions)
         verify_observation_contention(isolated, sessions)
+        verify_selected_store_scope(sessions)
         measure_workflow_index(isolated)
         print(
             "PASS: concurrent webhook duplicates, duplicate workers, first-insert/out-of-order races, conflicting support request-key reuse, repeated and conflicting approval decisions, source freshness locking, refresh/execution and retry/execution races, concurrent replacement requests, immutable reconciliation follow-ups, later evidence racing replacement execution, duplicate decision callbacks, concurrent blocker resolution/requeue, and repeated execution."

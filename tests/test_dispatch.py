@@ -185,3 +185,82 @@ def test_dispatch_does_not_read_response_body(monkeypatch):
     task = BackgroundTasks()
     assert dispatch.notify(task, "orders")
     asyncio.run(task())
+
+
+def test_inflight_arrivals_coalesce_into_one_bounded_followup(monkeypatch):
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+    monkeypatch.setattr(settings, "llm_mode", "mock")
+    monkeypatch.setattr(dispatch, "MIN_INTERVAL_SECONDS", 0.0)
+    calls = []
+
+    async def scenario():
+        first_started = asyncio.Event()
+        followup_started = asyncio.Event()
+        release_first = asyncio.Event()
+        release_followup = asyncio.Event()
+
+        async def post(kind):
+            calls.append(kind)
+            if len(calls) == 1:
+                first_started.set()
+                await release_first.wait()
+            else:
+                followup_started.set()
+                await release_followup.wait()
+
+        monkeypatch.setattr(dispatch, "_post", post)
+        background = BackgroundTasks()
+        assert dispatch.notify(background, "orders")
+        running = asyncio.create_task(background())
+        await first_started.wait()
+        for _ in range(20):
+            assert not dispatch.notify(BackgroundTasks(), "orders")
+        release_first.set()
+        await followup_started.wait()
+        for _ in range(20):
+            assert not dispatch.notify(BackgroundTasks(), "orders")
+        release_followup.set()
+        await running
+        assert calls == ["orders", "orders"]
+        next_notice = BackgroundTasks()
+        assert dispatch.notify(next_notice, "orders")
+        await next_notice()
+        assert calls == ["orders", "orders", "orders"]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_cancelled_dispatch_releases_trailing_state(monkeypatch):
+    monkeypatch.setattr(settings, "n8n_dispatch_enabled", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+    monkeypatch.setattr(dispatch, "MIN_INTERVAL_SECONDS", 0.0)
+
+    async def scenario():
+        started = asyncio.Event()
+        calls = []
+
+        async def stalled(kind):
+            started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(dispatch, "_post", stalled)
+        task = BackgroundTasks()
+        assert dispatch.notify(task, "orders")
+        running = asyncio.create_task(task())
+        await started.wait()
+        assert not dispatch.notify(BackgroundTasks(), "orders")
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+
+        async def post(kind):
+            calls.append(kind)
+
+        monkeypatch.setattr(dispatch, "_post", post)
+        replacement = BackgroundTasks()
+        assert dispatch.notify(replacement, "orders")
+        await replacement()
+        assert calls == ["orders"]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))

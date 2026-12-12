@@ -10,8 +10,9 @@ _gauges: dict[tuple[str, tuple[tuple[str, str], ...]], float] = {}
 QUEUE_WAIT_BUCKETS = (1, 5, 15, 30, 60, 120, 300, 600)
 _queue_wait_buckets: dict[tuple[str, float], int] = {}
 _queue_wait_sums: dict[str, float] = {}
-_queue_wait_counts: dict[str, int] = {}
+_queue_wait_counts: dict[str, int] = dict.fromkeys(("orders", "support"), 0)
 _invalid_queue_waits = dict.fromkeys(("orders", "support", "other"), 0)
+_admission_active = dict.fromkeys(("ordinary", "orders", "support", "approvals"), 0)
 _admission_rejections = dict.fromkeys(
     (
         (kind, reason)
@@ -30,6 +31,7 @@ WEBHOOK_ACK_BUCKETS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5)
 _webhook_ack_buckets = dict.fromkeys(WEBHOOK_ACK_BUCKETS, 0)
 _webhook_ack_sum = 0.0
 _webhook_ack_count = 0
+_invalid_webhook_ack_count = 0
 _started_at = time.monotonic()
 _HTTP_METHODS = frozenset(
     {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT"}
@@ -60,6 +62,11 @@ def observe_duration(name: str, seconds: float, **labels: str) -> None:
     inc_counter(name + "_seconds_count", 1.0, **labels)
 
 
+def record_admission_active(kind: str, change: int) -> None:
+    with _lock:
+        _admission_active[kind] += change
+
+
 def record_admission_rejection(kind: str, reason: str) -> None:
     """Fixed labels only; admission failure never contributes an acknowledgment sample."""
     with _lock:
@@ -70,7 +77,7 @@ def record_admission_rejection(kind: str, reason: str) -> None:
 def record_queue_wait(kind: str, seconds: float) -> None:
     """Record one queue wait observation (first attempts only) for the histogram."""
     with _lock:
-        if not math.isfinite(seconds) or seconds < 0:
+        if kind not in ("orders", "support") or not math.isfinite(seconds) or seconds < 0:
             label = kind if kind in ("orders", "support") else "other"
             _invalid_queue_waits[label] += 1
             return
@@ -83,8 +90,11 @@ def record_queue_wait(kind: str, seconds: float) -> None:
 
 
 def _record_webhook_acknowledgment(seconds: float) -> None:
-    global _webhook_ack_count, _webhook_ack_sum
+    global _invalid_webhook_ack_count, _webhook_ack_count, _webhook_ack_sum
     with _lock:
+        if not math.isfinite(seconds) or seconds < 0:
+            _invalid_webhook_ack_count += 1
+            return
         for bound in WEBHOOK_ACK_BUCKETS:
             if seconds <= bound:
                 _webhook_ack_buckets[bound] += 1
@@ -109,9 +119,11 @@ def render() -> str:
         queue_wait_counts = dict(_queue_wait_counts)
         invalid_queue_waits = dict(_invalid_queue_waits)
         admission_rejections = dict(_admission_rejections)
+        admission_active = dict(_admission_active)
         webhook_ack_buckets = dict(_webhook_ack_buckets)
         webhook_ack_count = _webhook_ack_count
         webhook_ack_sum = _webhook_ack_sum
+        invalid_webhook_ack_count = _invalid_webhook_ack_count
     lines = []
     typed: set[str] = set()
     for kind, series in (("counter", counters), ("gauge", gauges)):
@@ -141,11 +153,16 @@ def render() -> str:
     lines.append("# TYPE popify_invalid_queue_wait_samples_total counter")
     for kind, count in sorted(invalid_queue_waits.items()):
         lines.append(f'popify_invalid_queue_wait_samples_total{{kind="{kind}"}} {count}')
+    lines.append("# TYPE popify_mutation_admission_active gauge")
+    for kind, active in sorted(admission_active.items()):
+        lines.append(f'popify_mutation_admission_active{{kind="{kind}"}} {active}')
     lines.append("# TYPE popify_admission_rejections_total counter")
     for (kind, reason), count in sorted(admission_rejections.items()):
         lines.append(
             f'popify_admission_rejections_total{{kind="{kind}",reason="{reason}"}} {count}'
         )
+    lines.append("# TYPE popify_invalid_webhook_ack_samples_total counter")
+    lines.append(f"popify_invalid_webhook_ack_samples_total {invalid_webhook_ack_count}")
     ack_metric = "popify_shopify_webhook_acknowledgment_seconds"
     lines.append(f"# TYPE {ack_metric} histogram")
     for upper_bound, cumulative_count in webhook_ack_buckets.items():
@@ -167,12 +184,13 @@ def record_request(method: str, route: str, status: int, duration_ms: float) -> 
         route=route,
         status=str(status),
     )
-    observe_duration(
-        "commerceops_http_request_duration",
-        duration_ms / 1000.0,
-        method=method,
-        route=route,
-    )
+    if math.isfinite(duration_ms) and duration_ms >= 0:
+        observe_duration(
+            "commerceops_http_request_duration",
+            duration_ms / 1000.0,
+            method=method,
+            route=route,
+        )
     if method == "POST" and route == "/webhooks/shopify/orders" and status == 202:
         # This route returns 202 only after a new signed delivery is committed.
         _record_webhook_acknowledgment(duration_ms / 1000.0)

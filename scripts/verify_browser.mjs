@@ -142,6 +142,10 @@ try {
   const scenario = page.url();
   await scan(page, "pending-scenario");
   await page.getByRole("link", { name: "Review pending decision" }).click();
+  assert(await page.locator(".top-actions>.button").evaluateAll(links => links.every(link => {
+    const rect = link.getBoundingClientRect();
+    return rect.width >= 24 && rect.height >= 24;
+  })), "Approval toolbar targets must retain the WCAG minimum size");
   await scan(page, "approval");
   await checkReflow(page, "approval", report, scan);
   await checkTextSpacing(page, "approval", report);

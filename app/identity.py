@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import re
 import secrets
+from collections import Counter
 from datetime import UTC, timedelta
 
 from sqlalchemy import delete, func, select, text
@@ -104,6 +105,41 @@ def purge_expired_identity(db, *, apply=False, now=None):
     if apply:
         db.commit()
     return results
+
+
+def revoke_all_operator_sessions(db, *, reason, apply=False):
+    """Trusted maintenance only: preserve accounts, audit, and rate-limit budgets."""
+    if reason not in ("policy_change", "security_incident"):
+        raise ValueError("Invalid session revocation reason")
+    bound_transaction_lock_wait(db)
+    if apply:
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
+        # Count actual deletions rather than a pre-delete snapshot.
+        counts: dict[int, int] = Counter(
+            db.scalars(delete(OperatorSession).returning(OperatorSession.account_id))
+        )
+        for account_id, count in counts.items():
+            db.add(
+                Audit(
+                    entity_type="operator",
+                    entity_id=account_id,
+                    event="operator_account_revoke",
+                    actor="deployment_admin",
+                    correlation_id=secrets.token_hex(16),
+                    details={"reason": reason, "revoked_sessions": count},
+                )
+            )
+        db.commit()
+    else:
+        counts = dict(
+            db.execute(
+                select(OperatorSession.account_id, func.count()).group_by(
+                    OperatorSession.account_id
+                )
+            ).all()
+        )
+    return {"affected_accounts": len(counts), "sessions": sum(counts.values())}
 
 
 def managed_login(db, username, password, client_address, *, previous_token=None):
@@ -282,6 +318,7 @@ def manage_account(
     *,
     actor="deployment_admin",
     protect_last_admin=False,
+    preserve_active_admin=False,
     administrator_token=None,
     observed_version=None,
 ):
@@ -308,7 +345,7 @@ def manage_account(
     ):
         raise ValueError("Account access changed. Review the current account before trying again.")
     if (
-        protect_last_admin
+        (protect_last_admin or preserve_active_admin)
         and account
         and account.active
         and account.role == "admin"

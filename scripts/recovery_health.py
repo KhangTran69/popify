@@ -24,6 +24,7 @@ from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_binding import generation_binding, public_status, require_binding
 from scripts.recovery_chain import load_private, valid_digest, verify_set, write_private
 from scripts.recovery_objectives import evaluate
+from scripts.recovery_recipient import decrypt_for_recipient
 
 RECEIPT_LIMIT = 4096
 MAX_EPOCH = 2**53 - 1
@@ -33,11 +34,13 @@ def valid_epoch(value):
     return type(value) is int and 0 <= value <= MAX_EPOCH
 
 
+def read_witness(path):
+    return load_private(path, RECEIPT_LIMIT, single_link=True)
+
+
 def verify_rehearsal(path, digest, now, maximum_age):
     try:
-        path = Path(path)
-        private_dir(path.parent)
-        data = load_private(path, RECEIPT_LIMIT)
+        data = read_witness(path)
     except (OSError, ValueError):
         return "unavailable"
     if (
@@ -58,12 +61,10 @@ def verify_rehearsal(path, digest, now, maximum_age):
     return data["status"]
 
 
-def measured_rehearsal(path, digest, now, maximum_age, *, allow_synthetic=False):
+def measured_rehearsal_details(path, digest, now, maximum_age, *, allow_synthetic=False):
     """Check the exact-generation chronology and original objectives, not a pass label."""
     try:
-        path = Path(path)
-        private_dir(path.parent)
-        data = load_private(path, RECEIPT_LIMIT)
+        data = read_witness(path)
         if (
             not isinstance(data, dict)
             or set(data)
@@ -97,9 +98,38 @@ def measured_rehearsal(path, digest, now, maximum_age, *, allow_synthetic=False)
             and report["point_age_within_rpo_limit"]
             and report["duration_within_rto_limit"]
         )
-        return data["scope"], "passed" if passed else "failed"
+        deadline = min(MAX_EPOCH, data["restored_epoch"] + maximum_age)
+        return data["scope"], "passed" if passed else "failed", deadline
     except (OSError, ValueError):
-        return "unavailable", "unavailable"
+        return "unavailable", "unavailable", None
+
+
+def measured_rehearsal(path, digest, now, maximum_age, *, allow_synthetic=False):
+    return measured_rehearsal_details(
+        path, digest, now, maximum_age, allow_synthetic=allow_synthetic
+    )[:2]
+
+
+def validate_rehearsal_deadline(data):
+    if data["version"] not in (5, 6):
+        return
+    deadline = data["rehearsal_valid_until_epoch"]
+    if data["rehearsal_scope"] == "unavailable":
+        if deadline is not None:
+            raise ValueError("Unavailable rehearsal cannot have a validity deadline")
+    elif not valid_epoch(deadline) or not (
+        data["checked_at_epoch"] <= deadline <= data["checked_at_epoch"] + 366 * 86400
+    ):
+        raise ValueError("Invalid recovery rehearsal validity deadline")
+
+
+def project_rehearsal_freshness(data, now):
+    """A fresh receipt cannot extend the life of the underlying rehearsal."""
+    projected = public_status(data)
+    deadline = projected.get("rehearsal_valid_until_epoch")
+    if deadline is not None and now > deadline:
+        projected.update(rehearsal="unavailable", rehearsal_scope="unavailable")
+    return projected
 
 
 def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
@@ -114,36 +144,19 @@ def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
         raise ValueError("Invalid recovery-key check budget")
     deadline = time.monotonic() + budget_seconds
     objects = [
-        (root / "base.gpg", catalog["base"]),
+        (root / "base.gpg", catalog["base"], catalog["base_recipient"]),
         *(
-            (root / "wal" / item["name"] / "segment.gpg", item["ciphertext"])
+            (root / "wal" / item["name"] / "segment.gpg", item["ciphertext"], item["recipient"])
             for item in catalog["wal"]
         ),
     ]
-    for path, expected in objects:
+    for path, expected, recipient in objects:
         with private_reader(path) as (source, before):
             verify_ciphertext_stream(source, before, expected, deadline=deadline)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Recovery-key check budget exhausted")
-            subprocess.run(
-                [
-                    "gpg",
-                    "--homedir",
-                    str(keyring),
-                    "--batch",
-                    "--no-tty",
-                    "--pinentry-mode",
-                    "error",
-                    "--no-auto-key-retrieve",
-                    "--decrypt",
-                ],
-                stdin=source,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=True,
-                timeout=remaining,
-            )
+            decrypt_for_recipient(source, keyring, recipient, timeout=remaining)
             if fingerprint(os.fstat(source.fileno())) != fingerprint(before):
                 raise ValueError("Recovery ciphertext changed during key check")
     if verify_set(root, digest) != catalog:
@@ -167,7 +180,11 @@ def assess(
     allow_synthetic=False,
 ):
     now = int(time.time()) if now is None else now
-    if not valid_epoch(now) or not 60 <= maximum_rehearsal_age <= 366 * 86400:
+    if (
+        not valid_epoch(now)
+        or type(maximum_rehearsal_age) is not int
+        or not 60 <= maximum_rehearsal_age <= 366 * 86400
+    ):
         raise ValueError("Invalid recovery check time or age threshold")
     primary, secondary = Path(primary), Path(secondary)
     status = {
@@ -209,34 +226,41 @@ def assess(
             else:
                 status["key_usability"] = "verified"
     if require_measured_rehearsal:
-        scope, outcome = measured_rehearsal(
+        scope, outcome, deadline = measured_rehearsal_details(
             rehearsal, digest, now, maximum_rehearsal_age, allow_synthetic=allow_synthetic
         )
         status.setdefault("key_usability", "unavailable")
-        status.update(version=3, rehearsal_scope=scope, rehearsal=outcome)
+        status.update(
+            version=5,
+            rehearsal_scope=scope,
+            rehearsal=outcome,
+            rehearsal_valid_until_epoch=deadline,
+        )
     return status
 
 
 def validate_receipt(data):
     fields = {"version", "checked_at_epoch", "integrity", "redundancy", "rehearsal"}
-    if isinstance(data, dict) and data.get("version") in (2, 3, 4):
+    if isinstance(data, dict) and data.get("version") in (2, 3, 4, 5, 6):
         fields.add("key_usability")
-    if isinstance(data, dict) and data.get("version") in (3, 4):
+    if isinstance(data, dict) and data.get("version") in (3, 4, 5, 6):
         fields.add("rehearsal_scope")
-    if isinstance(data, dict) and data.get("version") == 4:
+    if isinstance(data, dict) and data.get("version") in (4, 6):
         fields.add("generation_binding")
+    if isinstance(data, dict) and data.get("version") in (5, 6):
+        fields.add("rehearsal_valid_until_epoch")
     if (
         not isinstance(data, dict)
         or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] not in (1, 2, 3, 4)
+        or data["version"] not in (1, 2, 3, 4, 5, 6)
         or not valid_epoch(data["checked_at_epoch"])
         or data["integrity"] not in ("verified", "failed")
         or data["redundancy"] not in ("verified", "failed")
         or data["rehearsal"] not in ("passed", "failed", "unavailable")
         or (data["integrity"] == "failed" and data["redundancy"] == "verified")
         or (
-            data["version"] in (2, 3, 4)
+            data["version"] in (2, 3, 4, 5, 6)
             and (
                 data["key_usability"] not in ("verified", "failed", "unavailable")
                 or (data["integrity"] == "failed" and data["key_usability"] != "unavailable")
@@ -244,13 +268,14 @@ def validate_receipt(data):
         )
     ):
         raise ValueError("Invalid recovery health receipt")
-    if data["version"] in (3, 4) and (
+    if data["version"] in (3, 4, 5, 6) and (
         data["rehearsal_scope"] not in ("synthetic", "operator_supplied", "unavailable")
         or ((data["rehearsal_scope"] == "unavailable") != (data["rehearsal"] == "unavailable"))
     ):
         raise ValueError("Invalid measured PostgreSQL rehearsal scope")
-    if data["version"] == 4 and not valid_digest(data["generation_binding"]):
+    if data["version"] in (4, 6) and not valid_digest(data["generation_binding"]):
         raise ValueError("Invalid recovery generation binding")
+    validate_rehearsal_deadline(data)
     return data
 
 
@@ -302,6 +327,8 @@ def publish(
             if path.exists() or path.is_symlink()
             else None
         )
+        if previous is not None and previous["version"] in (4, 6) and binding is None:
+            raise ValueError("Bound health receipt cannot be downgraded")
         result = assess(
             primary,
             secondary,
@@ -316,7 +343,7 @@ def publish(
             allow_synthetic=allow_synthetic,
         )
         if binding is not None:
-            result.update(version=4, generation_binding=binding)
+            result.update(version=6, generation_binding=binding)
         if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
             raise ValueError("Recovery health clock rollback")
         # Use a uniquely named private directory so crash remnants cannot
@@ -340,7 +367,7 @@ def read_status(path, now, maximum_age, *, expected_binding_file=None):
             raise ValueError("Recovery health receipt is stale")
     except (OSError, ValueError):
         return None
-    return {**public_status(status), "age_seconds": age}
+    return {**project_rehearsal_freshness(status, now), "age_seconds": age}
 
 
 def main(argv=None):

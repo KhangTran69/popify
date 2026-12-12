@@ -46,19 +46,25 @@ def test_production_logging_renders_single_json_line():
     assert parsed["logger"] == "commerceops" and "timestamp" in parsed
 
 
-def test_queue_wait_histogram_is_cumulative():
+def test_queue_wait_histogram_is_cumulative(monkeypatch):
+    from app import metrics
     from app.metrics import record_queue_wait, render
 
-    record_queue_wait("hist-test", 0.5)
-    record_queue_wait("hist-test", 200)
+    monkeypatch.setattr(metrics, "_queue_wait_buckets", {})
+    monkeypatch.setattr(metrics, "_queue_wait_sums", {})
+    monkeypatch.setattr(metrics, "_queue_wait_counts", dict.fromkeys(("orders", "support"), 0))
+    assert 'commerceops_queue_wait_seconds_count{kind="orders"} 0' in render()
+    assert 'commerceops_queue_wait_seconds_bucket{kind="support",le="120"} 0' in render()
+    record_queue_wait("orders", 0.5)
+    record_queue_wait("orders", 200)
     body = render()
     assert "# TYPE commerceops_queue_wait_seconds histogram" in body
-    assert 'commerceops_queue_wait_seconds_bucket{kind="hist-test",le="1"} 1' in body
-    assert 'commerceops_queue_wait_seconds_bucket{kind="hist-test",le="120"} 1' in body
-    assert 'commerceops_queue_wait_seconds_bucket{kind="hist-test",le="300"} 2' in body
-    assert 'commerceops_queue_wait_seconds_bucket{kind="hist-test",le="+Inf"} 2' in body
-    assert 'commerceops_queue_wait_seconds_sum{kind="hist-test"} 200.5' in body
-    assert 'commerceops_queue_wait_seconds_count{kind="hist-test"} 2' in body
+    assert 'commerceops_queue_wait_seconds_bucket{kind="orders",le="1"} 1' in body
+    assert 'commerceops_queue_wait_seconds_bucket{kind="orders",le="120"} 1' in body
+    assert 'commerceops_queue_wait_seconds_bucket{kind="orders",le="300"} 2' in body
+    assert 'commerceops_queue_wait_seconds_bucket{kind="orders",le="+Inf"} 2' in body
+    assert 'commerceops_queue_wait_seconds_sum{kind="orders"} 200.5' in body
+    assert 'commerceops_queue_wait_seconds_count{kind="orders"} 2' in body
 
 
 def test_invalid_queue_wait_is_not_counted_as_instant_success():
@@ -78,7 +84,8 @@ def test_invalid_queue_wait_is_not_counted_as_instant_success():
     for invalid in (-5, float("nan"), float("inf"), float("-inf")):
         record_queue_wait("clock-skew-test", invalid)
     body = render()
-    assert invalid_count() == before + 4
+    record_queue_wait("clock-skew-test", 1)
+    assert invalid_count() == before + 5
     assert 'kind="clock-skew-test"' not in body
 
 
@@ -136,3 +143,31 @@ def test_webhook_histogram_separates_the_500_millisecond_boundary():
     record_request("POST", "/api/support", 202, 1)
     assert bucket("0.5") == on_time + 1
     assert bucket("1") == one_second + 2
+
+
+def test_invalid_webhook_timing_does_not_poison_latency_histogram():
+    def sample(name):
+        return float(
+            next(line.rsplit(" ", 1)[1] for line in render().splitlines() if line.startswith(name))
+        )
+
+    count = "popify_shopify_webhook_acknowledgment_seconds_count "
+    total = "popify_shopify_webhook_acknowledgment_seconds_sum "
+    invalid = "popify_invalid_webhook_ack_samples_total "
+    before = (sample(count), sample(total), sample(invalid))
+    for value in (-1, float("nan"), float("inf")):
+        record_request("POST", "/webhooks/shopify/orders", 202, value)
+    assert (sample(count), sample(total), sample(invalid)) == (
+        before[0],
+        before[1],
+        before[2] + 3,
+    )
+
+
+def test_intake_phase_diagnostics_refuse_missing_or_invalid_chronology():
+    from app.intake_timing import STAGES, phase_durations
+
+    marks = {stage: float(index + 1) for index, (stage, _) in enumerate(STAGES)}
+    assert sum(phase_durations(0.0, 7.0, marks).values()) == 7000
+    for invalid in (None, {}, {**marks, "flushed": float("nan")}, {**marks, "committed": 9}):
+        assert phase_durations(0.0, 7.0, invalid) is None

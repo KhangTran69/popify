@@ -1,6 +1,7 @@
 """Workflows: support triage, inquiry intake and LLM behaviour tests."""
 
 import json
+import re
 from datetime import timedelta
 
 import pytest
@@ -312,6 +313,8 @@ def test_no_public_support_facts_or_demo_mutations():
         ("completed", {"confidence": 101}),
         ("completed", {"missing_info": ["private synthetic fragment"]}),
         ("completed", {"missing_info": "invalid\x00text"}),
+        ("completed", {"missing_info": "Contact private-synthetic@example.test"}),
+        ("completed", {"missing_info": "Refund was already issued"}),
         ("completed", {"unexpected": "private synthetic fragment"}),
         ("completed", {"draft": "Refund already sent"}),
     ],
@@ -587,3 +590,133 @@ def test_classifier_fallback_logs_do_not_export_request_key(monkeypatch, caplog)
         )
     assert "llm_fallback" in caplog.text
     assert marker not in caplog.text and "synthetic private diagnostic" not in caplog.text
+
+
+def test_prepare_separate_inquiry_is_nonmutating_replay_safe_and_explicit():
+    token = sign_in()
+    headers = {"Accept": "text/html"}
+    original = {
+        "csrf_token": token,
+        "request_key": "synthetic-separate-conflict",
+        "message": "Original synthetic inquiry",
+        "email": "buyer@example.test",
+        "order_ref": "#SYNTH-CONFLICT",
+    }
+    first = client.post("/support", data=original, headers=headers, follow_redirects=False)
+    assert first.status_code == 303
+    with TestingSession() as db:
+        saved = db.scalar(select(Case))
+        original_id = saved.id
+        assert saved.message == original["message"]
+    changed = {**original, "message": "A different synthetic inquiry"}
+    conflict = client.post("/support", data=changed, headers=headers, follow_redirects=False)
+    assert conflict.status_code == 409
+    assert f'href="/cases/{original_id}"' in conflict.text
+    assert "Prepare separate inquiry" in conflict.text
+    prepared = client.post(
+        "/support", data={**changed, "intent": "prepare_separate"}, headers=headers
+    )
+    repeated = client.post(
+        "/support", data={**changed, "intent": "prepare_separate"}, headers=headers
+    )
+    assert prepared.status_code == repeated.status_code == 200
+    key = re.search(r'name="request_key" value="([^"]+)"', prepared.text).group(1)
+    assert key != original["request_key"]
+    assert f'value="{key}"' in repeated.text
+    assert "Separate inquiry prepared" in prepared.text
+    assert changed["message"] in prepared.text
+    assert original["message"] not in prepared.text
+    with TestingSession() as db:
+        assert len(list(db.scalars(select(Case)))) == 1
+        assert len(list(db.scalars(select(Audit).where(Audit.event == "inquiry_queued")))) == 1
+        assert db.scalar(select(Approval)) is None
+    # Only an explicit queue submission can create a new case.
+    followup = {**changed, "request_key": key, "intent": "queue"}
+    saved = client.post("/support", data=followup, headers=headers, follow_redirects=False)
+    replay = client.post("/support", data=followup, headers=headers, follow_redirects=False)
+    assert saved.status_code == replay.status_code == 303
+    assert saved.headers["location"] == replay.headers["location"]
+    assert saved.headers["location"] != first.headers["location"]
+    with TestingSession() as db:
+        assert len(list(db.scalars(select(Case)))) == 2
+        assert db.get(Case, original_id).message == original["message"]
+        assert len(list(db.scalars(select(Audit).where(Audit.event == "inquiry_queued")))) == 2
+        assert db.scalar(select(Approval)) is None
+
+
+def test_prepare_separate_requires_actual_conflict_and_valid_csrf():
+    token = sign_in()
+    headers = {"Accept": "text/html"}
+    fields = {
+        "csrf_token": token,
+        "request_key": "synthetic-no-conflict",
+        "message": "Original synthetic inquiry",
+        "intent": "prepare_separate",
+    }
+    denied = client.post("/support", data=fields, headers=headers)
+    assert denied.status_code == 409
+    with TestingSession() as db:
+        assert db.scalar(select(Case)) is None
+    first = client.post(
+        "/support", data={**fields, "intent": "queue"}, headers=headers, follow_redirects=False
+    )
+    assert first.status_code == 303
+    assert client.post("/support", data=fields, headers=headers).status_code == 409
+    assert (
+        client.post(
+            "/support",
+            data={**fields, "message": "Changed inquiry", "csrf_token": "invalid"},
+            headers=headers,
+        ).status_code
+        == 403
+    )
+    with TestingSession() as db:
+        assert len(list(db.scalars(select(Case)))) == 1
+
+
+def test_external_classifier_accepts_only_generic_review_hint(monkeypatch):
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            result = {
+                "category": "damaged_item",
+                "confidence": 40,
+                "draft": "Thanks for reaching out.",
+                "missing_info": "Clarify item details",
+            }
+            return {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(result)}],
+                    }
+                ],
+            }
+
+    def fake_post(*args, **kwargs):
+        schema = kwargs["json"]["text"]["format"]["schema"]
+        assert schema["properties"]["missing_info"]["enum"] == [
+            "",
+            "Clarify requested outcome",
+            "Clarify item details",
+            "Clarify issue description",
+        ]
+        return FakeResponse()
+
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
+    monkeypatch.setattr("app.integrations.httpx.post", fake_post)
+    with TestingSession() as db:
+        case = create_support_case(db, "Synthetic broken item", None, None)
+        assert case.category == "damaged_item" and case.status == "needs_review"
+        assert case.missing_info == (
+            "Verified order reference; Photo or item details; "
+            "Uncertain classification — operator review required; Clarify item details"
+        )
+        approval = db.scalar(select(Approval))
+        assert approval.status == "pending"
+        assert approval.supporting_facts["missing_info"] == case.missing_info

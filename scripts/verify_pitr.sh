@@ -276,14 +276,29 @@ publish_expected(expected, key, "postgres", digest)
 publish_expected(wrong, key, "stack", digest)
 assert read_status(health, healthy["checked_at_epoch"], 3600, expected_binding_file=expected) is None
 bound = publish(health, primary, secondary, digest, evidence, binding_key_file=key, **options)
-assert bound["version"] == 4
+assert bound["version"] == 6
 assert read_status(health, bound["checked_at_epoch"], 3600, expected_binding_file=wrong) is None
 assert read_status(health, bound["checked_at_epoch"], 3600, expected_binding_file=expected)["integrity"] == "verified"
 assert read_status(health, bound["checked_at_epoch"], 3600) is None
+expiry = bound["rehearsal_valid_until_epoch"]
+assert read_status(health, expiry, 3600, expected_binding_file=expected)["rehearsal"] == "passed"
+expired = read_status(health, expiry + 1, 3601, expected_binding_file=expected)
+assert expired["rehearsal"] == "unavailable" and expired["integrity"] == "verified"
+print("PASS: actual catalog-bound rehearsal expires independently of receipt freshness")
 print("PASS: actual recovery generation bound to independently selected expectation")
 secondary.rename(secondary.with_name("temporarily-unavailable"))
-degraded = publish(root / "health.json", primary, secondary, digest, evidence, **options)
+before = health.read_bytes()
+try:
+    publish(health, primary, secondary, digest, evidence, **options)
+except ValueError as exc:
+    assert "cannot be downgraded" in str(exc)
+else:
+    raise AssertionError("Bound recovery receipt was downgraded")
+assert health.read_bytes() == before
+degraded = publish(health, primary, secondary, digest, evidence, binding_key_file=key, **options)
 assert (degraded["integrity"], degraded["redundancy"], degraded["rehearsal"]) == ("verified", "failed", "passed")
+assert read_status(health, degraded["checked_at_epoch"], 60, expected_binding_file=expected)["redundancy"] == "failed"
+assert read_status(health, degraded["checked_at_epoch"], 60) is None
 print("PASS: actual recovery-set health verified against successful rehearsal; lost redundant copy detected")
 PY
 

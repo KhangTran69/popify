@@ -64,3 +64,261 @@ Require its own current-revision results and independent review. None of the
 satisfied by these additions. See the existing matrix above for outstanding
 approved infrastructure, custody, merchant, manual accessibility, security
 review and operational ownership requirements.
+
+
+The next recovery and monitoring candidate checks actual rehearsal validity
+at monitor-read time, refuses mutable witness aliases, and prevents bound
+HTTPS delivery evidence from being treated as generic delivery evidence.
+These remain engineering prerequisites for operational health and backup/
+recovery; actual independent custody, rehearsal, approved receiver and staffed
+escalation are required separately. No gate has been advanced by this work.
+
+
+The same candidate coalesces new durable arrivals during an active optional
+dispatch into one bounded trailing notice, retaining the existing interval,
+HTTP deadline, worker transaction limits and scheduled fallback. Validate
+the current dispatch and fixed workload profiles before treating the
+candidate as ready. No representative deployment or latency improvement
+is claimed from the deterministic dispatch regressions alone.
+
+
+The worker incident continuity candidate preserves known failures when the
+current poll is stale, future-dated or disabled, and centralizes private
+mutable health receipt identity checks across PostgreSQL, stack, audit
+and retention health. Its regressions exercise the real database-derived
+snapshot and durable alert transitions. No external availability or audit
+acceptance is inferred.
+
+
+PR #97 at `544fbff` completed all 16 CommerceOps jobs against main
+`c0cb8da` ([48861377731](https://github.com/KhangTran69/popify/actions/runs/48861377731)),
+with 677 tests, 90.11% application coverage and autofix. Sustained scheduled
+p95 acknowledgment/order/support were 10.961 ms/57.696 s/48.257 s;
+sustained dispatch were 10.018 ms/0.075 s/0.183 s. Both drained completely.
+#98 and #99 are subsequent candidates; preserve their exact-revision
+validation separately. This continuation adds zero-initialized queue
+histograms, bounded timing labels, invalid acknowledgment diagnostics,
+and consistent worker completion metrics with clock-integrity alerts.
+No deployed monitoring, merchant participation or gate acceptance is inferred.
+
+
+Finalized operator pilot evaluation now has an explicit mode that requires
+both independently selected bindings, operator-supplied scope and comparable
+complete measurements. Interactive capture rechecks its selected plan and
+recording marker before finalizing. These are fail-closed engineering checks;
+operator-supplied labels or local seals alone never establish actual
+participation or independent acceptance.
+
+
+PR #99 at `e01cacb` completed 16/16 CommerceOps and autofix
+([48863387538](https://github.com/KhangTran69/popify/actions/runs/48863387538)),
+685 tests and 90.14% application coverage. Sustained scheduled and dispatch
+fully drained. #100 and #101 confirmed 687 and 690 tests, respectively,
+at 90.24% coverage; several Compose jobs encountered Docker Hub token
+500/504/timeout errors before service startup. No workload assertion was
+weakened. The next candidate adds bounded CI image acquisition retries and
+a fixed authenticated-worker admission reserve within the existing aggregate
+mutation limit; require its own actual workload and integration checks.
+
+
+The following monitoring candidate distinguishes an abandoned durable
+in-flight relay attempt from an active relay without waiting on its lock,
+escalates interrupted attempts independently of fresh heartbeat evidence,
+and rejects scheduler state substitution during parsing. Existing
+idempotency, backoff, queue and recovery objectives are preserved.
+
+
+Standalone archive rotation now shares source/destination lifecycle locks
+with retention cleanup. Retention inventories and rotation receipts use
+stable private reads, and redundant-copy cleanup rechecks source and
+directory identities before mutation. Require exact-revision CI and the
+existing independent custody/key-recovery and approved retention exercise;
+no actual archive deletion or key retirement is authorized by this change.
+
+
+The next candidate partitions the existing worker admission reservation
+among order, support and exception work, with an authenticated per-class
+bound and simultaneous intake/cancellation regressions. Trusted CLI
+account management also preserves the last administrator unless an
+explicit emergency lockout is confirmed. No new operational authorization
+or external acceptance is inferred.
+
+Identity lifecycle continuation: trusted global session revocation is
+preview-only by default, requires explicit apply confirmation, preserves
+rate-limit budgets and writes attributable audit events atomically. Managed
+account actions have contextual names and one-time committed feedback;
+manual assistive review and actual approved session-policy changes remain
+separate acceptance conditions.
+
+Watchdog history can optionally bind a selected window to the monitored
+outbox and age/receiver policy, refusing policy drift and unbound summaries
+of bound histories. The actual independent receiver, observation scope,
+operational owners and gate decision remain externally supplied.
+
+The next operational candidate prevents changing a selected alert receiver
+across an interrupted retry, refuses receiver-evidence downgrade, binds
+watchdog policy windows, and prevents recovery health publication from
+downgrading an existing generation-bound receipt. New catalog generations
+remain possible under independently selected expectations. These local
+engineering controls do not establish actual external receipt delivery,
+independent backup/key custody, or measured operational recovery.
+
+A new overload sample exceeded the original webhook p95 limit inside the API
+(first acknowledgment 4.53 s). The continuation moves ORM mapper setup into
+lifespan and records bounded commit-path phase diagnostics on actual new
+receipts. Preserve the failed observation and verify the unchanged workload;
+no root-cause or deployed capacity acceptance is inferred yet.
+
+
+## Cold-start and independent-window continuation
+
+At the observed checkpoint #100, #106 and #107 completed 16/16 CommerceOps
+and autofix. #106's unchanged overload rerun passed at 41.833 ms
+acknowledgment p95 (76.409 s order, 40.400 s support, zero backlog), while the
+original 4531.949 ms sample remains an unexplained failure. #107's corrected
+outage verifier passed at 3732cbe (719 tests, 90.60% coverage).
+#108's earlier integrated 80172c2 tree passed 721 tests / 90.65% but retained
+the old cleanup failure; its overload passed at 92.935 ms. The bounded log
+tail retained only 10 of 18 receipt phases, so it is insufficient to diagnose
+the first receipt. #108 and #109 now incorporate the cleanup correction.
+Require terminal results on their actual current revisions.
+
+This candidate adds six fresh-process first-receipt checks with durable
+PostgreSQL receipt/audit verification, identical duplicate acknowledgment,
+no unintended execution, and the existing 500 ms p95 limit. It preserves all
+eight scheduled profiles and their assertions. It also compares new watchdog
+history reports to an independently selected observation window, distinguishing
+legacy token-only reports from verified windows. These changes advance
+capacity, ingress, workflow correctness, operational health and privacy
+preparation. Neither a green rerun nor a synthetic evidence artifact resolves
+the historical latency cause or approves a release. All 13 entries and seven
+decision gates above remain controlling, including separate review, approved
+host/receiver/key custody, real Shopify development store, manual accessibility,
+merchant participation, legal/commercial and sustainable ownership decisions.
+
+
+The account administration form precondition now applies to every HTTP
+client regardless of requested response format. Missing/stale versions
+cannot change roles, revoke sessions or create a success audit event.
+Regression checks retain unauthorized/CSRF rejection and verify that missing
+versions leave existing sessions and role intact. The real PostgreSQL
+contention verifier mixes HTML and JSON clients; private HTTPS staging
+checks missing, valid and stale account versions. Trusted CLI boundaries
+and last-administrator protection are unchanged. Current integrated tests
+and independent security review remain required; no actual account change
+or external identity acceptance is authorized.
+
+The support conflict continuation preserves the saved inquiry and allows a
+separate draft only after explicit operator preparation, with a stable opaque
+key and no mutation until a later queue submission. The protocol-bound capture
+candidate additionally binds the exact selected private measurement/rubric
+document into preregistration, recording and finalized evaluation. Require
+current-revision application, browser and evidence regression validation.
+Neither synthetic handling-time records nor document equality establish
+merchant participation, privacy approval or measured commercial value.
+
+Equal-timestamp conflict handling retains the existing signed intake and
+monotonic ordering rules while recording disputed field names in order and
+delivery audit history. Regression and PostgreSQL concurrency checks must
+verify the same winning facts, no second order and no unintended action.
+An authorized development-store exercise is still required; synthetic signed
+receipts do not prove actual Shopify timestamp semantics.
+
+The revision-bound workload package provides executable independent checks
+of all eight fixed profiles, the complete signed-receipt counts, existing
+acknowledgment/queue limits, and the selected run, tested SHA and attempt.
+It checks consistency of downloaded evidence, not provenance beyond the
+trusted CI record or real merchant capacity. Require the exact candidate's
+successful jobs and actual independently selected packages; do not reuse a
+previous candidate's manifests as evidence of a new revision.
+
+Provider preparation now restricts persisted outcome details to fixed
+state-specific messages, retaining the built-in mock copy and all existing
+execution/reconciliation semantics. Regression coverage exercises every
+valid adapter result state and checks persistence and operator display.
+Provider-specific sandbox evidence and authorization remain external.
+
+The recovery-key verification candidate requires successful authenticated
+GnuPG decryption by the catalog's selected primary key or actual encryption
+subkey for each PostgreSQL, n8n and configuration object. A disposable
+multiple-secret-key regression rejects the wrong selected recipient even
+when ciphertext decryption otherwise succeeds. Require exact-revision PITR
+and coordinated recovery exercise results; no external custody is inferred.
+
+The restricted staging preflight provides a reusable read-only configuration
+check for the fixed loopback mock profile. Its negative regressions and actual
+rendered Compose validation are additional repository prerequisites, not
+proof of deployment, host isolation, TLS provenance or operational approval.
+
+Historical source-conflict discovery is available to the existing authenticated
+operator roles through the overview and delivery queue. The filter is read-only,
+searchable and paginated; it does not alter processing status, trigger retries
+or claim provider reconciliation. Verify signed intake and managed accessibility
+journeys at the candidate revision.
+
+Optional model-result privacy now constrains missing-information hints to a
+fixed enum and rejects arbitrary customer fragments or invented execution
+claims before local persistence. Require the synthetic fallback and allowed
+hint regressions. External AI remains separately gated; no external calls or
+real-data processing are authorized by repository tests.
+
+The deployed-boundary preparation adds a read-only localhost HTTPS probe,
+shared with the disposable staging exercise, and restores explicit preflight
+host-resource, lifecycle and dispatch drift checks. Bound alert delivery
+cannot be bypassed by the manual ID-only acknowledgement CLI. These are
+technical prerequisites; deployed topology, independently staffed delivery
+and actual acceptance remain external.
+
+Single-store scope inspection now identifies aggregate foreign-store orders,
+receipts, linked support cases and approval subjects without emitting their
+identities. Retention inventory includes aged active or unresolved work and
+explicitly does not authorize deletion. This supports enrollment and retention
+review but does not implement shared multi-store operation or prove isolation.
+
+Manual acceptance capture now supports separate revision-bound plans for
+accessibility, Shopify development store, provider sandbox, host-loss,
+pilot enrollment and operational handover. Fixed check IDs and explicit
+pass/fail/not-observed outcomes are immutable within a capture; selected
+plan and final seal verify exact bytes, not external assertions. Actual
+manual WCAG review, authorized sandbox observations, measured recovery,
+participants, ownership and release decisions remain independently required.
+
+Explicit selected-store processing guards now exclude foreign queued receipts
+and delayed orders, prevent manual requeue and stale approval execution, and
+publish a fixed aggregate critical alert without identifiers. The provider
+result contract supports a bounded structured retry-after lower bound only
+for definite retryable nonexecution. Invalid metadata remains ambiguous and
+cannot trigger automatic retry. These are single-store/mock preparation;
+shared tenant isolation and actual sandbox acceptance remain external.
+
+Support inquiries now retain immutable intake scope through queue replay,
+triage, manual recovery and approval freshness. Legacy unbound cases in an
+explicitly selected store, or duplicate/conflicting bindings, require review
+rather than silently acquiring another store's facts. Direct triage also
+checks current locked state and retry deadline. Operational and retention
+review expose only aggregate blocked-case counts. This requires full
+regression and representative workload verification; actual tenant isolation
+and legacy-data disposition still require separately approved decisions.
+
+Operational continuation: missing selected receiver evidence is fail-closed
+rather than repaired from an old bound receipt. A separate durable watchdog
+escalation outbox retains its critical incident through partial recovery;
+actual independent receiver ownership and delivery remain external. Provider
+retry-after survives automatic exhaustion and remains binding on manual
+requeue. These safeguards require their own exact-revision validation.
+
+
+### Consolidated current-main candidate (December 12)
+
+#121–124 completed 17/17 CommerceOps jobs each. #124 at `eacb97a`
+([48910897297](https://github.com/KhangTran69/popify/actions/runs/48910897297))
+passed 796 tests / 90.85% coverage. Six fresh starts measured acknowledgment
+p95 44.353 ms; overload 38.288 ms, mixed 10.767 ms, and sustained dispatch
+9.043 ms, with zero final backlog. The historical 4.53-second acknowledgment
+cause remains unestablished. #125–126 extend selected-store and retry/receiver
+safeguards; their exact-revision checks remain distinct. The consolidation
+includes scope-aware recovery presentation and restricted-runtime deletion
+regressions. The main tree at `3f5f335` equals the common
+ancestor tree, so recording both parents retains main history without losing
+content. Require all exact-revision checks and independent review. No original
+acceptance entry or decision gate is satisfied by these synthetic results.

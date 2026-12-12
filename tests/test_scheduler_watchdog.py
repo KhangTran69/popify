@@ -212,6 +212,7 @@ def test_watchdog_requires_matching_private_receiver_binding(tmp_path, monkeypat
     ]
     assert main(args) == 2
     binding = delivery_evidence.receiver_binding(key, delivery_evidence.https_endpoint(url))
+    delivery_evidence.enforce_selection(path, binding, initialize=True)
     delivery_evidence.record(path, "https", 1000, binding=binding)
     assert main(args) == 0
     url_file.write_text(url + "-changed")
@@ -246,8 +247,15 @@ def test_watchdog_detects_durable_failure_before_next_heartbeat(tmp_path, monkey
         relay_with_retry(path, interrupted, now=lambda: 1000)
     report = check(path)
     assert report["relay"]["status"] == "fresh"
-    assert report["relay_retry"] == {"status": reason, "attempts": 1}
-    assert report["status"] == ("attention" if reason == "in_flight" else "unavailable")
+    expected = "interrupted" if reason == "in_flight" else reason
+    assert report["relay_retry"] == {"status": expected, "attempts": 1}
+    assert report["status"] == "unavailable"
+    if reason == "in_flight":
+        relay_lock = path.with_name(path.name + ".relay.lock")
+        with monitor.exclusive_file_lock(relay_lock, wait_seconds=0):
+            active = check(path)
+            assert active["relay_retry"] == {"status": "in_flight", "attempts": 1}
+            assert active["status"] == "attention"
     assert events[0]["event_id"] not in json.dumps(report)
     monitor.update_outbox(path, acknowledge=events[0]["event_id"])
     assert check(path)["relay_retry"] == {"status": "clear", "attempts": 0}
@@ -292,3 +300,105 @@ def test_watchdog_refuses_changed_event_after_interrupted_relay(tmp_path, monkey
     assert report["relay_retry"] == {"status": "unavailable", "attempts": None}
     assert events[0]["event_id"] not in json.dumps(report)
     assert "Changed after failed delivery" not in json.dumps(report)
+
+
+def test_watchdog_refuses_wrong_or_missing_selected_receiver(tmp_path, monkeypatch):
+    from scripts import delivery_evidence
+
+    path = tmp_path / "outbox.json"
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    monitor.update_outbox(path, snapshot())
+    monitor.record_heartbeat(path, "monitor", 0, now=1000)
+    monitor.record_heartbeat(path, "relay", 0, now=1000)
+    binding = "a" * 64
+    delivery_evidence.enforce_selection(path, binding, initialize=True)
+    delivery_evidence.record(path, "https", 1000, binding=binding)
+    assert check(path)["status"] == "unavailable"
+    for other in ("b" * 64, binding):
+        result = inspect(
+            path,
+            max_monitor_age=60,
+            max_relay_age=60,
+            max_pending_age=90,
+            now=1000,
+            required_delivery_kind="https",
+            max_delivery_age=60,
+            delivery_binding=other,
+        )
+        assert result["receiver_selection"] == ("matched" if other == binding else "unavailable")
+        assert result["status"] == ("healthy" if other == binding else "unavailable")
+    with pytest.raises(ValueError, match="bound receipt"):
+        delivery_evidence.record(path, "local", 1001)
+    assert (
+        delivery_evidence.inspect(path, "https", 1001, 60, expected_binding=binding)["status"]
+        == "observed"
+    )
+
+
+def test_missing_receiver_selection_blocks_observation_and_automatic_repair(tmp_path):
+    from scripts import delivery_evidence
+
+    path = tmp_path / "outbox.json"
+    binding = "a" * 64
+    delivery_evidence.enforce_selection(path, binding, initialize=True)
+    delivery_evidence.record(path, "https", 1000, binding=binding)
+    selection = delivery_evidence.selection_path(path)
+    selection.unlink()
+    assert delivery_evidence.selected_receiver_status(path, binding) == "unavailable"
+    assert delivery_evidence.selected_receiver_status(path, None) == "unavailable"
+    assert (
+        delivery_evidence.inspect(path, "https", 1001, 60, expected_binding=binding)["status"]
+        == "unobserved"
+    )
+    with pytest.raises(ValueError, match="without durable receiver selection"):
+        delivery_evidence.enforce_selection(path, binding, initialize=True)
+    assert not selection.exists()
+
+
+def test_independent_escalation_preserves_incident_until_healthy(tmp_path, monkeypatch):
+    from scripts.relay_alerts import remote_event_bytes
+    from scripts.watch_operations import ESCALATION_CODE, publish_escalation
+
+    primary_dir, escalation_dir = tmp_path / "primary", tmp_path / "escalation"
+    primary_dir.mkdir(mode=0o700)
+    escalation_dir.mkdir(mode=0o700)
+    primary, escalation = primary_dir / "outbox.json", escalation_dir / "outbox.json"
+    monkeypatch.setattr(monitor.time, "time", lambda: 1000)
+    monitor.update_outbox(primary, snapshot("orders_overdue"))
+    original = primary.read_bytes()
+    publish_escalation(primary, escalation, {"status": "unavailable"})
+    opened = monitor.update_outbox(escalation)
+    assert len(opened) == 1 and opened[0]["code"] == ESCALATION_CODE
+    assert json.loads(remote_event_bytes(opened[0]))["severity"] == "critical"
+    publish_escalation(primary, escalation, {"status": "attention"})
+    assert monitor.update_outbox(escalation) == opened
+    publish_escalation(primary, escalation, {"status": "healthy"})
+    pending = monitor.update_outbox(escalation)
+    assert [event["transition"] for event in pending] == ["opened", "resolved"]
+    assert primary.read_bytes() == original
+    with pytest.raises(ValueError, match="separate private directory"):
+        publish_escalation(primary, primary, {"status": "unavailable"})
+    with pytest.raises(ValueError, match="alias selected evidence"):
+        publish_escalation(primary, escalation, {"status": "unavailable"}, protected=[escalation])
+
+
+def test_escalation_cannot_resolve_an_unrelated_outbox_or_alias_its_lock(tmp_path):
+    from scripts.watch_operations import publish_escalation
+
+    primary_dir, escalation_dir = tmp_path / "primary", tmp_path / "escalation"
+    primary_dir.mkdir(mode=0o700)
+    escalation_dir.mkdir(mode=0o700)
+    primary, escalation = primary_dir / "outbox.json", escalation_dir / "outbox.json"
+    monitor.update_outbox(escalation, snapshot("orders_overdue"))
+    before = escalation.read_bytes()
+    with pytest.raises(ValueError, match="unrelated alert codes"):
+        publish_escalation(primary, escalation, {"status": "healthy"})
+    assert escalation.read_bytes() == before
+    with pytest.raises(ValueError, match="alias selected evidence"):
+        publish_escalation(
+            primary,
+            escalation,
+            {"status": "unavailable"},
+            protected=[escalation.with_name(escalation.name + ".lock")],
+        )
+    assert escalation.read_bytes() == before

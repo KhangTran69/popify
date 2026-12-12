@@ -112,12 +112,18 @@ def run():
     )
     status, _, body = call(auditor, "/api/ops/status")
     assert status == 200 and "alerts" in json.loads(body)
-    assert (
-        call(
-            admin, "/operators/ci-staging-auditor", {"action": "revoke", "csrf_token": admin_token}
-        )[0]
-        == 303
-    )
+    change = {"action": "revoke", "csrf_token": admin_token}
+    target = "/operators/ci-staging-auditor"
+    assert call(admin, target, change, headers={"Accept": "application/json"})[0] == 409
+    assert call(auditor, "/api/ops/status")[0] == 200
+    status, _, body = call(admin, "/operators")
+    assert status == 200
+    row = re.search(
+        r'<form method="post" action="/operators/ci-staging-auditor">(.*?)</form>', body, re.S
+    ).group(1)
+    observed = re.search(r'name="observed_version" value="(\d+)"', row).group(1)
+    assert call(admin, target, {**change, "observed_version": observed})[0] == 303
+    assert call(admin, target, {**change, "observed_version": observed})[0] == 409
     assert call(auditor, "/api/ops/status")[0] == 401
     assert call(admin, "/logout", {"csrf_token": admin_token})[0] == 303
     assert call(admin, "/api/ops/status")[0] == 401

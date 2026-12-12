@@ -143,3 +143,52 @@ succeed. The check uses the unrounded measured delay; displayed values may be
 rounded. No new default is imposed on the fixed CI profiles and none of the
 original queue, acknowledgment, drain or mock-action gates change. A supplied
 bound does not establish that a fixture represents real merchant traffic.
+
+
+For a finalized operator-evidence evaluation, include
+`--require-finalized-operator-evidence` with both independently selected plan
+and export digest files. This mode rejects synthetic scope and unbound or
+unsealed input before releasing a report, and returns nonzero for incomplete
+or noncomparable observations. A valid report still does not establish
+merchant participation, independent ownership, accuracy, approved target or
+release authorization. Privacy suppression remains controlling, including
+suppressed error cells; obtain any necessary error review through the
+approved private process. Legacy descriptive analysis remains available.
+
+The observer now checks the selected plan and durable recording marker again
+after the interactive timing session, before saving its completed case.
+A changed plan or capture cannot silently finalize that observation; inspect
+the private state, preserve the original recording marker and mark the
+interrupted case missing using the originally selected plan. The seal checks
+the validated export against the exact canonical finalized capture, avoiding
+type-coercing equality. Do not repair or re-time a missing observation to
+obtain a complete report.
+
+When a stale support form conflicts with an already saved request, review the
+saved case before deliberately preparing a separate draft. Preparation preserves
+valid entered fields and assigns a replay-stable opaque key, but queues nothing.
+Only a subsequent explicit queue submission can create the new inquiry. Include
+this conflict/correction journey in the agreed error rubric and active handling
+observation protocol; do not infer an actual handling-time improvement from CI.
+
+### Selected measurement protocol
+
+For a new bound capture, the approved measurement method and error rubric may
+be selected as one exact, owner-only UTF-8 document (maximum 65,536 bytes).
+Keep the document in a separate approved private directory, with no customer
+or participant identifiers. Initialize with `--bind-plan --protocol-file`
+and the selected file path. Supply `--expected-protocol-file` on plan publication,
+recording, missing observations, export, sealing and evaluation. The capture
+and preregistration bind the exact bytes; changing even a document with the
+same numeric revisions blocks the operation, including finalization of a
+running observation. Resolve an interrupted observation as missing using the
+original approved protocol; never retime it.
+
+For strict finalized evaluation add `--require-selected-protocol` to
+`--require-finalized-operator-evidence` and supply all three independently
+selected files (plan, export digest and protocol). Legacy descriptive captures
+remain readable through the existing modes but cannot satisfy the new selected
+protocol mode. The report discloses only whether the protocol matched, never
+its text or digest. This comparison does not establish independent custody,
+participant uniqueness, actual consent, error assessment quality or an
+approved M9/M12 decision. Actual protocol and scope approval are still required.

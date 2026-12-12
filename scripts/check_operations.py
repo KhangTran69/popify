@@ -23,6 +23,7 @@ from app.db import SessionLocal, configure_monitor_transaction
 from app.operations import operational_snapshot
 from scripts.archive_custody import fingerprint, validate_json_depth
 from scripts.audit_health import read_status as read_audit_health
+from scripts.local_evidence import read_bounded
 from scripts.recovery_health import read_status
 from scripts.recovery_objectives import RPO_LIMIT_SECONDS
 from scripts.recovery_retention import read_health as read_retention_health
@@ -168,6 +169,7 @@ def private_directory(path):
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
         raise ValueError("Use an existing owner-only state directory")
+    return info
 
 
 def private_regular(fd, *, single_link=False):
@@ -200,11 +202,18 @@ def read_private_bytes(fd, maximum, *, single_link=True):
 STATE_LOCK_WAIT_SECONDS = 2
 
 
+class MonitorLockBusy(ValueError):
+    """A valid state lock is held by another operation."""
+
+
 @contextmanager
-def exclusive_file_lock(lock_path, *, wait_seconds):
-    private_directory(lock_path.parent)
+def exclusive_file_lock(lock_path, *, wait_seconds, create=True):
+    parent = private_directory(lock_path.parent)
     # Nonblocking open prevents a planted FIFO from hanging the scheduler.
-    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    if create:
+        flags |= os.O_CREAT
+    lock_fd = os.open(lock_path, flags, 0o600)
     try:
         # Inspect the descriptor before creating a seekable text stream.
         private_regular(lock_fd, single_link=True)
@@ -216,12 +225,16 @@ def exclusive_file_lock(lock_path, *, wait_seconds):
             except BlockingIOError:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise ValueError("Monitor lock is busy") from None
+                    raise MonitorLockBusy("Monitor lock is busy") from None
                 time.sleep(min(0.05, remaining))
         current = private_regular(lock_fd, single_link=True)
         named = lock_path.lstat()
-        if (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino):
-            raise ValueError("Monitor lock changed while acquiring")
+        named_parent = private_directory(lock_path.parent)
+        if (current.st_dev, current.st_ino) != (named.st_dev, named.st_ino) or (
+            parent.st_dev,
+            parent.st_ino,
+        ) != (named_parent.st_dev, named_parent.st_ino):
+            raise ValueError("Monitor lock or directory changed while acquiring")
         yield
     finally:
         os.close(lock_fd)
@@ -234,16 +247,15 @@ def locked_state(path):
         path.with_name(path.name + ".lock"), wait_seconds=STATE_LOCK_WAIT_SECONDS
     ):
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            path.lstat()
         except FileNotFoundError:
             previous = None
         else:
-            try:
-                previous = strict_json_loads(read_private_bytes(fd, 512_000))
-                if previous is None:
-                    raise ValueError("Invalid monitor state file")
-            finally:
-                os.close(fd)
+            # Missing after the initial lookup is corruption/substitution,
+            # not permission to initialize an empty outbox or retry record.
+            previous = read_bounded(path, 512_000, strict_json_loads, private=True)
+            if previous is None:
+                raise ValueError("Invalid monitor state file")
         yield path, previous
 
 
@@ -334,7 +346,13 @@ def validate_outbox(data):
 
 
 def update_outbox(
-    path, snapshot=None, repeat_seconds=900, *, acknowledge=None, expected_event=None
+    path,
+    snapshot=None,
+    repeat_seconds=900,
+    *,
+    acknowledge=None,
+    expected_event=None,
+    allowed_codes=None,
 ):
     """Atomically persist alert transitions before exposing them to a relay.
 
@@ -354,6 +372,11 @@ def update_outbox(
         data = {"version": 1, "state": {}, "pending": []} if previous is None else previous
         validate_outbox(data)
         state, pending = data["state"], data["pending"]
+        if allowed_codes is not None:
+            existing_codes = set(state) | {event["code"] for event in pending}
+            incoming_codes = {item["code"] for item in snapshot["alerts"]} if snapshot else set()
+            if not (existing_codes | incoming_codes) <= set(allowed_codes):
+                raise ValueError("Outbox contains unrelated alert codes")
         if acknowledge is not None:
             if expected_event is not None:
                 matches = [event for event in pending if event["event_id"] == acknowledge]
@@ -388,6 +411,28 @@ def update_outbox(
             validate_outbox(next_state)
             atomic_write(state_path, next_state)
         return pending
+
+
+def manual_acknowledge(path, event_id):
+    """Retain legacy manual delivery only for an unbound outbox.
+
+    A selected receiver or its durable retry must be resolved through the
+    matching relay. Take the same lock as the relay so selection cannot race
+    the ID-only acknowledgement.
+    """
+    from scripts.delivery_evidence import enforce_selection
+    from scripts.relay_alerts import require_retry_receiver, retry_record
+
+    path = Path(path)
+    with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        enforce_selection(path, None)
+        pending = update_outbox(path)
+        with locked_state(path.with_name(path.name + ".retry.json")) as (_, previous):
+            retry = retry_record(previous)
+        for event in pending:
+            if event["event_id"] == event_id:
+                require_retry_receiver(retry, event, None)
+        return update_outbox(path, acknowledge=event_id)
 
 
 def handoff_summary(pending, now, max_unacknowledged_seconds):
@@ -544,7 +589,7 @@ def main(argv=None):
         ):
             parser.error("--ack-event requires --outbox-file and a valid event ID")
         try:
-            pending = update_outbox(args.outbox_file, acknowledge=args.ack_event)
+            pending = manual_acknowledge(args.outbox_file, args.ack_event)
         except (OSError, ValueError):
             print(
                 json.dumps(
@@ -664,7 +709,11 @@ def add_recovery_health(
             "Suspend retention and key retirement; verify a separate recovery set.",
         )
     if result["rehearsal"] != "passed" or (
-        require_measured_rehearsal and result.get("rehearsal_scope") != "operator_supplied"
+        require_measured_rehearsal
+        and (
+            result.get("rehearsal_scope") != "operator_supplied"
+            or result.get("rehearsal_valid_until_epoch") is None
+        )
     ):
         add_operational_alert(
             snapshot,
@@ -774,7 +823,11 @@ def add_stack_health(
         ("operator_supplied", "synthetic") if allow_synthetic else ("operator_supplied",)
     )
     if result["rehearsal"] != "passed" or (
-        require_measured_rehearsal and result.get("rehearsal_scope") not in measured_scopes
+        require_measured_rehearsal
+        and (
+            result.get("rehearsal_scope") not in measured_scopes
+            or result.get("rehearsal_valid_until_epoch") is None
+        )
     ):
         add_operational_alert(
             snapshot,

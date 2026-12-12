@@ -7,6 +7,7 @@
       <input type="hidden" name="csrf_token" value="{{ csrf }}">
       <input type="hidden" name="request_key" value="{{ request_key }}">
       <h2>Inquiry details</h2>
+      {% if separate_prepared %}<section class="notice" aria-labelledby="separate-prepared"><h3 id="separate-prepared" tabindex="-1" data-focus-on-load>Separate inquiry prepared</h3><p>Nothing has been queued. Review the details and queue only if this is a separate customer request.</p></section>{% endif %}
       {% if errors %}
       <div class="notice error" aria-labelledby="inquiry-errors">
         <h3 id="inquiry-errors" tabindex="-1" data-focus-on-load>Check your inquiry</h3>
@@ -14,7 +15,7 @@
           {% for field, label, control in [('order_ref', 'Order reference', 'order'), ('email', 'Customer email', 'email'), ('message', 'Customer message', 'message')] %}
           {% if field in errors %}<li><a href="#{{ control }}">{{ label }}: {{ errors[field] }}</a></li>{% endif %}
           {% endfor %}
-          {% if errors.request_key %}<li>{{ errors.request_key }} <a href="/support">Open a blank inquiry</a> to deliberately start a separate request.</li>{% endif %}
+          {% if errors.request_key %}<li>{{ errors.request_key }} {% if conflict_case_id %}<a href="/cases/{{ conflict_case_id }}">Review the saved inquiry</a> before preparing a separate request. The existing inquiry will not be changed. {% endif %}<a href="/support">Open a blank inquiry</a> to discard this draft.</li>{% endif %}
         </ul>
       </div>
       {% endif %}
@@ -28,7 +29,8 @@
       <label for="message">Customer message</label>
       <textarea id="message" name="message" required maxlength="5000" placeholder="What does the customer need help with?" {% if errors.message %}aria-invalid="true" aria-describedby="message-error"{% endif %}>{{ values.get('message', '') }}</textarea>
       {% if errors.message %}<p class="field-help" id="message-error">{{ errors.message }}</p>{% endif %}
-      {% if request_key %}<button class="submit">Queue inquiry →</button>{% endif %}
+      {% if request_key %}<button class="submit" name="intent" value="queue">Queue inquiry →</button>{% endif %}
+      {% if conflict_case_id %}<button class="secondary" name="intent" value="prepare_separate">Prepare separate inquiry</button><p class="field-help">This preserves the entered fields in a new draft without saving a case.</p>{% endif %}
     </form>
     <aside class="box guidance"><div class="eyebrow">WHAT HAPPENS NEXT</div><ol><li><strong>Match the order</strong><p>Find the record using the supplied reference and email.</p></li><li><strong>Prepare a grounded draft</strong><p>n8n picks up the inquiry on its next scheduled run. Missing facts and uncertainty are flagged.</p></li><li><strong>Review before action</strong><p>A reviewer or administrator approves or rejects the proposal. Approved actions are simulated and audited.</p></li></ol></aside>
   </div>

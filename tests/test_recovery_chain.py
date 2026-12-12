@@ -407,18 +407,23 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
         stack_recovery, "check_key_usability", lambda *args, **kwargs: seen.append("postgres")
     )
 
+    fingerprint = b"B" * 40
+    recipient_status = b"[GNUPG:] DECRYPTION_KEY " + fingerprint + b" " + fingerprint
+    recipient_status += b" u\n[GNUPG:] DECRYPTION_OKAY\n"
+
     def decrypt(args, **kwargs):
         assert args[0] == "gpg"
         assert kwargs["stdout"] is subprocess.DEVNULL
-        assert kwargs["stderr"] is subprocess.DEVNULL
-        assert kwargs["check"] is True and kwargs["timeout"] > 0
+        assert kwargs["stderr"] is subprocess.PIPE
+        assert args[args.index("--status-fd") + 1] == "2"
+        assert kwargs["check"] is False and kwargs["timeout"] > 0
         part = ("n8n", "configuration")[len(seen) - 1]
         assert (
             os.fstat(kwargs["stdin"].fileno()).st_ino
             == (stack / part / "rotated.gpg").stat().st_ino
         )
         seen.append(part)
-        return subprocess.CompletedProcess(args, 0)
+        return subprocess.CompletedProcess(args, 0, stderr=recipient_status)
 
     monkeypatch.setattr(stack_recovery.subprocess, "run", decrypt)
     assert stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=30) == {
@@ -465,7 +470,7 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
 
     def changing_ciphertext(args, **kwargs):
         private_write(stack / "n8n" / "rotated.gpg", b"modified during decryption")
-        return subprocess.CompletedProcess(args, 0)
+        return subprocess.CompletedProcess(args, 0, stderr=recipient_status)
 
     monkeypatch.setattr(stack_recovery.subprocess, "run", changing_ciphertext)
     with pytest.raises(ValueError, match="changed during key verification"):
@@ -636,3 +641,46 @@ def test_postgres_key_check_rejects_transient_ciphertext_replacement(tmp_path, m
         recovery_health.check_key_usability(root, catalog, digest, keyring)
     assert not calls
     assert verify_set(root, digest) == catalog
+
+
+def test_mutable_recovery_metadata_refuses_substitution_during_parse(tmp_path, monkeypatch):
+    from scripts import recovery_chain
+
+    path = tmp_path / "status.json"
+    private_write(path, b'{"version":1}')
+    original = recovery_chain.unique_json
+
+    def substitute(raw):
+        replacement = tmp_path / "replacement"
+        private_write(replacement, raw)
+        replacement.replace(path)
+        return original(raw)
+
+    monkeypatch.setattr(recovery_chain, "unique_json", substitute)
+    with pytest.raises(ValueError, match="changed"):
+        recovery_chain.load_private(path, 4096, single_link=True)
+    monkeypatch.setattr(recovery_chain, "unique_json", original)
+    assert recovery_chain.load_private(path, 4096, single_link=True) == {"version": 1}
+
+
+def test_retention_inventory_requires_single_link_private_custody(tmp_path):
+    import os
+
+    root, remote, digest = fixture_sets(tmp_path)
+    path = tmp_path / "inventory.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "sets": [
+                    {"id": "base", "catalog_sha256": digest, "copies": [str(root), str(remote)]}
+                ],
+            }
+        )
+    )
+    path.chmod(0o600)
+    os.link(path, tmp_path / "alias")
+    with pytest.raises(ValueError, match="one filesystem link"):
+        retention.read_inventory(path)
+    (tmp_path / "alias").unlink()
+    assert len(retention.read_inventory(path)) == 1

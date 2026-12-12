@@ -152,8 +152,10 @@ jobs:
         run: |
           cp .env.example .env
           sed -i 's/^SHOPIFY_WEBHOOK_SECRET=$/SHOPIFY_WEBHOOK_SECRET=synthetic-ci-scheduled-intake-only/' .env
+      - name: Acquire disposable stack images
+        run: python3 -m scripts.ci_images postgres:16-alpine n8nio/n8n:2.44.6 nginx:1.28-alpine
       - name: Start PostgreSQL, FastAPI, and n8n
-        run: docker compose up --build --detach --wait --wait-timeout 240
+        run: docker compose up --pull never --build --detach --wait --wait-timeout 240
       - name: Run the real local workflow walkthrough
         run: python -m scripts.verify demo
       # Pause scheduled consumers so the targeted sequential benchmark owns its queue.
@@ -242,11 +244,14 @@ jobs:
         run: |
           cp .env.example .env
           sed -i 's/^SHOPIFY_WEBHOOK_SECRET=$/SHOPIFY_WEBHOOK_SECRET=synthetic-ci-scheduled-intake-only/' .env
+      - name: Acquire disposable workload images
+        run: python3 -m scripts.ci_images postgres:16-alpine n8nio/n8n:2.44.6
       - name: Start actual scheduled n8n workers
         env:
           N8N_DISPATCH_ENABLED: ${{ matrix.profile == 'sustained-dispatch' && 'true' || 'false' }}
-        run: docker compose up --build --detach --wait --wait-timeout 240
+        run: docker compose up --pull never --build --detach --wait --wait-timeout 240
       - name: Measure real scheduled order and support queue latency
+        id: workload
         run: |
           set -o pipefail
           if [ "${{ matrix.profile }}" = sustained-dispatch ]; then
@@ -262,17 +267,58 @@ jobs:
           else
             docker compose exec -T api python -m scripts.verify_scheduled_workload --confirm-disposable --profile ${{ matrix.profile }} | tee scheduled-workload.log
           fi
+      - name: Preserve identifier-free signed receipt timing evidence
+        if: always()
+        env:
+          WORKLOAD_OUTCOME: ${{ steps.workload.outcome }}
+        run: |
+          set -o pipefail
+          args=()
+          if [ "$WORKLOAD_OUTCOME" = success ]; then
+            args+=(--workload-report scheduled-workload.log)
+          fi
+          docker compose logs --no-color --no-log-prefix api 2>&1 | python3 -m scripts.collect_webhook_timing "${args[@]}" > webhook-timing.json
+      - name: Bind successful workload evidence to the checked-out revision
+        run: python3 -m scripts.workload_evidence publish --profile "${{ matrix.profile }}"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: scheduled-workload-${{ matrix.profile }}
-          path: scheduled-workload.log
+          path: |
+            scheduled-workload.log
+            webhook-timing.json
+            workload-evidence.json
           if-no-files-found: ignore
       - name: Clean disposable scheduled stack
         if: always()
         run: |
           docker compose logs --no-color --tail=80 || true
           docker compose down --volumes --remove-orphans
+
+  cold-receipt-startup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      N8N_DISPATCH_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure disposable signed-intake fixture
+        run: |
+          cp .env.example .env
+          sed -i 's/^SHOPIFY_WEBHOOK_SECRET=$/SHOPIFY_WEBHOOK_SECRET=synthetic-ci-scheduled-intake-only/' .env
+      - name: Acquire disposable database image
+        run: python3 -m scripts.ci_images postgres:16-alpine
+      - name: Exercise first signed receipt across six fresh API processes
+        run: python3 -m scripts.verify_cold_receipts --confirm-disposable
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cold-receipts
+          path: cold-receipts.json
+          if-no-files-found: error
+      - name: Remove disposable cold-start stack
+        if: always()
+        run: docker compose -p popify-cold-start-ci down --volumes --remove-orphans
 
   browser-accessibility:
     # Playwright 1.51 is supported on Ubuntu 24.04, not the latest 26.04 runner.
@@ -323,8 +369,10 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/popify-tls"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$RUNNER_TEMP/popify-tls/tls.key" -out "$RUNNER_TEMP/popify-tls/tls.crt" >/dev/null 2>&1
           echo "POPIFY_STAGING_TLS_DIR=$RUNNER_TEMP/popify-tls" >> "$GITHUB_ENV"
+      - name: Acquire disposable staging images
+        run: python3 -m scripts.ci_images postgres:16-alpine n8nio/n8n:2.44.6 nginx:1.28-alpine
       - name: Start private mock-only staging
-        run: docker compose -f docker-compose.yml -f deploy/staging.compose.yml up --build --detach --wait --wait-timeout 240
+        run: docker compose -f docker-compose.yml -f deploy/staging.compose.yml up --pull never --build --detach --wait --wait-timeout 240
       - name: Verify no API, n8n or database host ports
         run: |
           for service in api n8n db; do

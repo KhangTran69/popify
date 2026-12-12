@@ -42,11 +42,43 @@ def normalize_order(payload, shop="demo.myshopify.com"):
     }
 
 
+# Compare only business facts explicitly supplied by the tied receipt. A
+# partial update omitting a field is not evidence of a conflicting value.
+SOURCE_FACT_FIELDS = {
+    "order_number": ("name", "order_number"),
+    "email": ("email",),
+    "currency": ("currency",),
+    "total": ("total_price", "total"),
+    "fulfillment_status": ("fulfillment_status",),
+    "financial_status": ("financial_status",),
+    "created_at": ("created_at",),
+}
+
+
+def equal_timestamp_differences(order, data, payload):
+    differences = []
+    for field, keys in SOURCE_FACT_FIELDS.items():
+        if not any(key in payload for key in keys):
+            continue
+        saved = getattr(order, field)
+        incoming = data[field]
+        if field == "created_at":
+            if not payload.get("created_at"):
+                continue
+            saved = as_utc(saved)
+        if saved != incoming:
+            differences.append(field)
+    return differences
+
+
 def process_delivery(db: Session, delivery_id: int):
     bound_worker_lock_wait(db)
     delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if not delivery or delivery.status == "processed":
         return {"status": "duplicate"}
+    if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:
+        # Keep the original receipt, state and attempts intact for authorized review.
+        return {"status": "scope_blocked"}
     if delivery.status == "exhausted":
         return {"status": "exhausted"}
     if delivery.next_attempt_at and as_utc(delivery.next_attempt_at) > utcnow():
@@ -114,6 +146,23 @@ def process_delivery(db: Session, delivery_id: int):
                     details={"webhook_id": delivery.webhook_id},
                     correlation_id=delivery.webhook_id,
                 )
+                if data["source_updated_at"] == as_utc(order.source_updated_at):
+                    differences = equal_timestamp_differences(order, data, delivery.payload)
+                    if differences:
+                        # Preserve the existing ordering and processing semantics.
+                        # Record field names, never the disputed customer values.
+                        for entity_type, entity_id in (
+                            ("order", order.id),
+                            ("delivery", delivery.id),
+                        ):
+                            audit(
+                                db,
+                                entity_type,
+                                entity_id,
+                                "source_timestamp_conflict",
+                                details={"differing_fields": differences},
+                                correlation_id=delivery.webhook_id,
+                            )
         else:
             order = Order(**data)
             db.add(order)

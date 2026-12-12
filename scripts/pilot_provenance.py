@@ -9,6 +9,7 @@ from scripts.local_evidence import read_private_bytes
 
 MAX_PLAN_BYTES = 16_384
 MAX_SEAL_BYTES = 256
+MAX_PROTOCOL_BYTES = 65_536
 
 
 def valid_binding(value):
@@ -19,15 +20,44 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
 
 
+def protocol_digest(path):
+    """Bind the exact selected, private measurement/rubric document bytes."""
+    raw = read_private_bytes(path, MAX_PROTOCOL_BYTES)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("Measurement protocol must be bounded UTF-8 text") from None
+    if not text.strip() or "\0" in text:
+        raise ValueError("Measurement protocol must be nonempty UTF-8 text")
+    return hashlib.sha256(b"popify-pilot-protocol-v1\0" + raw).hexdigest()
+
+
+def verify_protocol(evidence, path):
+    expected = evidence.get("protocol_digest")
+    if expected is None:
+        if path is not None:
+            raise ValueError("Legacy session evidence has no selected protocol binding")
+        return False
+    if not valid_binding(expected) or path is None:
+        raise ValueError("Protocol-bound evidence requires its selected measurement document")
+    if not hmac.compare_digest(expected, protocol_digest(path)):
+        raise ValueError("Measurement protocol differs from the selected document")
+    return True
+
+
 def plan_for(evidence):
     """Project validated session evidence to its immutable preregistration fields."""
     binding = evidence.get("capture_binding")
     if not valid_binding(binding) or "sessions" not in evidence:
         raise ValueError("A bound session capture is required")
+    protocol = evidence.get("protocol_digest")
+    if protocol is not None and not valid_binding(protocol):
+        raise ValueError("Invalid measurement protocol binding")
     return {
-        "version": 1,
+        "version": 2 if protocol is not None else 1,
         "capture_binding": binding,
         "scope": evidence["scope"],
+        **({"protocol_digest": protocol} if protocol is not None else {}),
         **{
             name: evidence[name]
             for name in ("target_percent", "minimum_reportable_cases")

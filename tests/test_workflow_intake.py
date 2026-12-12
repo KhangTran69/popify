@@ -687,3 +687,157 @@ def test_delivery_failure_logs_do_not_export_caller_identifier(caplog):
         assert evidence.correlation_id == marker
     assert "delivery_processing_failed" in caplog.text
     assert marker not in caplog.text
+
+
+def test_new_signed_receipt_logs_complete_bounded_phase_timings(monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    logs = []
+    monkeypatch.setattr(main.log, "info", lambda message: logs.append(json.loads(message)))
+    raw = json.dumps({"id": "synthetic-phase-id", "name": "#private-phase-name"}).encode()
+    headers = {
+        "X-Shopify-Hmac-SHA256": sig(raw),
+        "X-Shopify-Webhook-Id": "private-phase-delivery",
+        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+    }
+    response = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+    assert response.status_code == 202
+    assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 200
+    requests = [item for item in logs if item.get("event") == "http_request"]
+    assert len(requests) == 2
+    phases = requests[0]["webhook_phases_ms"]
+    assert set(phases) == {
+        "admission_and_body",
+        "dependency_and_worker_wait",
+        "signature_and_validation",
+        "connection_and_replay_lookup",
+        "delivery_insert",
+        "audit_and_commit",
+        "response_headers",
+    }
+    assert all(value >= 0 for value in phases.values())
+    assert abs(sum(phases.values()) - requests[0]["duration_ms"]) <= 1
+    assert "webhook_phases_ms" not in requests[1]
+    encoded = json.dumps(requests)
+    assert "private-phase" not in encoded and "synthetic-phase-id" not in encoded
+
+
+def test_equal_source_timestamp_conflict_preserves_order_and_safe_evidence(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    original = {
+        "id": "synthetic-tied-order",
+        "name": "#TIED",
+        "email": "original@example.test",
+        "total_price": "12.00",
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+
+    def send(payload, key):
+        raw = json.dumps(payload).encode()
+        response = client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": sig(raw),
+                "X-Shopify-Webhook-Id": key,
+                "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                "X-Shopify-Topic": "orders/updated",
+            },
+        )
+        assert response.status_code == 202
+        delivery_id = response.json()["delivery_id"]
+        with TestingSession() as db:
+            assert process_delivery(db, delivery_id)["status"] == "processed"
+        return delivery_id
+
+    send(original, "tied-original")
+    # Equal instant, different offset and omitted facts are not conflicts.
+    send(
+        {"id": original["id"], "updated_at": "2026-01-01T08:00:00+08:00"},
+        "tied-partial",
+    )
+    send({**original, "updated_at": "2025-12-31T23:59:59Z"}, "older")
+    conflict_id = send(
+        {**original, "email": "changed@example.test", "total_price": "99.00"},
+        "tied-conflict",
+    )
+    with TestingSession() as db:
+        order = db.scalar(select(Order))
+        assert order.email == original["email"] and order.total == "12.00"
+        order_id = order.id
+        assert db.get(Delivery, conflict_id).status == "processed"
+        events = list(db.scalars(select(Audit).where(Audit.event == "source_timestamp_conflict")))
+        assert {(event.entity_type, event.entity_id) for event in events} == {
+            ("order", order_id),
+            ("delivery", conflict_id),
+        }
+        assert all(event.details == {"differing_fields": ["email", "total"]} for event in events)
+        assert db.scalar(select(func.count()).where(Audit.event == "stale_event_ignored")) == 3
+        assert db.scalar(select(Approval)) is None
+        assert process_delivery(db, conflict_id)["status"] == "duplicate"
+    denied = client.get("/queues/deliveries?status=source_conflict", follow_redirects=False)
+    assert denied.status_code in (302, 303, 401)
+    sign_in()
+    dashboard = client.get("/")
+    assert "1 receipts with recorded source timestamp conflicts" in dashboard.text
+    filtered = client.get("/queues/deliveries?status=source_conflict")
+    assert filtered.status_code == 200
+    assert "1 matching records" in filtered.text
+    assert "tied-conflict" in filtered.text
+    assert "tied-partial" not in filtered.text
+    assert "Historical evidence" in dashboard.text
+    assert "not proof that a conflict remains unresolved" in filtered.text
+    assert "changed@example.test" not in filtered.text
+    no_match = client.get("/queues/deliveries?status=source_conflict&q=tied-partial")
+    assert "0 matching records" in no_match.text
+    detail = client.get(
+        f"/deliveries/{conflict_id}?from_queue=deliveries&status=source_conflict&page=1"
+    )
+    assert "/queues/deliveries?status=source_conflict" in detail.text
+    for path in (f"/orders/{order_id}", f"/deliveries/{conflict_id}"):
+        page = client.get(path)
+        assert page.status_code == 200
+        assert "Conflicting facts at the same source timestamp" in page.text
+        assert "did not overwrite the saved order" in page.text
+    # A genuinely newer signed event still updates the saved order.
+    send({**original, "total_price": "22.00", "updated_at": "2026-01-02T00:00:00Z"}, "newer")
+    with TestingSession() as db:
+        assert db.get(Order, order_id).total == "22.00"
+        assert (
+            db.scalar(select(func.count()).where(Audit.event == "source_timestamp_conflict")) == 2
+        )
+    assert "1 matching records" in client.get("/queues/deliveries?status=source_conflict").text
+
+
+def test_selected_store_change_blocks_old_queued_receipt_without_mutation(monkeypatch):
+    from app.operations import operational_snapshot
+    from app.workers import process_next_delivery
+
+    monkeypatch.setattr(settings, "shopify_store_domain", "selected.myshopify.com")
+    with TestingSession() as db:
+        old = Delivery(
+            webhook_id="old-store-receipt",
+            topic="orders/create",
+            shop_domain="previous.myshopify.com",
+            payload={"id": "old", "created_at": "2026-01-01T00:00:00Z"},
+        )
+        current = Delivery(
+            webhook_id="selected-store-receipt",
+            topic="orders/create",
+            shop_domain="selected.myshopify.com",
+            payload={"id": "current", "created_at": "2026-01-01T00:00:00Z"},
+        )
+        db.add_all([old, current])
+        db.commit()
+        assert process_delivery(db, old.id) == {"status": "scope_blocked"}
+        assert old.status == "received" and old.attempts == 0
+        assert process_next_delivery(db)["status"] == "processed"
+        assert process_next_delivery(db)["status"] == "idle"
+        assert db.scalar(select(func.count()).select_from(Order)) == 1
+        snapshot = operational_snapshot(db)
+        assert "selected_store_scope_conflict" in {alert["code"] for alert in snapshot["alerts"]}
+        assert "previous.myshopify.com" not in json.dumps(snapshot)
+        monkeypatch.setattr(settings, "shopify_store_domain", "")
+        assert "selected_store_scope_conflict" in operational_snapshot(db)["preserve_codes"]
