@@ -163,3 +163,10 @@ interrupted case missing using the originally selected plan. The seal checks
 the validated export against the exact canonical finalized capture, avoiding
 type-coercing equality. Do not repair or re-time a missing observation to
 obtain a complete report.
+
+When a stale support form conflicts with an already saved request, review the
+saved case before deliberately preparing a separate draft. Preparation preserves
+valid entered fields and assigns a replay-stable opaque key, but queues nothing.
+Only a subsequent explicit queue submission can create the new inquiry. Include
+this conflict/correction journey in the agreed error rubric and active handling
+observation protocol; do not infer an actual handling-time improvement from CI.
