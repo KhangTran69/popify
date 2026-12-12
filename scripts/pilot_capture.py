@@ -279,9 +279,7 @@ def record_case(
         save_state(root, state)
 
 
-def mark_missing(
-    root, category, phase, error=None, *, expected_plan=None, expected_protocol=None
-):
+def mark_missing(root, category, phase, error=None, *, expected_plan=None, expected_protocol=None):
     root = Path(root)
     if error is not None and type(error) is not bool:
         raise ValueError("Invalid error assessment")
