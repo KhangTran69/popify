@@ -4,11 +4,12 @@
   <div class="headline"><div><div class="eyebrow">ADMINISTRATION / IDENTITY</div><h1>Operator accounts</h1>
     <p class="sub">Review access and revoke sessions. New accounts and password resets are provisioned through the trusted deployment terminal.</p></div></div>
   {% if error %}<section class="notice error" aria-labelledby="account-error"><h2 id="account-error" tabindex="-1" data-focus-on-load>Account change not saved</h2><p>{{ error }}</p><a href="#account-list">Review current accounts</a></section>{% endif %}
+  {% if changed %}<section class="notice" aria-labelledby="account-saved"><h2 id="account-saved" tabindex="-1" data-focus-on-load>Account change saved</h2><p>Existing sessions for the affected account were revoked. Review the current account list before making another change.</p><a href="#account-list">Review current accounts</a></section>{% endif %}
   <section class="panel">
     <div id="account-list" class="table-scroll" role="region" aria-label="Managed operator accounts" tabindex="0"><table><caption class="field-help">Managed single-store operators</caption>
       <thead><tr><th scope="col">Operator</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col">Active sessions</th><th scope="col">Actions</th></tr></thead>
       <tbody>{% for row in operators %}<tr>
-        <td>{{ row.username }}{% if row.username == actor %} (you){% endif %}</td>
+        <th scope="row">{{ row.username }}{% if row.username == actor %} (you){% endif %}</th>
         <td>{{ row.role }}</td><td>{{ 'Enabled' if row.active else 'Disabled' }}</td><td>{{ row.active_sessions }}</td>
         <td>{% if row.username != actor %}
           <form method="post" action="/operators/{{ row.username }}">
@@ -17,9 +18,9 @@
             <input type="hidden" name="page" value="{{ page }}">
             <label for="role-{{ row.id }}">Role for {{ row.username }}</label>
             <select id="role-{{ row.id }}" name="role">{% for role in roles %}<option value="{{ role }}" {% if role == row.role %}selected{% endif %}>{{ role }}</option>{% endfor %}</select>
-            <button class="secondary" name="action" value="role">Change role</button>
-            <button class="secondary" name="action" value="{{ 'disable' if row.active else 'enable' }}">{{ 'Disable access' if row.active else 'Enable access' }}</button>
-            <button class="secondary" name="action" value="revoke">Revoke sessions</button>
+            <button class="secondary" name="action" value="role" aria-label="Change role for {{ row.username }}">Change role</button>
+            <button class="secondary" name="action" value="{{ 'disable' if row.active else 'enable' }}" aria-label="{{ 'Disable access' if row.active else 'Enable access' }} for {{ row.username }}">{{ 'Disable access' if row.active else 'Enable access' }}</button>
+            <button class="secondary" name="action" value="revoke" aria-label="Revoke sessions for {{ row.username }}">Revoke sessions</button>
           </form>
         {% else %}<p>Another administrator must change this account.</p>{% endif %}</td>
       </tr>{% else %}<tr><td colspan="5">No operator accounts on this page.</td></tr>{% endfor %}</tbody>
