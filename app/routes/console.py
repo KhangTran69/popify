@@ -75,6 +75,18 @@ from app.templating import templates
 router = APIRouter()
 
 
+def delivery_source_conflict():
+    return (
+        select(Audit.id)
+        .where(
+            Audit.entity_type == "delivery",
+            Audit.entity_id == Delivery.id,
+            Audit.event == "source_timestamp_conflict",
+        )
+        .exists()
+    )
+
+
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(get_db)):
     def count(model, *conditions):
@@ -85,6 +97,7 @@ def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(g
     counts = {
         "orders": count(Order),
         "duplicates": count(Audit, Audit.event == "duplicate_delivery_ignored"),
+        "source_conflicts": count(Delivery, delivery_source_conflict()),
         "exceptions": count(Approval, Approval.kind == "exception", Approval.status == "pending"),
         "approvals": count(Approval, Approval.status == "pending"),
         "success": db.scalar(
@@ -325,7 +338,16 @@ def queue_page(
             Delivery,
             Delivery.status,
             [Delivery.webhook_id, Delivery.error],
-            ["received", "processed", "failed", "exhausted", "recovery", "scheduled", "eligible"],
+            [
+                "received",
+                "processed",
+                "failed",
+                "exhausted",
+                "recovery",
+                "scheduled",
+                "eligible",
+                "source_conflict",
+            ],
         ),
     }
     if section not in configs:
@@ -367,6 +389,8 @@ def queue_page(
             )
         else:
             conditions.append(recovery_view.c.raw_state == status)
+    elif status == "source_conflict" and section == "deliveries":
+        conditions.append(delivery_source_conflict())
     elif status == "recovery" and section in ("cases", "deliveries"):
         conditions.append(
             or_(
