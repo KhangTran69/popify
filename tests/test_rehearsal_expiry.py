@@ -117,6 +117,7 @@ def test_recovery_witness_with_extra_link_cannot_report_pass(tmp_path):
 def test_bound_receiver_observation_needs_expected_receiver(tmp_path):
     path = tmp_path / "outbox"
     binding = "a" * 64
+    delivery_evidence.enforce_selection(path, binding, initialize=True)
     delivery_evidence.record(path, "https", 1000, binding=binding)
     assert delivery_evidence.inspect(path, "https", 1000, 60)["status"] == "unobserved"
     assert (

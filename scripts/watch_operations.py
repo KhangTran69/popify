@@ -194,9 +194,7 @@ def publish_escalation(primary, escalation, result, *, repeat_seconds=900, prote
         )
     elif status == "attention":
         snapshot["preserve_codes"] = [ESCALATION_CODE]
-    pending = update_outbox(
-        escalation, snapshot, repeat_seconds, allowed_codes={ESCALATION_CODE}
-    )
+    pending = update_outbox(escalation, snapshot, repeat_seconds, allowed_codes={ESCALATION_CODE})
     return {"pending_count": len(pending), "status": snapshot["status"]}
 
 
@@ -312,9 +310,7 @@ def main(argv=None):
         )
         if args.escalation_outbox_file:
             protected = [
-                path
-                for path in (*binding_files, *policy_files, args.history_file)
-                if path
+                path for path in (*binding_files, *policy_files, args.history_file) if path
             ]
             result["escalation"] = publish_escalation(
                 args.outbox_file,
