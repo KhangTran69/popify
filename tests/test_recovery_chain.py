@@ -407,18 +407,23 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
         stack_recovery, "check_key_usability", lambda *args, **kwargs: seen.append("postgres")
     )
 
+    fingerprint = b"B" * 40
+    recipient_status = b"[GNUPG:] DECRYPTION_KEY " + fingerprint + b" " + fingerprint
+    recipient_status += b" u\n[GNUPG:] DECRYPTION_OKAY\n"
+
     def decrypt(args, **kwargs):
         assert args[0] == "gpg"
         assert kwargs["stdout"] is subprocess.DEVNULL
-        assert kwargs["stderr"] is subprocess.DEVNULL
-        assert kwargs["check"] is True and kwargs["timeout"] > 0
+        assert kwargs["stderr"] is subprocess.PIPE
+        assert args[args.index("--status-fd") + 1] == "2"
+        assert kwargs["check"] is False and kwargs["timeout"] > 0
         part = ("n8n", "configuration")[len(seen) - 1]
         assert (
             os.fstat(kwargs["stdin"].fileno()).st_ino
             == (stack / part / "rotated.gpg").stat().st_ino
         )
         seen.append(part)
-        return subprocess.CompletedProcess(args, 0)
+        return subprocess.CompletedProcess(args, 0, stderr=recipient_status)
 
     monkeypatch.setattr(stack_recovery.subprocess, "run", decrypt)
     assert stack_recovery.verify_stack_keys(stack, digest, keyring, budget_seconds=30) == {
@@ -465,7 +470,7 @@ def test_stack_catalog_binds_all_three_components(tmp_path, monkeypatch):
 
     def changing_ciphertext(args, **kwargs):
         private_write(stack / "n8n" / "rotated.gpg", b"modified during decryption")
-        return subprocess.CompletedProcess(args, 0)
+        return subprocess.CompletedProcess(args, 0, stderr=recipient_status)
 
     monkeypatch.setattr(stack_recovery.subprocess, "run", changing_ciphertext)
     with pytest.raises(ValueError, match="changed during key verification"):

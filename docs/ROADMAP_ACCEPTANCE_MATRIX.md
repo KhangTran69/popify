@@ -237,3 +237,10 @@ state-specific messages, retaining the built-in mock copy and all existing
 execution/reconciliation semantics. Regression coverage exercises every
 valid adapter result state and checks persistence and operator display.
 Provider-specific sandbox evidence and authorization remain external.
+
+The recovery-key verification candidate requires successful authenticated
+GnuPG decryption by the catalog's selected primary key or actual encryption
+subkey for each PostgreSQL, n8n and configuration object. A disposable
+multiple-secret-key regression rejects the wrong selected recipient even
+when ciphertext decryption otherwise succeeds. Require exact-revision PITR
+and coordinated recovery exercise results; no external custody is inferred.

@@ -155,3 +155,10 @@ prepared attempt checkpoint and human reconciliation behavior are unchanged.
 Any future authorized provider sandbox must define a separately reviewed
 structured evidence contract rather than pass raw provider responses into
 these fields. This change does not authorize or register a live adapter.
+
+For key rotation and independent recovery rehearsal, verify the exact selected
+recipient against every encrypted component. Successful decryption by a
+different key is a failed key-usability observation, not evidence of the
+selected generation's recovery readiness. Preserve copies and use the
+existing private alert and escalation path. Actual offsite custody and
+measured host-loss restoration remain distinct acceptance requirements.

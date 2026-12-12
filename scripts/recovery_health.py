@@ -24,6 +24,7 @@ from scripts.archive_lifecycle import custody_lock
 from scripts.recovery_binding import generation_binding, public_status, require_binding
 from scripts.recovery_chain import load_private, valid_digest, verify_set, write_private
 from scripts.recovery_objectives import evaluate
+from scripts.recovery_recipient import decrypt_for_recipient
 
 RECEIPT_LIMIT = 4096
 MAX_EPOCH = 2**53 - 1
@@ -143,36 +144,19 @@ def check_key_usability(root, catalog, digest, keyring, *, budget_seconds=900):
         raise ValueError("Invalid recovery-key check budget")
     deadline = time.monotonic() + budget_seconds
     objects = [
-        (root / "base.gpg", catalog["base"]),
+        (root / "base.gpg", catalog["base"], catalog["base_recipient"]),
         *(
-            (root / "wal" / item["name"] / "segment.gpg", item["ciphertext"])
+            (root / "wal" / item["name"] / "segment.gpg", item["ciphertext"], item["recipient"])
             for item in catalog["wal"]
         ),
     ]
-    for path, expected in objects:
+    for path, expected, recipient in objects:
         with private_reader(path) as (source, before):
             verify_ciphertext_stream(source, before, expected, deadline=deadline)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Recovery-key check budget exhausted")
-            subprocess.run(
-                [
-                    "gpg",
-                    "--homedir",
-                    str(keyring),
-                    "--batch",
-                    "--no-tty",
-                    "--pinentry-mode",
-                    "error",
-                    "--no-auto-key-retrieve",
-                    "--decrypt",
-                ],
-                stdin=source,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=True,
-                timeout=remaining,
-            )
+            decrypt_for_recipient(source, keyring, recipient, timeout=remaining)
             if fingerprint(os.fstat(source.fileno())) != fingerprint(before):
                 raise ValueError("Recovery ciphertext changed during key check")
     if verify_set(root, digest) != catalog:
