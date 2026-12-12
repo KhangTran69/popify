@@ -11,6 +11,11 @@ from app.services import as_utc
 from app.services.approvals import verified_linked_order
 
 EVENT_COPY = {
+    "source_timestamp_conflict": (
+        "Conflicting facts at the same source timestamp",
+        "The incoming receipt did not overwrite the saved order. Verify source facts before "
+        "relying on either version; no provider lookup or correction was performed.",
+    ),
     "preview_order_context_attached": (
         "Synthetic order linked",
         "The saved order supplies context for this inquiry.",
