@@ -188,3 +188,48 @@ tests:
       - eval_time: 4m
         alertname: PopifyHumanReviewOverdue
         exp_alerts: []
+
+  - name: First slow queue observation is visible with initialized counters
+    interval: 1m
+    input_series:
+      - series: 'commerceops_queue_wait_seconds_bucket{job="popify-api",kind="orders",le="120"}'
+        values: '0+0x21'
+      - series: 'commerceops_queue_wait_seconds_count{job="popify-api",kind="orders"}'
+        values: '0 1+1x20'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: PopifyQueueWaitP95High
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PopifyQueueWaitP95High
+        exp_alerts:
+          - exp_labels: {kind: orders, severity: critical}
+            exp_annotations:
+              summary: Fewer than 95% of measured queue waits met the 120-second objective.
+
+  - name: Invalid acknowledgment and worker times are independently visible
+    interval: 1m
+    input_series:
+      - series: 'popify_invalid_webhook_ack_samples_total{job="popify-api"}'
+        values: '0 1+0x12'
+      - series: 'popify_worker_invalid_timestamp_items{job="popify-api",workflow="1"}'
+        values: '0 1 1 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PopifyWebhookTimingInvalid
+        exp_alerts:
+          - exp_labels: {job: popify-api, severity: warning}
+            exp_annotations:
+              summary: Invalid webhook acknowledgment timing was excluded; inspect measurement integrity.
+      - eval_time: 12m
+        alertname: PopifyWebhookTimingInvalid
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PopifyWorkerTimestampInvalid
+        exp_alerts:
+          - exp_labels: {job: popify-api, workflow: "1", severity: warning}
+            exp_annotations:
+              summary: Latest worker observations contain future timestamps; inspect clock integrity.
+      - eval_time: 3m
+        alertname: PopifyWorkerTimestampInvalid
+        exp_alerts: []
