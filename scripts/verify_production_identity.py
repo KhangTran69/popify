@@ -185,9 +185,7 @@ def verify_support_batches(sessions):
                 )
             )
         )
-    print(
-        "PASS: explicit-store triage excluded an unbound historical fixture without mutation"
-    )
+    print("PASS: explicit-store triage excluded an unbound historical fixture without mutation")
     print(
         "PASS: competing support batches created nine pending approvals exactly once at five-item limit and skipped future retry"
     )
