@@ -195,3 +195,32 @@ report is not tenant-isolation certification. The retention inventory also
 reports aged active work separately from existing approval/reconciliation
 links. No count authorizes business deletion or cross-store data migration.
 Investigate a mismatch without changing the allowlist or deleting history.
+
+### Revision-bound manual acceptance observation capture
+
+Use `python -m scripts.manual_observations describe accessibility` for the
+fixed manual managed-role journeys (keyboard, screen reader, zoom/reflow,
+spacing, contrast, focus, target size and accessible authentication).
+Additional profiles: shopify_dev_store, provider_sandbox, host_loss,
+pilot_enrollment and operational_handover. The final accessibility item
+requires reviewing all remaining applicable WCAG 2.2 A/AA criteria; this
+is not a substitute for that review or certification.
+
+Prepare two separate owner-only directories: one capture directory and one
+independently selected plan/seal directory. Use the full reviewed commit SHA.
+The `plan PROFILE --revision SHA --scope operator_supplied --output PLAN`
+command prepares the plan, not permission to conduct observations. After
+separate approval, use `record CAPTURE --selected-plan PLAN CASE OUTCOME
+--confirm-approved-observation` for each case; OUTCOME is pass, fail or
+not_observed. Use status with the same selected plan; preserve failures and
+unobserved cases instead of rewriting them. Use seal with --output SEAL
+only after every planned case has a recorded outcome, then verify with
+--selected-seal SEAL. Both independently selected files remain private.
+
+The verifier checks exact plan/state bytes, completeness and fixed outcomes;
+it does not establish the truth of observations, review of remaining WCAG
+criteria, consent, external sandbox success, actual measured recovery or
+staffing. Attach actual evidence to the independently owned private review
+record, not Git or CI. No provider requests, credentials, personal names or
+customer data are accepted by this capture tool. Synthetic plans must never
+be substituted for actual operator observations.

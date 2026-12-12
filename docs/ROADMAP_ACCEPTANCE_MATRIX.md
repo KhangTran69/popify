@@ -274,3 +274,11 @@ receipts, linked support cases and approval subjects without emitting their
 identities. Retention inventory includes aged active or unresolved work and
 explicitly does not authorize deletion. This supports enrollment and retention
 review but does not implement shared multi-store operation or prove isolation.
+
+Manual acceptance capture now supports separate revision-bound plans for
+accessibility, Shopify development store, provider sandbox, host-loss,
+pilot enrollment and operational handover. Fixed check IDs and explicit
+pass/fail/not-observed outcomes are immutable within a capture; selected
+plan and final seal verify exact bytes, not external assertions. Actual
+manual WCAG review, authorized sandbox observations, measured recovery,
+participants, ownership and release decisions remain independently required.
