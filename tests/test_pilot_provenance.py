@@ -190,3 +190,112 @@ def test_finalized_operator_mode_requires_both_bindings_and_correct_scope(
         assert report["comparison"]["error_rate_change_percentage_points"] is None
     else:
         assert not output
+
+
+def test_selected_protocol_bytes_bind_capture_and_finalized_evaluation(tmp_path, capsys):
+    root, review = tmp_path / "capture", tmp_path / "review"
+    root.mkdir(mode=0o700)
+    review.mkdir(mode=0o700)
+    protocol = review / "protocol.txt"
+    original = b"Synthetic reviewed timing method and error rubric"
+    protocol.write_bytes(original)
+    protocol.chmod(0o600)
+    init_capture(
+        root,
+        {"order_review": 2},
+        scope="operator_supplied",
+        measurement_revision=1,
+        error_rubric_revision=2,
+        minimum=2,
+        confirmed=True,
+        bound=True,
+        protocol_file=protocol,
+    )
+    with pytest.raises(ValueError, match="selected measurement document"):
+        publish_plan(root)
+    publish_plan(root, expected_protocol=protocol)
+    plan = review / "plan.json"
+    copy_private(root / "plan.json", plan)
+    with pytest.raises(ValueError, match="selected measurement document"):
+        mark_missing(root, "order_review", "baseline", expected_plan=plan)
+    protocol.write_bytes(b"Changed timing method with the same revision")
+    with pytest.raises(ValueError, match="differs"):
+        mark_missing(
+            root, "order_review", "baseline", expected_plan=plan, expected_protocol=protocol
+        )
+    protocol.write_bytes(original)
+    for phase, seconds in (("baseline", 100), ("observed", 80)):
+        for _ in range(2):
+            times = iter((0, seconds * 1_000_000_000))
+            record_case(
+                root,
+                "order_review",
+                phase,
+                read_command=lambda _: "finish-ok",
+                clock=lambda times=times: next(times),
+                expected_plan=plan,
+                expected_protocol=protocol,
+            )
+    export_capture(root, expected_plan=plan, expected_protocol=protocol)
+    seal = review / "seal.json"
+    seal_export(root, plan, seal, expected_protocol=protocol)
+    args = [
+        str(root / "evidence.json"),
+        "--require-finalized-operator-evidence",
+        "--expected-plan-file",
+        str(plan),
+        "--expected-export-digest-file",
+        str(seal),
+    ]
+    assert main(args) == 2
+    assert not capsys.readouterr().out
+    strict = [*args, "--expected-protocol-file", str(protocol), "--require-selected-protocol"]
+    assert main(strict) == 0
+    output = capsys.readouterr().out
+    report = json.loads(output)
+    assert report["protocol_binding_status"] == "matched"
+    assert report["gate_decision"] == "not_evaluated"
+    assert original.decode() not in output
+    assert json.loads(plan.read_text())["protocol_digest"] not in output
+    protocol.write_bytes(original + b" changed")
+    assert main(strict) == 2
+    assert not capsys.readouterr().out
+
+
+def test_protocol_changed_during_timing_leaves_interrupted_marker(tmp_path):
+    from scripts.pilot_capture import read_state
+
+    root, review = tmp_path / "capture", tmp_path / "review"
+    root.mkdir(mode=0o700)
+    review.mkdir(mode=0o700)
+    protocol = review / "protocol.txt"
+    protocol.write_text("Synthetic selected protocol")
+    protocol.chmod(0o600)
+    init_capture(
+        root,
+        {"order_review": 1},
+        scope="synthetic",
+        measurement_revision=1,
+        error_rubric_revision=1,
+        bound=True,
+        protocol_file=protocol,
+    )
+    publish_plan(root, expected_protocol=protocol)
+
+    def finish(_prompt):
+        protocol.write_text("Changed protocol during observation")
+        return "finish-ok"
+
+    times = iter((0, 1_000_000_000))
+    with pytest.raises(ValueError, match="differs"):
+        record_case(
+            root,
+            "order_review",
+            "baseline",
+            read_command=finish,
+            clock=lambda: next(times),
+            expected_plan=root / "plan.json",
+            expected_protocol=protocol,
+        )
+    case = read_state(root)["sessions"]["order_review"]["baseline"]["cases"][0]
+    assert case == {"state": "recording", "intervals": None, "error": None}

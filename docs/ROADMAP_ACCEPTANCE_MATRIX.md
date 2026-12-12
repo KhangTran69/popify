@@ -207,3 +207,12 @@ checks missing, valid and stale account versions. Trusted CLI boundaries
 and last-administrator protection are unchanged. Current integrated tests
 and independent security review remain required; no actual account change
 or external identity acceptance is authorized.
+
+The support conflict continuation preserves the saved inquiry and allows a
+separate draft only after explicit operator preparation, with a stable opaque
+key and no mutation until a later queue submission. The protocol-bound capture
+candidate additionally binds the exact selected private measurement/rubric
+document into preregistration, recording and finalized evaluation. Require
+current-revision application, browser and evidence regression validation.
+Neither synthetic handling-time records nor document equality establish
+merchant participation, privacy approval or measured commercial value.

@@ -12,7 +12,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from scripts.local_evidence import read_bounded, read_scoped_json
-from scripts.pilot_provenance import valid_binding, verify_export, verify_plan
+from scripts.pilot_provenance import valid_binding, verify_export, verify_plan, verify_protocol
 
 MAX_INPUT_BYTES = 1_000_000
 COHORT_KEYS = {
@@ -287,6 +287,7 @@ def summarize_sessions(value):
             "scope",
             "sessions",
             "capture_binding",
+            "protocol_digest",
             "target_percent",
             "minimum_reportable_cases",
         }
@@ -294,6 +295,10 @@ def summarize_sessions(value):
         raise ValueError("Invalid session evidence fields.")
     if "capture_binding" in value and not valid_binding(value["capture_binding"]):
         raise ValueError("Invalid capture generation")
+    if "protocol_digest" in value and (
+        "capture_binding" not in value or not valid_binding(value["protocol_digest"])
+    ):
+        raise ValueError("Invalid measurement protocol binding")
     sessions = value["sessions"]
     if not isinstance(sessions, dict) or not sessions or not set(sessions) <= WORK_STRATA:
         raise ValueError("Require fixed, identifier-free work categories.")
@@ -312,7 +317,7 @@ def summarize_sessions(value):
             **{
                 key: item
                 for key, item in value.items()
-                if key not in ("sessions", "capture_binding")
+                if key not in ("sessions", "capture_binding", "protocol_digest")
             },
             "strata": strata,
         }
@@ -438,6 +443,8 @@ def main(argv=None):
     parser.add_argument("--expected-plan-file", type=Path)
     parser.add_argument("--expected-export-digest-file", type=Path)
     parser.add_argument("--require-finalized-operator-evidence", action="store_true")
+    parser.add_argument("--expected-protocol-file", type=Path)
+    parser.add_argument("--require-selected-protocol", action="store_true")
     args = parser.parse_args(argv)
     try:
         if args.require_finalized_operator_evidence and not (
@@ -446,6 +453,12 @@ def main(argv=None):
             raise ValueError(
                 "Finalized operator evidence requires both independently selected files"
             )
+        if args.require_selected_protocol and not (
+            args.require_finalized_operator_evidence and args.expected_protocol_file
+        ):
+            raise ValueError("Selected protocol acceptance requires finalized operator evidence")
+        if args.expected_protocol_file and not args.expected_plan_file:
+            raise ValueError("A selected protocol requires the independently selected plan")
         if args.expected_export_digest_file and not args.expected_plan_file:
             raise ValueError("An export digest requires its selected plan")
 
@@ -474,6 +487,12 @@ def main(argv=None):
         ):
             raise ValueError("Finalized operator session evidence is required")
         report = summarize(evidence)
+        if ("protocol_digest" in evidence or args.expected_protocol_file) and verify_protocol(
+            evidence, args.expected_protocol_file
+        ):
+            report["protocol_binding_status"] = "matched"
+        if args.require_selected_protocol and report.get("protocol_binding_status") != "matched":
+            raise ValueError("Selected protocol evidence is required")
         if "capture_binding" in evidence and not args.expected_plan_file:
             raise ValueError("Bound session evidence requires its independently selected plan")
         if args.expected_plan_file:
