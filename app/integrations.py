@@ -58,7 +58,12 @@ def generate_support_content(message, order_facts, policies):
         raise PermissionError("External classification is not authorized")
     allowed = ["order_status", "cancellation", "refund", "damaged_item", "other"]
     safe_openers = ["Thanks for contacting us.", "Thanks for reaching out."]
-    safe_hints = ["", "Clarify requested outcome", "Clarify item details", "Clarify issue description"]
+    safe_hints = [
+        "",
+        "Clarify requested outcome",
+        "Clarify item details",
+        "Clarify issue description",
+    ]
     schema = {
         "type": "object",
         "properties": {
