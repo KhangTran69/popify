@@ -114,7 +114,9 @@ def test_preflight_rejects_host_resource_and_lifecycle_overrides(field):
     config = rendered()
     config["services"]["api"][field] = ["unexpected"]
     expected = (
-        "host_resource_override" if field in ("devices", "volumes_from") else "lifecycle_hook_override"
+        "host_resource_override"
+        if field in ("devices", "volumes_from")
+        else "lifecycle_hook_override"
     )
     assert expected in check(config)
 
