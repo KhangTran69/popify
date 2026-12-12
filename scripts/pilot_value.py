@@ -487,9 +487,10 @@ def main(argv=None):
         ):
             raise ValueError("Finalized operator session evidence is required")
         report = summarize(evidence)
-        if "protocol_digest" in evidence or args.expected_protocol_file:
-            if verify_protocol(evidence, args.expected_protocol_file):
-                report["protocol_binding_status"] = "matched"
+        if ("protocol_digest" in evidence or args.expected_protocol_file) and verify_protocol(
+            evidence, args.expected_protocol_file
+        ):
+            report["protocol_binding_status"] = "matched"
         if args.require_selected_protocol and report.get("protocol_binding_status") != "matched":
             raise ValueError("Selected protocol evidence is required")
         if "capture_binding" in evidence and not args.expected_plan_file:

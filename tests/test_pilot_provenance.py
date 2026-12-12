@@ -232,7 +232,7 @@ def test_selected_protocol_bytes_bind_capture_and_finalized_evaluation(tmp_path,
                 "order_review",
                 phase,
                 read_command=lambda _: "finish-ok",
-                clock=lambda: next(times),
+                clock=lambda times=times: next(times),
                 expected_plan=plan,
                 expected_protocol=protocol,
             )
