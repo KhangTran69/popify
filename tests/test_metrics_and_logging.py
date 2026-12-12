@@ -162,3 +162,12 @@ def test_invalid_webhook_timing_does_not_poison_latency_histogram():
         before[1],
         before[2] + 3,
     )
+
+
+def test_intake_phase_diagnostics_refuse_missing_or_invalid_chronology():
+    from app.intake_timing import STAGES, phase_durations
+
+    marks = {stage: float(index + 1) for index, (stage, _) in enumerate(STAGES)}
+    assert sum(phase_durations(0.0, 7.0, marks).values()) == 7000
+    for invalid in (None, {}, {**marks, "flushed": float("nan")}, {**marks, "committed": 9}):
+        assert phase_durations(0.0, 7.0, invalid) is None
