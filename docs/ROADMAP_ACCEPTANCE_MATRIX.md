@@ -299,3 +299,10 @@ checks current locked state and retry deadline. Operational and retention
 review expose only aggregate blocked-case counts. This requires full
 regression and representative workload verification; actual tenant isolation
 and legacy-data disposition still require separately approved decisions.
+
+Operational continuation: missing selected receiver evidence is fail-closed
+rather than repaired from an old bound receipt. A separate durable watchdog
+escalation outbox retains its critical incident through partial recovery;
+actual independent receiver ownership and delivery remain external. Provider
+retry-after survives automatic exhaustion and remains binding on manual
+requeue. These safeguards require their own exact-revision validation.
