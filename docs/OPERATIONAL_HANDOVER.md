@@ -162,3 +162,12 @@ different key is a failed key-usability observation, not evidence of the
 selected generation's recovery readiness. Preserve copies and use the
 existing private alert and escalation path. Actual offsite custody and
 measured host-loss restoration remain distinct acceptance requirements.
+
+Run the read-only restricted staging preflight before any approved staging
+change (see OPERATIONS.md). A verified report is configuration-only. Retain the
+existing live boundary, identity, backup, rollback and independent review checks.
+
+The overview links to the historical source-conflict receipt filter. Review
+these processed receipts without altering their state or inferring an unresolved
+case count; a newer signed event does not erase earlier conflict evidence.
+Actual provider reconciliation remains an authorized external activity.
