@@ -282,3 +282,11 @@ pass/fail/not-observed outcomes are immutable within a capture; selected
 plan and final seal verify exact bytes, not external assertions. Actual
 manual WCAG review, authorized sandbox observations, measured recovery,
 participants, ownership and release decisions remain independently required.
+
+Explicit selected-store processing guards now exclude foreign queued receipts
+and delayed orders, prevent manual requeue and stale approval execution, and
+publish a fixed aggregate critical alert without identifiers. The provider
+result contract supports a bounded structured retry-after lower bound only
+for definite retryable nonexecution. Invalid metadata remains ambiguous and
+cannot trigger automatic retry. These are single-store/mock preparation;
+shared tenant isolation and actual sandbox acceptance remain external.

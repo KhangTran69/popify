@@ -1139,3 +1139,85 @@ def test_adapter_result_text_never_reaches_persisted_or_operator_evidence(state)
     page = client.get(f"/approvals/{approval_id}")
     assert page.status_code == 200
     assert marker not in page.text
+
+
+def test_structured_adapter_retry_after_is_persisted_and_not_shortened(monkeypatch):
+    monkeypatch.setattr(settings, "mock_retry_after_seconds", 0)
+    calls = []
+
+    class SandboxAdapter:
+        def execute(self, request):
+            calls.append(request)
+            return ActionResult("retryable", "Synthetic non-execution", 7200)
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        started = utcnow()
+        execute_approved(db, approval, adapter=SandboxAdapter(), durable=True)
+        db.commit()
+        assert approval.execution_status == "retryable"
+        assert as_utc(approval.next_attempt_at) >= started + timedelta(seconds=7200)
+        deadline = as_utc(approval.next_attempt_at)
+        event = db.scalar(select(Audit).where(Audit.event == "action_execution_retryable"))
+        assert event.details["retry_after_seconds"] == 7200
+        execute_approved(db, approval, adapter=SandboxAdapter(), durable=True)
+        assert len(calls) == 1 and as_utc(approval.next_attempt_at) == deadline
+        queue_approval_retry(db, approval.id, "operator")
+        assert as_utc(approval.next_attempt_at) == deadline
+
+
+@pytest.mark.parametrize(
+    ("state", "hint"),
+    [("retryable", True), ("retryable", -1), ("retryable", 86401), ("succeeded", 30)],
+)
+def test_invalid_adapter_retry_metadata_is_ambiguous(state, hint):
+    class SandboxAdapter:
+        def execute(self, request):
+            return ActionResult(state, "Synthetic result", hint)
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        execute_approved(db, approval, adapter=SandboxAdapter(), durable=True)
+        db.commit()
+        assert approval.execution_status == "ambiguous"
+        assert approval.next_attempt_at is None
+
+
+def test_explicit_store_change_blocks_previously_approved_delayed_order(monkeypatch):
+    from app.workers import scan_delayed_orders
+
+    calls = []
+
+    class SandboxAdapter:
+        def execute(self, request):
+            calls.append(request)
+            return ActionResult("succeeded", "Unexpected result")
+
+    monkeypatch.setattr(settings, "shopify_store_domain", "test.myshopify.com")
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        monkeypatch.setattr(settings, "shopify_store_domain", "new.myshopify.com")
+        db.add(
+            Order(
+                shop_domain="test.myshopify.com",
+                external_id="other-delayed",
+                order_number="#OTHER",
+                created_at=utcnow() - timedelta(hours=settings.order_delay_hours + 1),
+            )
+        )
+        db.commit()
+        assert scan_delayed_orders(db) == (0, 0, False)
+        execute_approved(db, approval, adapter=SandboxAdapter(), durable=True)
+        db.commit()
+        assert approval.execution_status == "evidence_changed"
+        assert db.scalar(select(ActionExecution)) is None
+        assert not calls

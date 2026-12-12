@@ -71,6 +71,7 @@ REMOTE_SEVERITIES = {
     "uncertain_actions": "critical",
     "reconciliation_integrity_failed": "critical",
     "database_unavailable": "critical",
+    "selected_store_scope_conflict": "critical",
     "runtime_grants_unverified": "critical",
     "wal_archive_unavailable": "critical",
     "wal_archive_failed": "critical",

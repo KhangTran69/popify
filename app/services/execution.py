@@ -496,9 +496,9 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
     execution.updated_at = utcnow()
     approval.execution_status = execution.state
     approval.failure_detail = execution.detail if execution.state != "succeeded" else None
+    retry_after = max(settings.mock_retry_after_seconds, result.retry_after_seconds or 0)
     approval.next_attempt_at = (
-        utcnow()
-        + timedelta(seconds=retry_delay(execution.attempts, settings.mock_retry_after_seconds))
+        utcnow() + timedelta(seconds=retry_delay(execution.attempts, retry_after))
         if execution.state == "retryable"
         else None
     )
@@ -511,6 +511,11 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
             "attempt": execution.attempts,
             "action": approval.proposed_action,
             "evidence_hash": approval.evidence_hash,
+            **(
+                {"retry_after_seconds": result.retry_after_seconds}
+                if result.retry_after_seconds is not None
+                else {}
+            ),
         },
         correlation_id=approval.supporting_facts.get("correlation_id"),
     )

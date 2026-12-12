@@ -168,7 +168,9 @@ def current_approval_facts(db, approval):
         }
     if approval.subject_type == "order" and approval.proposed_action == "review_delayed_order":
         order = db.get(Order, approval.subject_id)
-        if not order:
+        if not order or (
+            settings.shopify_store_domain and order.shop_domain != settings.shopify_store_domain
+        ):
             return None
         return {
             "order_number": order.order_number,

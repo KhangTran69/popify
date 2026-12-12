@@ -224,3 +224,16 @@ staffing. Attach actual evidence to the independently owned private review
 record, not Git or CI. No provider requests, credentials, personal names or
 customer data are accepted by this capture tool. Synthetic plans must never
 be substituted for actual operator observations.
+
+When an explicit Shopify store is selected, background intake and delayed
+order scanning do not claim old records from another store. Direct worker
+processing and manual requeue refuse such receipts; already reviewed delayed
+orders become stale rather than invoking an adapter. Existing records and
+attempts remain intact. A fixed aggregate critical alert identifies scope
+conflict; clearing the selected store does not resolve a known incident.
+This is single-store processing protection, not tenant isolation or authority
+to change the allowlist. Separately approved sandbox adapters may return a
+bounded integer retry-after hint only for definite retryable nonexecution;
+invalid or contradictory metadata remains ambiguous. The application retains
+the existing attempt budget and records the deadline and safe hint. No live
+adapter is registered or authorized.

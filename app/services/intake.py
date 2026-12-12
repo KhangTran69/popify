@@ -76,6 +76,9 @@ def process_delivery(db: Session, delivery_id: int):
     delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if not delivery or delivery.status == "processed":
         return {"status": "duplicate"}
+    if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:
+        # Keep the original receipt, state and attempts intact for authorized review.
+        return {"status": "scope_blocked"}
     if delivery.status == "exhausted":
         return {"status": "exhausted"}
     if delivery.next_attempt_at and as_utc(delivery.next_attempt_at) > utcnow():
