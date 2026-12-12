@@ -171,3 +171,12 @@ The overview links to the historical source-conflict receipt filter. Review
 these processed receipts without altering their state or inferring an unresolved
 case count; a newer signed event does not erase earlier conflict evidence.
 Actual provider reconciliation remains an authorized external activity.
+
+Optional external classification accepts only fixed generic missing-information
+hints, in addition to the existing fixed greeting and local policy grounding.
+Unexpected provider text fails back to local classification and cannot enter
+new approval evidence via this field. Existing required order-match, item
+and uncertain-classification guidance remains authoritative. This does not
+make outbound customer text anonymous, authorize external AI processing or
+change historical records; the separate privacy and processing approval gate
+still applies.
