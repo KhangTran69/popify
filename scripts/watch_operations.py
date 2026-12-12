@@ -15,9 +15,9 @@ from scripts.check_operations import (
     exclusive_file_lock,
     handoff_summary,
     locked_state,
+    update_outbox,
     validate_heartbeat,
     validate_outbox,
-    update_outbox,
 )
 from scripts.delivery_evidence import (
     evidence_path,
