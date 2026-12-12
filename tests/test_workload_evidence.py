@@ -33,6 +33,7 @@ def raw_files(profile):
         "mixed": (15, 8),
         "sustained": (20, 15),
     }[expected]
+
     def queue(samples):
         return {"samples": samples, "p50_seconds": 20, "p95_seconds": 30, "max_seconds": 40}
 
@@ -52,15 +53,17 @@ def raw_files(profile):
         "order_offsets_seconds": [0, 0, 0, 60, 60, 60, 120, 120, 120, 180, 180, 180],
         "independent_support_offsets_seconds": [5, 5, 5, 65, 65, 65, 125, 125, 125, 185, 185, 185],
         "peak_concurrent_arrival_tasks": parallel,
-        "duplicate_order_ack_ms": {"samples": count, "p95": 20} if profile == "duplicate-bursty" else None,
+        "duplicate_order_ack_ms": {"samples": count, "p95": 20}
+        if profile == "duplicate-bursty"
+        else None,
         "delayed_exception_pending": True,
         "final_backlog": {"orders": 0, "support": 0},
         "peak_observed_order_backlog": 4,
         "delivery_attempts": {"records": count, "retried": 0},
         "support_attempts": {"records": count + independent, "retried": 0},
-        "dispatch_attempts": {
-            key: {"succeeded": 2, "failed": 0} for key in ("orders", "support")
-        } if dispatch else {},
+        "dispatch_attempts": {key: {"succeeded": 2, "failed": 0} for key in ("orders", "support")}
+        if dispatch
+        else {},
         "network_ack_ms": {"p50": 10, "p95": 20},
         "support_ack_ms": {"p50": 10, "p95": 20},
         "order_queue": queue(count),
@@ -98,8 +101,7 @@ def test_full_suite_requires_all_profiles_and_selected_attempts(tmp_path):
     attempts = dict.fromkeys(PROFILES, 1)
     attempts["overload"] = 2
     paths = [
-        package(tmp_path / (profile + ".zip"), profile, attempts[profile])
-        for profile in PROFILES
+        package(tmp_path / (profile + ".zip"), profile, attempts[profile]) for profile in PROFILES
     ]
     result = verify_suite(paths, REVISION, RUN, attempts)
     assert result["total_valid_receipts"] == 126
@@ -122,12 +124,15 @@ def test_archive_rejects_substitution_and_wrong_revision(tmp_path):
         verify_archive(path, "b" * 40, RUN, {"steady": 1})
 
 
-@pytest.mark.parametrize("change", [
-    {"network_ack_ms": {"p50": 10, "p95": 501}},
-    {"orders": True},
-    {"final_backlog": {"orders": 1, "support": 0}},
-    {"dispatch_enabled": True},
-])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"network_ack_ms": {"p50": 10, "p95": 501}},
+        {"orders": True},
+        {"final_backlog": {"orders": 1, "support": 0}},
+        {"dispatch_enabled": True},
+    ],
+)
 def test_manifest_refuses_invalid_workload(change):
     raw = raw_files("steady")
     value = json.loads(raw[FILES[0]].decode().removeprefix("SCHEDULED WORKLOAD "))
@@ -150,5 +155,14 @@ def test_zip_rejects_unexpected_members_without_extracting(tmp_path):
     path = package(tmp_path / "extra.zip", "steady")
     with zipfile.ZipFile(path, "a") as archive:
         archive.writestr("../unexpected", "fixture")
+    with pytest.raises(ValueError):
+        verify_archive(path, REVISION, RUN, {"steady": 1})
+
+
+def test_manifest_rejects_boolean_run_attempt(tmp_path):
+    def mutate(raw, manifest):
+        manifest["run_attempt"] = True
+
+    path = package(tmp_path / "invalid-attempt.zip", "steady", mutate=mutate)
     with pytest.raises(ValueError):
         verify_archive(path, REVISION, RUN, {"steady": 1})

@@ -66,8 +66,9 @@ def digest(raw):
 def parse_workload(raw):
     require(0 < len(raw) <= MAX_BYTES)
     prefix = "SCHEDULED WORKLOAD "
-    rows = [line[len(prefix) :] for line in raw.decode("utf-8").splitlines()
-            if line.startswith(prefix)]
+    rows = [
+        line[len(prefix) :] for line in raw.decode("utf-8").splitlines() if line.startswith(prefix)
+    ]
     require(len(rows) == 1)
     return decode(rows[0].encode("utf-8"))
 
@@ -117,8 +118,13 @@ def check_reports(profile, raw_files):
     require(number(workload["elapsed_seconds"]) and 0 < workload["elapsed_seconds"] <= deadline)
     if custom:
         require(exact_count(workload["deadline_seconds"], deadline))
-        require(workload["order_offsets_seconds"] == [0, 0, 0, 60, 60, 60, 120, 120, 120, 180, 180, 180])
-        require(workload["independent_support_offsets_seconds"] == [5, 5, 5, 65, 65, 65, 125, 125, 125, 185, 185, 185])
+        require(
+            workload["order_offsets_seconds"] == [0, 0, 0, 60, 60, 60, 120, 120, 120, 180, 180, 180]
+        )
+        require(
+            workload["independent_support_offsets_seconds"]
+            == [5, 5, 5, 65, 65, 65, 125, 125, 125, 185, 185, 185]
+        )
     else:
         order_interval, support_interval = {
             "steady": (25, None),
@@ -212,7 +218,8 @@ def verify_archive(path, revision, run_id, expected_attempts):
     profile = manifest["profile"]
     require(profile in expected_attempts)
     expected = make_manifest(revision, run_id, expected_attempts[profile], profile, raw)
-    require(type(manifest["version"]) is int and manifest == expected)
+    require(type(manifest["version"]) is int and type(manifest["run_attempt"]) is int)
+    require(manifest == expected)
     return check_reports(profile, raw)
 
 
@@ -244,7 +251,11 @@ def publish(profile):
         with Path(name).open("rb") as source:
             raw_files[name] = source.read(MAX_BYTES + 1)
     manifest = make_manifest(
-        revision, os.environ["GITHUB_RUN_ID"], int(os.environ["GITHUB_RUN_ATTEMPT"]), profile, raw_files
+        revision,
+        os.environ["GITHUB_RUN_ID"],
+        int(os.environ["GITHUB_RUN_ATTEMPT"]),
+        profile,
+        raw_files,
     )
     with Path(MANIFEST).open("x") as output:
         json.dump(manifest, output, sort_keys=True, allow_nan=False)
@@ -278,9 +289,20 @@ def main(argv=None):
             require(positive_int(attempts[profile]))
             overrides.add(profile)
         report = verify_suite(args.archives, args.revision, args.run_id, attempts)
-    except (OSError, ValueError, KeyError, TypeError, OverflowError, RuntimeError,
-            subprocess.SubprocessError, zipfile.BadZipFile):
-        print("Workload evidence incomplete or inconsistent; inspect selected CI evidence.", file=sys.stderr)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        OverflowError,
+        RuntimeError,
+        subprocess.SubprocessError,
+        zipfile.BadZipFile,
+    ):
+        print(
+            "Workload evidence incomplete or inconsistent; inspect selected CI evidence.",
+            file=sys.stderr,
+        )
         return 2
     print(json.dumps(report, sort_keys=True, allow_nan=False))
     return 0

@@ -217,7 +217,9 @@ def verify_equal_timestamp_conflict(sessions):
         }
         assert all(item.details == {"differing_fields": ["total"]} for item in events)
         assert all(row.status == "processed" and row.attempts == 1 for row in deliveries)
-    print("PASS: competing equal-timestamp receipts preserve the winning facts and conflict evidence")
+    print(
+        "PASS: competing equal-timestamp receipts preserve the winning facts and conflict evidence"
+    )
 
 
 def verify_observation_contention(isolated, sessions):

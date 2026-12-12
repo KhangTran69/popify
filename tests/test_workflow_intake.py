@@ -787,4 +787,6 @@ def test_equal_source_timestamp_conflict_preserves_order_and_safe_evidence(monke
     send({**original, "total_price": "22.00", "updated_at": "2026-01-02T00:00:00Z"}, "newer")
     with TestingSession() as db:
         assert db.get(Order, order_id).total == "22.00"
-        assert db.scalar(select(func.count()).where(Audit.event == "source_timestamp_conflict")) == 2
+        assert (
+            db.scalar(select(func.count()).where(Audit.event == "source_timestamp_conflict")) == 2
+        )
