@@ -146,3 +146,12 @@ record a conflict with only the differing supplied field names. Review the
 saved source facts and the received evidence before relying on either version;
 no automatic correction, provider lookup, retry or new approval is implied.
 A strictly newer signed update still follows the existing ordering policy.
+
+The mock-only provider boundary stores only fixed, state-specific result
+messages. An injected adapter's free-text outcome is never copied into
+execution details, failure messages, operator pages or audit evidence.
+Invalid results remain ambiguous and blocked; the automatic retry budget,
+prepared attempt checkpoint and human reconciliation behavior are unchanged.
+Any future authorized provider sandbox must define a separately reviewed
+structured evidence contract rather than pass raw provider responses into
+these fields. This change does not authorize or register a live adapter.

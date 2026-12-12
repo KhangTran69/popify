@@ -1110,3 +1110,32 @@ def test_persisted_action_retry_respects_reduced_budget(monkeypatch):
         assert approval.execution_status == "exhausted"
         assert [request.attempt for request in calls] == [1, 2]
         assert calls[0].idempotency_key == calls[1].idempotency_key
+
+
+@pytest.mark.parametrize("state", ["succeeded", "retryable", "exhausted", "ambiguous"])
+def test_adapter_result_text_never_reaches_persisted_or_operator_evidence(state):
+    marker = "synthetic-private-adapter-detail buyer@example.test"
+
+    class UntrustedDetail:
+        def execute(self, request):
+            return ActionResult(state, marker)
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        execute_approved(db, approval, adapter=UntrustedDetail(), durable=True)
+        db.commit()
+        approval_id = approval.id
+        execution = db.scalar(select(ActionExecution))
+        assert execution.state == approval.execution_status == state
+        assert marker not in execution.detail
+        assert marker not in (approval.failure_detail or "")
+        assert execution.detail.startswith("Adapter")
+        assert bool(approval.next_attempt_at) is (state == "retryable")
+        assert all(marker not in str(event.details) for event in db.scalars(select(Audit)))
+    sign_in()
+    page = client.get(f"/approvals/{approval_id}")
+    assert page.status_code == 200
+    assert marker not in page.text

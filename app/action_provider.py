@@ -8,6 +8,25 @@ from app.privacy import valid_text_fields
 
 ActionState = Literal["succeeded", "retryable", "exhausted", "ambiguous"]
 
+MOCK_SUCCESS = "Mock action completed; no external API called."
+MOCK_FAILURE = "Simulated transient failure; no external request was made."
+MOCK_AMBIGUOUS = (
+    "Simulated timeout after submission. Confirm provider state before resolving; "
+    "automatic retry is blocked."
+)
+SAFE_MOCK_DETAILS = {
+    "succeeded": MOCK_SUCCESS,
+    "retryable": MOCK_FAILURE,
+    "exhausted": MOCK_FAILURE,
+    "ambiguous": MOCK_AMBIGUOUS,
+}
+SAFE_ADAPTER_DETAILS = {
+    "succeeded": "Adapter reported completion; independent provider verification was not performed.",
+    "retryable": "Adapter reported non-execution; retry remains subject to the recorded policy.",
+    "exhausted": "Adapter reported non-execution; the automatic retry budget is exhausted.",
+    "ambiguous": "Adapter outcome is uncertain. Confirm state before resolving; automatic retry is blocked.",
+}
+
 
 @dataclass(frozen=True)
 class ActionRequest:
@@ -45,18 +64,18 @@ class MockActionAdapter:
         if self.outcome == "ambiguous" or (self.outcome is None and settings.mock_action_ambiguous):
             return ActionResult(
                 "ambiguous",
-                "Simulated timeout after submission. Confirm provider state before resolving; automatic retry is blocked.",
+                MOCK_AMBIGUOUS,
             )
         if self.outcome in ("retryable", "exhausted"):
             state: ActionState = self.outcome
             return ActionResult(
                 state,
-                "Simulated transient failure; no external request was made.",
+                MOCK_FAILURE,
             )
         if self.outcome is None and request.attempt <= settings.mock_action_failures:
             state = "retryable" if request.attempt < settings.max_action_attempts else "exhausted"
-            return ActionResult(state, "Simulated transient failure; no external request was made.")
-        return ActionResult("succeeded", "Mock action completed; no external API called.")
+            return ActionResult(state, MOCK_FAILURE)
+        return ActionResult("succeeded", MOCK_SUCCESS)
 
 
 def normalize_adapter_result(adapter, request):
@@ -80,6 +99,12 @@ def normalize_adapter_result(adapter, request):
             "ambiguous",
             "Adapter returned an invalid result. Confirm state before resolving; automatic retry is blocked.",
         )
-    if result.state == "retryable" and request.attempt >= settings.max_action_attempts:
-        return ActionResult("exhausted", result.detail.strip()[:240])
-    return ActionResult(result.state, result.detail.strip()[:240])
+    state = result.state
+    if state == "retryable" and request.attempt >= settings.max_action_attempts:
+        state = "exhausted"
+    # An adapter can return otherwise valid text containing customer records,
+    # credentials or raw transport data. Keep only built-in, state-specific
+    # mock copy or fixed generic text. Never persist arbitrary adapter detail.
+    if type(adapter) is MockActionAdapter and result.detail == SAFE_MOCK_DETAILS[state]:
+        return ActionResult(state, SAFE_MOCK_DETAILS[state])
+    return ActionResult(state, SAFE_ADAPTER_DETAILS[state])

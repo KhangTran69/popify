@@ -231,3 +231,9 @@ It checks consistency of downloaded evidence, not provenance beyond the
 trusted CI record or real merchant capacity. Require the exact candidate's
 successful jobs and actual independently selected packages; do not reuse a
 previous candidate's manifests as evidence of a new revision.
+
+Provider preparation now restricts persisted outcome details to fixed
+state-specific messages, retaining the built-in mock copy and all existing
+execution/reconciliation semantics. Regression coverage exercises every
+valid adapter result state and checks persistence and operator display.
+Provider-specific sandbox evidence and authorization remain external.
