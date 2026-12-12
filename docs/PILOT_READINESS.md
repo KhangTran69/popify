@@ -143,3 +143,23 @@ succeed. The check uses the unrounded measured delay; displayed values may be
 rounded. No new default is imposed on the fixed CI profiles and none of the
 original queue, acknowledgment, drain or mock-action gates change. A supplied
 bound does not establish that a fixture represents real merchant traffic.
+
+
+For a finalized operator-evidence evaluation, include
+`--require-finalized-operator-evidence` with both independently selected plan
+and export digest files. This mode rejects synthetic scope and unbound or
+unsealed input before releasing a report, and returns nonzero for incomplete
+or noncomparable observations. A valid report still does not establish
+merchant participation, independent ownership, accuracy, approved target or
+release authorization. Privacy suppression remains controlling, including
+suppressed error cells; obtain any necessary error review through the
+approved private process. Legacy descriptive analysis remains available.
+
+The observer now checks the selected plan and durable recording marker again
+after the interactive timing session, before saving its completed case.
+A changed plan or capture cannot silently finalize that observation; inspect
+the private state, preserve the original recording marker and mark the
+interrupted case missing using the originally selected plan. The seal checks
+the validated export against the exact canonical finalized capture, avoiding
+type-coercing equality. Do not repair or re-time a missing observation to
+obtain a complete report.

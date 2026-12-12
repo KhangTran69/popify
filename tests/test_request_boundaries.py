@@ -368,3 +368,58 @@ def test_router_unknown_and_method_errors_use_html_for_operator_only(boundary_cl
     assert wrong_method.status_code == 405
     assert wrong_method.headers["allow"] == "POST"
     assert wrong_method.json() == {"detail": "Method Not Allowed"}
+
+
+def test_intake_saturation_preserves_authenticated_worker_admission(monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(settings, "n8n_webhook_secret", "synthetic-worker-secret")
+    responses = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message):
+        responses.append(message)
+
+    async def downstream(scope, receive, send):
+        assert (await receive())["body"] == b"{}"
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    middleware = RequestBodyLimitMiddleware(downstream)
+    scope = {"type": "http", "method": "POST", "path": "/api/n8n/process-next", "headers": []}
+    valid = (b"x-n8n-secret", b"synthetic-worker-secret")
+    ordinary = security.MAX_CONCURRENT_MUTATIONS - security.RESERVED_WORKER_MUTATIONS
+    for _ in range(ordinary):
+        assert middleware._non_worker_slots.acquire(blocking=False)
+        assert middleware._slots.acquire(blocking=False)
+    try:
+        for headers in ([], [valid, valid], [(b"x-n8n-secret", b"wrong")]):
+            responses.clear()
+            asyncio.run(middleware({**scope, "headers": headers}, receive, send))
+            assert responses[0]["status"] == 503
+        responses.clear()
+        asyncio.run(middleware({**scope, "headers": [valid]}, receive, send))
+        assert responses[0]["status"] == 204
+        responses.clear()
+        asyncio.run(
+            middleware({**scope, "path": "/api/support", "headers": [valid]}, receive, send)
+        )
+        assert responses[0]["status"] == 503
+        for _ in range(security.RESERVED_WORKER_MUTATIONS):
+            assert middleware._slots.acquire(blocking=False)
+        try:
+            responses.clear()
+            asyncio.run(middleware({**scope, "headers": [valid]}, receive, send))
+            assert responses[0]["status"] == 503
+        finally:
+            for _ in range(security.RESERVED_WORKER_MUTATIONS):
+                middleware._slots.release()
+    finally:
+        for _ in range(ordinary):
+            middleware._slots.release()
+            middleware._non_worker_slots.release()
+    responses.clear()
+    asyncio.run(middleware({**scope, "path": "/api/support"}, receive, send))
+    assert responses[0]["status"] == 204

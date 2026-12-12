@@ -25,7 +25,7 @@ from app.dispatch import notify
 from app.integrations import reject_json_constant, unique_json_object
 from app.models import Approval, Delivery, utcnow
 from app.privacy import minimized_order_payload, valid_text_fields
-from app.security import valid_integration_secret
+from app.security import valid_worker_header
 from app.services import (
     SupportRequestKeyConflict,
     audit,
@@ -44,14 +44,6 @@ from app.workers import (
 )
 
 router = APIRouter()
-
-
-def valid_worker_header(values: list[str] | None) -> bool:
-    return bool(
-        values
-        and len(values) == 1
-        and valid_integration_secret(values[0], settings.n8n_webhook_secret)
-    )
 
 
 async def webhook_body(request: Request):

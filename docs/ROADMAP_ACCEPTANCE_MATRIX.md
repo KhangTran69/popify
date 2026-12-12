@@ -100,3 +100,22 @@ validation separately. This continuation adds zero-initialized queue
 histograms, bounded timing labels, invalid acknowledgment diagnostics,
 and consistent worker completion metrics with clock-integrity alerts.
 No deployed monitoring, merchant participation or gate acceptance is inferred.
+
+
+Finalized operator pilot evaluation now has an explicit mode that requires
+both independently selected bindings, operator-supplied scope and comparable
+complete measurements. Interactive capture rechecks its selected plan and
+recording marker before finalizing. These are fail-closed engineering checks;
+operator-supplied labels or local seals alone never establish actual
+participation or independent acceptance.
+
+
+PR #99 at `e01cacb` completed 16/16 CommerceOps and autofix
+([48863387538](https://github.com/KhangTran69/popify/actions/runs/48863387538)),
+685 tests and 90.14% application coverage. Sustained scheduled and dispatch
+fully drained. #100 and #101 confirmed 687 and 690 tests, respectively,
+at 90.24% coverage; several Compose jobs encountered Docker Hub token
+500/504/timeout errors before service startup. No workload assertion was
+weakened. The next candidate adds bounded CI image acquisition retries and
+a fixed authenticated-worker admission reserve within the existing aggregate
+mutation limit; require its own actual workload and integration checks.

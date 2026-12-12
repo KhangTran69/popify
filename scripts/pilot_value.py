@@ -437,8 +437,15 @@ def main(argv=None):
     parser.add_argument("--require-session-evidence", action="store_true")
     parser.add_argument("--expected-plan-file", type=Path)
     parser.add_argument("--expected-export-digest-file", type=Path)
+    parser.add_argument("--require-finalized-operator-evidence", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.require_finalized_operator_evidence and not (
+            args.expected_plan_file and args.expected_export_digest_file
+        ):
+            raise ValueError(
+                "Finalized operator evidence requires both independently selected files"
+            )
         if args.expected_export_digest_file and not args.expected_plan_file:
             raise ValueError("An export digest requires its selected plan")
 
@@ -459,6 +466,13 @@ def main(argv=None):
             not isinstance(evidence, dict) or "sessions" not in evidence
         ):
             raise ValueError("Relative interval observations are required")
+        if args.require_finalized_operator_evidence and (
+            not isinstance(evidence, dict)
+            or evidence.get("scope") != "operator_supplied"
+            or "sessions" not in evidence
+            or "capture_binding" not in evidence
+        ):
+            raise ValueError("Finalized operator session evidence is required")
         report = summarize(evidence)
         if "capture_binding" in evidence and not args.expected_plan_file:
             raise ValueError("Bound session evidence requires its independently selected plan")
@@ -488,6 +502,8 @@ def main(argv=None):
         and report.get("measurement_protocol_status", "matched") == "matched"
     )
     if requires_comparable and not comparable:
+        return 2
+    if args.require_finalized_operator_evidence and report["comparison"]["status"] != "complete":
         return 2
     return 0
 

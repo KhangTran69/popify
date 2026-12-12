@@ -16,8 +16,8 @@ from pathlib import Path
 
 from scripts.archive_custody import private_dir, sync_dir
 from scripts.archive_lifecycle import custody_lock
-from scripts.local_evidence import read_private_bytes
-from scripts.pilot_provenance import export_digest, plan_for, valid_binding, verify_plan
+from scripts.local_evidence import read_bounded
+from scripts.pilot_provenance import canonical, export_digest, plan_for, valid_binding, verify_plan
 from scripts.pilot_value import (
     MAX_CASES_PER_COHORT,
     MAX_INPUT_BYTES,
@@ -93,10 +93,13 @@ def evidence(state):
 
 def read_state(root):
     root = Path(root)
-    raw = read_private_bytes(root / "capture.json", MAX_INPUT_BYTES)
-    state = parse_evidence(raw)
-    evidence(state)
-    return state
+
+    def parse(raw):
+        state = parse_evidence(raw)
+        evidence(state)
+        return state
+
+    return read_bounded(root / "capture.json", MAX_INPUT_BYTES, parse, private=True)
 
 
 def publish(path, value, *, replace=False):
@@ -241,6 +244,11 @@ def record_case(
         case["state"] = "recording"
         save_state(root, state)
         intervals, error = measure(read_command, clock)
+        # The selected plan is outside the capture lock. Revalidate it and the
+        # recording marker before replacing private state with a timed case.
+        if canonical(read_state(root)) != canonical(state):
+            raise ValueError("Capture changed during observation; inspect the private state")
+        require_plan(state, expected_plan)
         case.update(state="recorded" if intervals else "missing", intervals=intervals, error=error)
         save_state(root, state)
 
@@ -302,9 +310,14 @@ def seal_export(root, expected_plan, output):
     with custody_lock(root):
         state = read_state(root)
         require_plan(state, expected_plan)
-        raw = read_private_bytes(root / "evidence.json", MAX_INPUT_BYTES)
-        exported = parse_evidence(raw)
-        if exported != evidence(state):
+
+        def parse(raw):
+            exported = parse_evidence(raw)
+            summarize(exported)
+            return raw, exported
+
+        raw, exported = read_bounded(root / "evidence.json", MAX_INPUT_BYTES, parse, private=True)
+        if canonical(exported) != canonical(evidence(state)):
             raise ValueError("Export differs from the finalized capture")
         if any(case["state"] in ("unobserved", "recording") for case in all_cases(state)):
             raise ValueError("Finalize all preregistered observations before sealing")
