@@ -790,9 +790,12 @@ def test_equal_source_timestamp_conflict_preserves_order_and_safe_evidence(monke
     assert "Historical evidence" in dashboard.text
     assert "not proof that a conflict remains unresolved" in filtered.text
     assert "changed@example.test" not in filtered.text
-    assert "0 matching records" in client.get(
-        "/queues/deliveries?status=source_conflict&q=tied-partial"
-    ).text
+    no_match = client.get("/queues/deliveries?status=source_conflict&q=tied-partial")
+    assert "0 matching records" in no_match.text
+    detail = client.get(
+        f"/deliveries/{conflict_id}?from_queue=deliveries&status=source_conflict&page=1"
+    )
+    assert "/queues/deliveries?status=source_conflict" in detail.text
     for path in (f"/orders/{order_id}", f"/deliveries/{conflict_id}"):
         page = client.get(path)
         assert page.status_code == 200
@@ -806,4 +809,3 @@ def test_equal_source_timestamp_conflict_preserves_order_and_safe_evidence(monke
             db.scalar(select(func.count()).where(Audit.event == "source_timestamp_conflict")) == 2
         )
     assert "1 matching records" in client.get("/queues/deliveries?status=source_conflict").text
-
