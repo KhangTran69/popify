@@ -176,9 +176,10 @@ def inspect(outbox, kind, now, maximum_age, *, expected_binding=None):
     ):
         raise ValueError("Invalid required delivery evidence configuration")
     try:
-        if expected_binding is not None and selected_receiver_status(
-            outbox, expected_binding
-        ) != "matched":
+        if (
+            expected_binding is not None
+            and selected_receiver_status(outbox, expected_binding) != "matched"
+        ):
             raise ValueError("Durable receiver selection is unavailable")
         with locked_state(evidence_path(outbox)) as (_, data):
             validate(data)
