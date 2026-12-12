@@ -189,9 +189,7 @@ def test_admin_account_controls_and_audit(identity_db):
     )
     change = {"action": "role", "role": "reviewer", "csrf_token": token}
     for accept in ("*/*", "application/json", "text/html"):
-        rejected = admin.post(
-            "/operators/test-support", data=change, headers={"Accept": accept}
-        )
+        rejected = admin.post("/operators/test-support", data=change, headers={"Accept": accept})
         assert rejected.status_code == 409
         assert support.get("/").status_code == 200
     with identity_db() as db:
