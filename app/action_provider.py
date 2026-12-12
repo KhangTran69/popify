@@ -48,6 +48,7 @@ class ActionRequest:
 class ActionResult:
     state: ActionState
     detail: str
+    retry_after_seconds: int | None = None
 
 
 class ActionAdapter(Protocol):
@@ -94,6 +95,14 @@ def normalize_adapter_result(adapter, request):
         or not isinstance(result.detail, str)
         or not result.detail.strip()
         or not valid_text_fields(result.detail)
+        or (
+            result.retry_after_seconds is not None
+            and (
+                result.state != "retryable"
+                or type(result.retry_after_seconds) is not int
+                or not 0 <= result.retry_after_seconds <= 86400
+            )
+        )
     ):
         return ActionResult(
             "ambiguous",
@@ -107,4 +116,5 @@ def normalize_adapter_result(adapter, request):
     # mock copy or fixed generic text. Never persist arbitrary adapter detail.
     if type(adapter) is MockActionAdapter and result.detail == SAFE_MOCK_DETAILS[state]:
         return ActionResult(state, SAFE_MOCK_DETAILS[state])
-    return ActionResult(state, SAFE_ADAPTER_DETAILS[state])
+    retry_after = result.retry_after_seconds if state == "retryable" else None
+    return ActionResult(state, SAFE_ADAPTER_DETAILS[state], retry_after)

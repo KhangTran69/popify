@@ -858,6 +858,8 @@ def retry_delivery(
     delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if not delivery:
         raise HTTPException(404) from None
+    if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:
+        raise HTTPException(409, "Delivery does not belong to the selected store")
     if delivery.status not in ("failed", "exhausted"):
         raise HTTPException(409, "Delivery is not retryable or already queued")
     delivery.status = "received"

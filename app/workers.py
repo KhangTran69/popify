@@ -20,13 +20,14 @@ from app.services import (
 
 def process_next_delivery(db):
     bound_worker_lock_wait(db)
+    query = select(Delivery).where(
+        or_(Delivery.next_attempt_at.is_(None), Delivery.next_attempt_at <= utcnow()),
+        Delivery.status.in_(["received", "failed"]),
+    )
+    if settings.shopify_store_domain:
+        query = query.where(Delivery.shop_domain == settings.shopify_store_domain)
     pending = db.scalar(
-        select(Delivery)
-        .where(
-            or_(Delivery.next_attempt_at.is_(None), Delivery.next_attempt_at <= utcnow()),
-            Delivery.status.in_(["received", "failed"]),
-        )
-        .order_by(Delivery.id)
+        query.order_by(Delivery.id)
         .with_for_update(skip_locked=True)
         .limit(1)
     )
@@ -137,6 +138,8 @@ def scan_delayed_orders(db):
         )
     )
     eligible = (Order.fulfillment_status == "unfulfilled") & (Order.created_at < cutoff) & ~existing
+    if settings.shopify_store_domain:
+        eligible = eligible & (Order.shop_domain == settings.shopify_store_domain)
     orders = list(
         db.scalars(
             select(Order)

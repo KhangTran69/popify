@@ -809,3 +809,35 @@ def test_equal_source_timestamp_conflict_preserves_order_and_safe_evidence(monke
             db.scalar(select(func.count()).where(Audit.event == "source_timestamp_conflict")) == 2
         )
     assert "1 matching records" in client.get("/queues/deliveries?status=source_conflict").text
+
+
+def test_selected_store_change_blocks_old_queued_receipt_without_mutation(monkeypatch):
+    from app.operations import operational_snapshot
+    from app.workers import process_next_delivery
+
+    monkeypatch.setattr(settings, "shopify_store_domain", "selected.myshopify.com")
+    with TestingSession() as db:
+        old = Delivery(
+            webhook_id="old-store-receipt",
+            topic="orders/create",
+            shop_domain="previous.myshopify.com",
+            payload={"id": "old", "created_at": "2026-01-01T00:00:00Z"},
+        )
+        current = Delivery(
+            webhook_id="selected-store-receipt",
+            topic="orders/create",
+            shop_domain="selected.myshopify.com",
+            payload={"id": "current", "created_at": "2026-01-01T00:00:00Z"},
+        )
+        db.add_all([old, current])
+        db.commit()
+        assert process_delivery(db, old.id) == {"status": "scope_blocked"}
+        assert old.status == "received" and old.attempts == 0
+        assert process_next_delivery(db)["status"] == "processed"
+        assert process_next_delivery(db)["status"] == "idle"
+        assert db.scalar(select(func.count()).select_from(Order)) == 1
+        snapshot = operational_snapshot(db)
+        assert "selected_store_scope_conflict" in {alert["code"] for alert in snapshot["alerts"]}
+        assert "previous.myshopify.com" not in json.dumps(snapshot)
+        monkeypatch.setattr(settings, "shopify_store_domain", "")
+        assert "selected_store_scope_conflict" in operational_snapshot(db)["preserve_codes"]

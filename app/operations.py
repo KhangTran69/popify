@@ -7,7 +7,7 @@ from sqlalchemy import String, case, func, literal, or_, select
 from sqlalchemy import cast as sql_cast
 
 from app.config import settings
-from app.models import ActionExecution, Approval, Audit, Case, Delivery, utcnow
+from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.reconciliation_guard import inconsistent_confirmation
 from app.services import as_utc
 
@@ -191,6 +191,26 @@ def operational_snapshot(db, *, preview=False):
     def alert(code, severity, message, action):
         alerts.append({"code": code, "severity": severity, "message": message, "action": action})
 
+    if settings.shopify_store_domain:
+        outside_scope = any(
+            db.scalar(
+                select(model.id)
+                .where(model.shop_domain != settings.shopify_store_domain)
+                .limit(1)
+            )
+            is not None
+            for model in (Order, Delivery)
+        )
+        if outside_scope:
+            alert(
+                "selected_store_scope_conflict",
+                "critical",
+                "Saved order or receipt is outside the configured store.",
+                "Preserve the original records; review the selected store and data scope before processing.",
+            )
+    else:
+        # Removing the configured allowlist is not evidence that a known mismatch resolved.
+        preserve_codes.append("selected_store_scope_conflict")
     for item in workflow_activity(db):
         last = item["last"]
         state = (
