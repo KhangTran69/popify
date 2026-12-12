@@ -247,7 +247,7 @@ def verify_selected_store_scope(sessions):
             )
             db.add_all([old, current])
             db.commit()
-            old_id, current_id = old.id, current.id
+            old_id = old.id
             assert process_delivery(db, old_id)["status"] == "scope_blocked"
             assert process_next_delivery(db)["status"] == "processed"
             assert process_next_delivery(db)["status"] == "idle"
@@ -255,11 +255,10 @@ def verify_selected_store_scope(sessions):
             db.refresh(current)
             assert old.status == "received" and old.attempts == 0
             assert current.status == "processed"
-            assert db.scalar(
-                select(Order.id).where(
-                    Order.shop_domain == foreign, Order.external_id == "scope-old"
-                )
-            ) is None
+            foreign_receipt_order = db.scalar(
+                select(Order.id).where(Order.shop_domain == foreign, Order.external_id == "scope-old")
+            )
+            assert foreign_receipt_order is None
             foreign_order = Order(
                 shop_domain=foreign,
                 external_id="scope-foreign-delayed",
@@ -276,19 +275,20 @@ def verify_selected_store_scope(sessions):
             )
             assert selected_order_id is not None
             assert scan_delayed_orders(db) == (1, 1, False)
-            assert db.scalar(
+            selected_approval = db.scalar(
                 select(Approval.id).where(
                     Approval.subject_type == "order",
                     Approval.subject_id == selected_order_id,
                     Approval.proposed_action == "review_delayed_order",
                 )
-            ) is not None
-            assert db.scalar(
+            )
+            assert selected_approval is not None
+            foreign_approval = db.scalar(
                 select(Approval.id).where(
-                    Approval.subject_type == "order",
-                    Approval.subject_id == foreign_order_id,
+                    Approval.subject_type == "order", Approval.subject_id == foreign_order_id
                 )
-            ) is None
+            )
+            assert foreign_approval is None
         with sessions() as monitor:
             configure_monitor_transaction(monitor)
             review = inspect_scope(monitor)
