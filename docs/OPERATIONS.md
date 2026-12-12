@@ -606,3 +606,16 @@ missing or inconsistent observations fail the diagnostic check separately.
 On a failed workload the collector still preserves available observations.
 These are server-side completion-order timings, not a replacement for the
 existing network acknowledgment measurements or a root-cause conclusion.
+
+
+The cold-receipt-startup CI job recreates the API process six times against a
+disposable PostgreSQL database, keeping n8n stopped for this isolated check.
+It sends the first actual signed order immediately after Compose health,
+verifies an exact duplicate and independently queries the saved receipt and
+audit events. Each recreated container must emit exactly one valid 202 timing
+observation. The aggregate first-receipt p95 must meet the unchanged 500 ms
+limit; with six samples the nearest-rank p95 includes the slowest. No receipt
+is discarded or retried for timing. The artifact retains observations even
+when the check fails. The eight original scheduled n8n profiles still run
+separately; the isolated startup drill does not establish a deployed SLA or
+prove the historical latency excursion's cause.

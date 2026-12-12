@@ -205,3 +205,37 @@ def test_policy_selection_cli_is_no_clobber_and_rejects_drift(tmp_path, monkeypa
     report = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert report["policy_binding_verified"] and report["gate_decision"] == "not_evaluated"
     assert original.decode().strip() not in json.dumps(report)
+
+
+def test_summary_rejects_changed_window_with_unchanged_policy_token(tmp_path, monkeypatch, capsys):
+    tmp_path.chmod(0o700)
+    selected = tmp_path / "selection"
+    history = tmp_path / "history"
+    binding = "a" * 64
+    watchdog_history.publish_policy(selected, binding, window())
+    watchdog_history.record(history, window(), 1000, "healthy", binding=binding)
+    monkeypatch.setattr(watchdog_history.time, "time", lambda: 1300)
+    args = [str(history), "--expected-policy-file", str(selected)]
+    assert watchdog_history.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["policy_window_verified"]
+    data = json.loads(history.read_text())
+    data["schedule"]["scope"] = "operator_supplied"
+    history.write_text(json.dumps(data))
+    before = history.read_bytes()
+    assert watchdog_history.main(args) == 2
+    assert json.loads(capsys.readouterr().out) == {"status": "unavailable"}
+    assert history.read_bytes() == before
+
+
+def test_legacy_opaque_selection_is_explicitly_window_unverified(tmp_path, monkeypatch, capsys):
+    tmp_path.chmod(0o700)
+    selected = tmp_path / "legacy-selection"
+    selected.write_text("a" * 64 + "\n")
+    selected.chmod(0o600)
+    history = tmp_path / "history"
+    watchdog_history.record(history, window(), 1000, "healthy", binding="a" * 64)
+    monkeypatch.setattr(watchdog_history.time, "time", lambda: 1300)
+    assert watchdog_history.main([str(history), "--expected-policy-file", str(selected)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["policy_binding_verified"] and not report["policy_window_verified"]
+    assert report["gate_decision"] == "not_evaluated"
