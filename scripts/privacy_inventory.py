@@ -22,6 +22,7 @@ from app.models import (
     Order,
     utcnow,
 )
+from scripts.single_store_review import inspect_scope
 
 
 def _aged_evidence(db, cutoff):
@@ -99,6 +100,35 @@ def _aged_evidence(db, cutoff):
     }
 
 
+def aged_active_work(db, cutoff):
+    """Age alone never makes pending work or unresolved execution disposable."""
+    result = {}
+    for name, model, timestamp, pending in (
+        ("deliveries", Delivery, Delivery.received_at, Delivery.status != "processed"),
+        ("support_cases", Case, Case.created_at, Case.status != "resolved_mock"),
+        (
+            "approval_snapshots",
+            Approval,
+            Approval.created_at,
+            (Approval.status == "pending")
+            | Approval.execution_status.in_(
+                ("queued", "retryable", "failed", "exhausted", "ambiguous", "disputed",
+                 "evidence_changed", "blocked_prior_outcome", "invalid_action")
+            ),
+        ),
+        (
+            "action_executions",
+            ActionExecution,
+            ActionExecution.created_at,
+            ActionExecution.state != "succeeded",
+        ),
+    ):
+        result[name] = db.scalar(
+            select(func.count()).select_from(model).where(timestamp < cutoff, pending)
+        )
+    return result
+
+
 def inventory(db, days):
     configure_monitor_transaction(db)
     now = utcnow()
@@ -124,6 +154,9 @@ def inventory(db, days):
         select(func.count()).select_from(Case).where(Case.customer_email.is_not(None))
     )
     result["aged_evidence"] = _aged_evidence(db, cutoff)
+    result["aged_active_work"] = aged_active_work(db, cutoff)
+    result["single_store_scope"] = inspect_scope(db)
+    result["business_deletion_authorized"] = False
     result["authentication_artifacts"] = {
         name: db.scalar(select(func.count()).select_from(model).where(model.expires_at <= now))
         for name, model in (

@@ -268,3 +268,9 @@ host-resource, lifecycle and dispatch drift checks. Bound alert delivery
 cannot be bypassed by the manual ID-only acknowledgement CLI. These are
 technical prerequisites; deployed topology, independently staffed delivery
 and actual acceptance remain external.
+
+Single-store scope inspection now identifies aggregate foreign-store orders,
+receipts, linked support cases and approval subjects without emitting their
+identities. Retention inventory includes aged active or unresolved work and
+explicitly does not authorize deletion. This supports enrollment and retention
+review but does not implement shared multi-store operation or prove isolation.
