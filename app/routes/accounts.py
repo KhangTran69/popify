@@ -240,10 +240,11 @@ def operator_update(
             "Use sign out for your own session; another administrator must change your account.",
         )
     browser = "text/html" in request.headers.get("accept", "")
-    if browser and observed_version is None:
-        return render_operators(
-            request, page, actor, db, error="Open the current account list before making changes."
-        )
+    if observed_version is None:
+        message = "Open the current account list before making changes."
+        if browser:
+            return render_operators(request, page, actor, db, error=message)
+        raise HTTPException(409, message)
     try:
         manage_account(
             db,
