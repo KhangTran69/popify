@@ -303,8 +303,10 @@ def record_guidance(
                 "href": f"/approvals/{entity.replacement_approval_id}{detail_query}",
                 "link": "Open replacement approval",
             }
-        if scope_blocked and entity.status != "rejected" and status not in (
-            "succeeded", "reconciled_completed"
+        if (
+            scope_blocked
+            and entity.status != "rejected"
+            and status not in ("succeeded", "reconciled_completed")
         ):
             return scope_blocked_guidance()
         if entity.status == "pending" and freshness_differences:

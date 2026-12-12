@@ -156,8 +156,10 @@ def test_recovery_workspace_exposes_scope_blocks_without_retry_controls(monkeypa
         db.add(delivery)
         db.commit()
         ids = {
-            ("case", queued.id), ("case", failed.id),
-            ("approval", approval.id), ("delivery", delivery.id),
+            ("case", queued.id),
+            ("case", failed.id),
+            ("approval", approval.id),
+            ("delivery", delivery.id),
         }
         failed_id, approval_id, delivery_id = failed.id, approval.id, delivery.id
         monkeypatch.setattr(settings, "shopify_store_domain", "new.myshopify.com")

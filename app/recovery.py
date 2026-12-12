@@ -137,9 +137,9 @@ def recovery_union(now=None):
             Approval.attempts.label("attempts"),
             Approval.next_attempt_at.label("next_attempt_at"),
             Approval.created_at.label("occurred_at"),
-            _approval_category(now, has_prior_terminal, inconsistent, started, approval_blocked).label(
-                "category"
-            ),
+            _approval_category(
+                now, has_prior_terminal, inconsistent, started, approval_blocked
+            ).label("category"),
             has_prior_terminal.label("prior_terminal"),
             inconsistent.label("inconsistent"),
             approval_blocked.label("scope_blocked"),
@@ -183,7 +183,9 @@ def recovery_union(now=None):
         (literal("Support case #") + cast(Case.id, String)).label("label"),
         case(
             (case_blocked, scope_reason),
-            else_=func.coalesce(Case.failure_detail, literal("Support triage needs another attempt")),
+            else_=func.coalesce(
+                Case.failure_detail, literal("Support triage needs another attempt")
+            ),
         ).label("reason"),
         Case.status.label("raw_state"),
         Case.attempts.label("attempts"),
