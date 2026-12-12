@@ -70,7 +70,7 @@ from app.services import (
 from app.services.approvals import verified_linked_order
 from app.services.reconciliation import reconciliation_field_errors
 from app.services.support import prepare_separate_support_key
-from app.store_scope import case_scope_allowed, case_scope_condition
+from app.store_scope import approval_scope_blocked, case_scope_allowed, case_scope_condition
 from app.templating import templates
 
 router = APIRouter()
@@ -690,13 +690,26 @@ def detail_response(
             }
             for revision in revisions
         ]
+    scope_blocked = False
+    if kind == "case":
+        scope_blocked = not case_scope_allowed(db, entity.id)
+    elif kind in ("delivery", "order"):
+        scope_blocked = bool(
+            settings.shopify_store_domain and entity.shop_domain != settings.shopify_store_domain
+        )
+    elif kind == "approval":
+        scope_blocked = bool(
+            db.scalar(select(approval_scope_blocked()).where(Approval.id == entity.id))
+        )
     refresh_supported = bool(
-        kind == "approval"
+        not scope_blocked
+        and kind == "approval"
         and (entity.kind, entity.subject_type, entity.proposed_action) in ACTION_CONTRACTS
         and not refresh_blocked_by_execution
     )
     preview_run_due = bool(
-        kind == "approval"
+        not scope_blocked
+        and kind == "approval"
         and entity.execution_status in ("queued", "retryable")
         and not (own_action_execution and own_action_execution.state == "started")
         and (not entity.next_attempt_at or as_utc(entity.next_attempt_at) <= utcnow())
@@ -717,6 +730,7 @@ def detail_response(
         reconciliation_valid=reconciliation_valid,
         preview_mode=settings.preview_mode,
         retry_due=preview_run_due,
+        scope_blocked=scope_blocked,
     )
     if reconciliation_form is not None:
         current_revision = reconciliation.revision if reconciliation else 0
@@ -792,11 +806,13 @@ def detail_response(
             "ambiguous_execution": ambiguous_execution,
             "own_action_execution": own_action_execution,
             "record_guidance": guidance,
+            "scope_blocked": scope_blocked,
             "decision_error": decision_error,
             "reconciliation_form": reconciliation_form or {"errors": {}, "values": {}},
             "scenario_id": scenario_id,
             "refresh_supported": refresh_supported,
-            "preview_can_demonstrate_blocked": settings.preview_mode
+            "preview_can_demonstrate_blocked": not scope_blocked
+            and settings.preview_mode
             and kind == "approval"
             and entity.status == "pending"
             and (entity.kind, entity.subject_type, entity.proposed_action) not in ACTION_CONTRACTS

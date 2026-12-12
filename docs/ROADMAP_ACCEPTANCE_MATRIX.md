@@ -306,3 +306,19 @@ escalation outbox retains its critical incident through partial recovery;
 actual independent receiver ownership and delivery remain external. Provider
 retry-after survives automatic exhaustion and remains binding on manual
 requeue. These safeguards require their own exact-revision validation.
+
+
+### Consolidated current-main candidate (December 12)
+
+#121–124 completed 17/17 CommerceOps jobs each. #124 at `eacb97a`
+([48910897297](https://github.com/KhangTran69/popify/actions/runs/48910897297))
+passed 796 tests / 90.85% coverage. Six fresh starts measured acknowledgment
+p95 44.353 ms; overload 38.288 ms, mixed 10.767 ms, and sustained dispatch
+9.043 ms, with zero final backlog. The historical 4.53-second acknowledgment
+cause remains unestablished. #125–126 extend selected-store and retry/receiver
+safeguards; their exact-revision checks remain distinct. The consolidation
+includes scope-aware recovery presentation and restricted-runtime deletion
+regressions. The main tree at `3f5f335` equals the common
+ancestor tree, so recording both parents retains main history without losing
+content. Require all exact-revision checks and independent review. No original
+acceptance entry or decision gate is satisfied by these synthetic results.

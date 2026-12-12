@@ -7,8 +7,9 @@ import pytest
 from sqlalchemy import func, select
 
 from app.config import settings
-from app.models import ActionExecution, Approval, Audit, Case, Order, utcnow
+from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.operations import operational_snapshot
+from app.recovery import recovery_counts, recovery_page
 from app.services import (
     ApprovalEvidenceStale,
     SupportRequestKeyConflict,
@@ -136,3 +137,43 @@ def test_direct_triage_does_not_repeat_terminal_or_early_work():
         assert process_support(db, case).status == "needs_review"
         assert process_support(db, case).attempts == 1
         assert db.scalar(select(func.count()).select_from(Approval)) == 1
+
+
+def test_recovery_workspace_exposes_scope_blocks_without_retry_controls(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_store_domain", "old.myshopify.com")
+    with TestingSession() as db:
+        queued = queue_support(db, "Synthetic queued", None, None)
+        failed = queue_support(db, "Synthetic failed", None, None)
+        failed.status = "failed"
+        failed.attempts = 1
+        subject = create_support_case(db, "Synthetic approval", None, None)
+        approval = db.scalar(select(Approval).where(Approval.subject_id == subject.id))
+        delivery = Delivery(
+            webhook_id="synthetic-scope-receipt",
+            topic="orders/create",
+            shop_domain="old.myshopify.com",
+        )
+        db.add(delivery)
+        db.commit()
+        ids = {
+            ("case", queued.id), ("case", failed.id),
+            ("approval", approval.id), ("delivery", delivery.id),
+        }
+        failed_id, approval_id, delivery_id = failed.id, approval.id, delivery.id
+        monkeypatch.setattr(settings, "shopify_store_domain", "new.myshopify.com")
+        rows, total, _, _ = recovery_page(db, category="blocked")
+        assert total == recovery_counts(db)["blocked"] == 4
+        assert {(row["source"], row["record_id"]) for row in rows} == ids
+        assert all(row["scope_blocked"] and "do not retry" in row["next_action"] for row in rows)
+        assert recovery_counts(db)["eligible"] == 0
+    sign_in()
+    for url, forbidden in (
+        (f"/cases/{failed_id}", "Queue triage retry"),
+        (f"/deliveries/{delivery_id}", "Queue delivery retry"),
+        (f"/approvals/{approval_id}", "Approve mock action"),
+    ):
+        page = client.get(url)
+        assert page.status_code == 200
+        assert "Selected-store scope requires review" in page.text
+        assert forbidden not in page.text
+    assert "Reject" in client.get(f"/approvals/{approval_id}").text

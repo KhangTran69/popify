@@ -703,3 +703,11 @@ cannot waive it. No live provider adapter is registered.
 Use a dedicated escalation outbox: publication rejects unrelated pending or
 active alert codes atomically and rejects aliases involving state, retry,
 receiver, heartbeat or lock files, including selected history inputs.
+
+
+The recovery workspace includes scope-blocked fresh queued inquiries and receipts,
+not just failed retries. It classifies them as blocked, preserves existing
+uncertain-outcome reconciliation and removes unavailable retry controls.
+Inspect saved history and independently verify the store and intake evidence;
+never rebind legacy records simply to release a queue. Synthetic restricted
+runtime verification also explicitly denies business-table deletion and truncation.

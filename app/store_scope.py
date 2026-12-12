@@ -6,10 +6,10 @@ mode. Explicit selection never guesses the store of a historical inquiry.
 
 import hashlib
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, literal, or_, select
 
 from app.config import canonical_shop_domain, settings
-from app.models import Audit, Case, Order
+from app.models import Approval, Audit, Case, Order
 
 SCOPE_EVENT = "support_scope_bound"
 
@@ -50,3 +50,30 @@ def case_scope_condition(configured=None):
 
 def case_scope_allowed(db, case_id):
     return db.scalar(select(Case.id).where(Case.id == case_id, case_scope_condition())) is not None
+
+
+def stored_order_scope_blocked(model):
+    """Match the explicit selected-store guard for orders and receipts."""
+    if not settings.shopify_store_domain:
+        return literal(False)
+    return model.shop_domain != settings.shopify_store_domain
+
+
+def approval_scope_blocked():
+    """Classify existing mismatched subjects without rewriting historical decisions."""
+    case_blocked = (
+        select(Case.id)
+        .where(Case.id == Approval.subject_id, ~case_scope_condition())
+        .correlate(Approval)
+        .exists()
+    )
+    order_blocked = (
+        select(Order.id)
+        .where(Order.id == Approval.subject_id, stored_order_scope_blocked(Order))
+        .correlate(Approval)
+        .exists()
+    )
+    return or_(
+        (Approval.subject_type == "case") & case_blocked,
+        (Approval.subject_type == "order") & order_blocked,
+    )

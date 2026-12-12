@@ -24,6 +24,10 @@ EVENT_COPY = {
         "Customer request saved",
         "A synthetic inquiry started this isolated scenario.",
     ),
+    "support_scope_bound": (
+        "Inquiry scope recorded",
+        "The selected-store scope was bound at intake; later configuration changes do not rebind it.",
+    ),
     "inquiry_queued": (
         "Customer request saved",
         "The inquiry is persisted and waiting for support automation.",
@@ -245,6 +249,7 @@ def record_guidance(
     reconciliation_valid=True,
     preview_mode=False,
     retry_due=False,
+    scope_blocked=False,
 ):
     """Describe the persisted state and its one supported operator next step."""
     freshness_differences = freshness_differences or []
@@ -298,6 +303,10 @@ def record_guidance(
                 "href": f"/approvals/{entity.replacement_approval_id}{detail_query}",
                 "link": "Open replacement approval",
             }
+        if scope_blocked and entity.status != "rejected" and status not in (
+            "succeeded", "reconciled_completed"
+        ):
+            return scope_blocked_guidance()
         if entity.status == "pending" and freshness_differences:
             possible = refresh_supported and not refresh_blocked
             return {
@@ -428,6 +437,8 @@ def record_guidance(
                 "href": "#approval-revisions",
                 "link": "Review approval revisions",
             }
+    if scope_blocked:
+        return scope_blocked_guidance()
     if kind == "case" and entity.status in ("failed", "exhausted"):
         eligible = (
             entity.status == "exhausted"
@@ -522,4 +533,14 @@ def record_guidance(
         "action": "Review the operational journey for linked decisions and persisted outcomes.",
         "href": "#operational-journey",
         "link": "Review operational history",
+    }
+
+
+def scope_blocked_guidance():
+    return {
+        "tone": "bad",
+        "state": "Selected-store scope blocked",
+        "action": "Preserve the record. Ask a maintainer to review selected-store evidence; do not retry, rebind or create a new action.",
+        "href": "#operational-journey",
+        "link": "Review saved history",
     }
