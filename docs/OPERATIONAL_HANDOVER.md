@@ -180,3 +180,10 @@ and uncertain-classification guidance remains authoritative. This does not
 make outbound customer text anonymous, authorize external AI processing or
 change historical records; the separate privacy and processing approval gate
 still applies.
+
+Before approved private staging handover, run the read-only configuration
+and HTTPS boundary checks, then retain the existing independent host,
+firewall, identity, revocation and rollback observations. For a selected
+HTTPS alert receiver, an ID-only manual acknowledgement cannot replace
+verified receipt delivery; preserve the outbox and assign independent
+escalation ownership when delivery is blocked.

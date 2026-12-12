@@ -649,3 +649,29 @@ def test_cannot_assign_unresolved_legacy_retry_to_selected_receiver(tmp_path):
             delivery_binding_key=b"k" * 32,
         )
     assert update_outbox(path) == events
+
+
+def test_manual_ack_cannot_bypass_selected_receiver(tmp_path, capsys):
+    from scripts.check_operations import main
+    from scripts.delivery_evidence import enforce_selection
+
+    outbox = tmp_path / "outbox.json"
+    event = update_outbox(
+        outbox,
+        {
+            "status": "attention",
+            "alerts": [
+                {
+                    "code": "orders_overdue",
+                    "severity": "warning",
+                    "message": "Synthetic queue delay.",
+                    "action": "Inspect the queue.",
+                }
+            ],
+        },
+    )[0]
+    enforce_selection(outbox, "a" * 64, initialize=True)
+    before = outbox.read_bytes()
+    assert main(["--outbox-file", str(outbox), "--ack-event", event["event_id"]]) == 2
+    assert outbox.read_bytes() == before
+    assert json.loads(capsys.readouterr().out)["status"] == "unavailable"
