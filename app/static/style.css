@@ -66,3 +66,8 @@ button,.button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 .pill,.mode{white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .sidebar-bottom,.sidebar nav a,.sidebar .brand{overflow-wrap:anywhere}
 @media(max-width:800px){.top{min-height:58px}}
+
+/* Keep independently actionable toolbar links large and separated, even when
+   a longer record title or user text-spacing preferences wrap the header. */
+.top-actions{min-width:0;max-width:100%;gap:12px;align-items:stretch}
+.top-actions>.button{flex:0 0 auto;min-height:36px;min-width:24px;max-width:100%;white-space:normal}

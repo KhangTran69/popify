@@ -550,3 +550,39 @@ removing a source. These checks do not establish remote immutability or
 eliminate the need to quiesce noncooperating processes in approved custody
 directories. Do not acknowledge a copy or remove a redundant archive if
 verification reports a changed name, directory or retained copy.
+
+
+### Worker class fairness during mutation admission
+
+The aggregate cap stays 64, with the ordinary mutation cap of 60 and
+login cap of four. The shared pool has 61 slots; order processing,
+support triage and exception scanning each have one separate worker
+slot available when the shared pool is full. Each authenticated worker
+class is bounded to 16 concurrent requests across both pools, preserving the
+existing 1–16 worker concurrency verification range. Only
+recognized POST worker routes with exactly one valid credential qualify.
+An ordinary request cannot acquire a reserved slot. Slots are released on
+completion, cancellation, timeout and failure. This is process-local
+admission protection, not a distributed fairness or latency guarantee.
+The concurrent ASGI regression holds 60 actual intake calls open, admits
+all three worker classes, rejects excess traffic, cancels and replaces
+one reserved call, and verifies recovery. Keep actual HTTP/n8n workload
+and approved deployed capacity validation separate.
+
+The fixed-label private `popify_mutation_admission_active` gauge reports
+actual acquired mutation slots per process (ordinary, orders, support and
+approvals), including the body-read interval. Saturation and recovery tests
+check all four values and their return to zero.
+
+The disposable PostgreSQL identity verifier now uses actual ASGI HTTP routing
+to hold the full ordinary budget, then processes committed synthetic orders,
+support and exception work through the authenticated worker endpoints. It
+checks exactly-once records, pending human approvals, absence of unintended
+execution and zero active slots after recovery. This is complementary to,
+not a replacement for, the unchanged real-network scheduled n8n profiles
+and approved deployed capacity measurement.
+
+The approval-page browser scan found a WCAG 2.2 target-size violation on
+the two top toolbar links. Preserve their minimum dimensions and separation
+when the header wraps; the browser regression checks the actual target
+rectangles and retains the full axe, reflow and spacing assertions.
