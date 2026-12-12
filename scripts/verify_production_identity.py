@@ -45,7 +45,7 @@ from app.reconciliation_guard import valid_confirmation
 from app.recovery import recovery_page
 from app.schema import migration_paths
 from app.security import MAX_CONCURRENT_MUTATIONS, RESERVED_WORKER_MUTATIONS
-from app.services import prior_terminal_execution
+from app.services import prior_terminal_execution, queue_support
 from scripts.migrate import migrate
 from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
 from scripts.verify_runtime_role import run as verify_runtime_role
@@ -130,22 +130,18 @@ def verify_delivery_batches(sessions):
 def verify_support_batches(sessions):
     keys = [f"production-support-batch-{i}" for i in range(9)]
     with sessions() as db:
+        # Exercise the real intake transaction and its selected-store binding.
         for key in keys:
-            db.add(
-                Case(
-                    request_key=key,
-                    correlation_id=key,
-                    message="Synthetic inquiry",
-                    status="queued",
-                )
-            )
+            queue_support(db, "Synthetic inquiry", None, None, key)
+        future = queue_support(db, "Synthetic retry", None, None, "production-support-future")
+        future.status = "failed"
+        future.attempts = 1
+        future.next_attempt_at = utcnow() + timedelta(hours=1)
         db.add(
             Case(
-                request_key="production-support-future",
-                message="Synthetic retry",
-                status="failed",
-                attempts=1,
-                next_attempt_at=utcnow() + timedelta(hours=1),
+                request_key="production-support-unbound",
+                message="Synthetic legacy unbound inquiry",
+                status="queued",
             )
         )
         db.commit()
@@ -180,6 +176,18 @@ def verify_support_batches(sessions):
             assert len(approvals) == 1 and approvals[0].status == "pending"
         future = db.scalar(select(Case).where(Case.request_key == "production-support-future"))
         assert future.status == "failed" and future.attempts == 1
+        unbound = db.scalar(select(Case).where(Case.request_key == "production-support-unbound"))
+        assert unbound.status == "queued" and unbound.attempts == 0 and unbound.draft is None
+        assert not list(
+            db.scalars(
+                select(Approval).where(
+                    Approval.subject_type == "case", Approval.subject_id == unbound.id
+                )
+            )
+        )
+    print(
+        "PASS: explicit-store triage excluded an unbound historical fixture without mutation"
+    )
     print(
         "PASS: competing support batches created nine pending approvals exactly once at five-item limit and skipped future retry"
     )
@@ -238,10 +246,7 @@ def verify_worker_lock_contention(sessions):
         with sessions() as db:
             blocked = db.scalar(select(Delivery).where(Delivery.webhook_id == blocked_key))
             assert blocked.status == "processed" and blocked.attempts == 1
-            db.add(
-                Case(request_key="ci-lock-support", message="Synthetic inquiry", status="queued")
-            )
-            db.commit()
+            queue_support(db, "Synthetic inquiry", None, None, "ci-lock-support")
         with sessions() as blocker:
             blocker.execute(text("LOCK TABLE approvals IN SHARE MODE"))
             response = client.post("/api/n8n/triage-next?batch_size=5", headers=headers)

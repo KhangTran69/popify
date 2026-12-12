@@ -53,9 +53,12 @@ def test_scope_change_preserves_queued_inquiry_and_blocks_replay(monkeypatch):
         db.refresh(old)
         assert old.status == "queued" and old.order_id is None and old.draft is None
         assert old.attempts == 0
-        assert db.scalar(
-            select(func.count()).select_from(Approval).where(Approval.subject_id == old_id)
-        ) == 0
+        assert (
+            db.scalar(
+                select(func.count()).select_from(Approval).where(Approval.subject_id == old_id)
+            )
+            == 0
+        )
         report = inspect_scope(db)
         assert report["support_scope_blocked_cases"] == 1
         snapshot = operational_snapshot(db)
@@ -89,9 +92,7 @@ def test_scope_change_blocks_review_and_manual_retry_without_discarding_history(
         pending_case.status = "failed"
         db.commit()
         token = sign_in()
-        response = client.post(
-            f"/cases/{pending_case.id}/retry", data={"csrf_token": token}
-        )
+        response = client.post(f"/cases/{pending_case.id}/retry", data={"csrf_token": token})
         assert response.status_code == 409
 
 
