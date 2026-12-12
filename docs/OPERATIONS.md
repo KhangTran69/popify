@@ -619,3 +619,28 @@ is discarded or retried for timing. The artifact retains observations even
 when the check fails. The eight original scheduled n8n profiles still run
 separately; the isolated startup drill does not establish a deployed SLA or
 prove the historical latency excursion's cause.
+
+### Independently check the fixed workload evidence package
+
+Successful scheduled-workload jobs bind their two diagnostic files to the
+actual checked-out merge revision, workflow run ID, run attempt and fixed
+profile with SHA-256 digests. A failed workload still preserves available
+logs but does not publish a success manifest. An independent reviewer should
+select the actual tested merge SHA and run/attempt from the trusted GitHub
+run record, download the eight ZIPs without extracting them, and run:
+
+```sh
+python -m scripts.workload_evidence verify --revision FULL_TESTED_SHA \\
+  --run-id RUN_ID --run-attempt 1 scheduled-workload-*.zip
+```
+
+When specific jobs were selectively rerun, specify their independently
+verified attempt using `--attempt PROFILE=NUMBER` for each override. The
+verifier refuses missing/duplicate profiles, unexpected archive members,
+wrong revision/run/attempt, altered bytes, mismatched profile counts and
+receipt evidence, and violations of the existing workload limits. It does
+not extract ZIP members or export raw log lines. Earlier unbound artifacts
+remain historical evidence and cannot satisfy this new consistency check.
+The manifest is not a signature or independent proof of CI authenticity;
+use the trusted run record, all original jobs and independent review.
+The output is repository evidence only, never operational acceptance.
