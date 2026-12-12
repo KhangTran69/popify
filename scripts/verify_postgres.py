@@ -171,6 +171,57 @@ def verify_intake_contention(sessions, raw, headers):
     print("PASS: signed intake without event ID and support intake recover from bounded locks")
 
 
+def verify_equal_timestamp_conflict(sessions):
+    """Competing same-instant receipts preserve one order and the losing evidence."""
+    identity = "tied-" + uuid.uuid4().hex
+    delivery_ids = []
+    with sessions() as db:
+        for amount in ("10.00", "20.00"):
+            delivery = Delivery(
+                webhook_id=identity + amount,
+                topic="orders/updated",
+                shop_domain="demo.myshopify.com",
+                payload={
+                    "id": identity,
+                    "total_price": amount,
+                    "updated_at": "2026-01-01T00:00:00Z",
+                },
+            )
+            db.add(delivery)
+            db.flush()
+            delivery_ids.append(delivery.id)
+        db.commit()
+
+    def process(delivery_id):
+        with sessions() as db:
+            return process_delivery(db, delivery_id)["status"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(process, delivery_ids)) == ["processed", "processed"]
+    with sessions() as db:
+        order = db.scalar(select(Order).where(Order.external_id == identity))
+        assert order.total in ("10.00", "20.00")
+        deliveries = list(db.scalars(select(Delivery).where(Delivery.id.in_(delivery_ids))))
+        losing = next(row for row in deliveries if row.payload["total_price"] != order.total)
+        events = list(
+            db.scalars(
+                select(Audit).where(
+                    Audit.event == "source_timestamp_conflict",
+                    Audit.correlation_id == losing.webhook_id,
+                )
+            )
+        )
+        assert {(item.entity_type, item.entity_id) for item in events} == {
+            ("order", order.id),
+            ("delivery", losing.id),
+        }
+        assert all(item.details == {"differing_fields": ["total"]} for item in events)
+        assert all(row.status == "processed" and row.attempts == 1 for row in deliveries)
+    print(
+        "PASS: competing equal-timestamp receipts preserve the winning facts and conflict evidence"
+    )
+
+
 def verify_observation_contention(isolated, sessions):
     """A held relation must produce unavailable observations, then recover."""
     sqlstates = []
@@ -1210,6 +1261,7 @@ def run():
             assert original.state == "ambiguous" and original.attempts == 1
 
         verify_intake_contention(sessions, raw, headers)
+        verify_equal_timestamp_conflict(sessions)
         verify_observation_contention(isolated, sessions)
         measure_workflow_index(isolated)
         print(

@@ -216,3 +216,10 @@ document into preregistration, recording and finalized evaluation. Require
 current-revision application, browser and evidence regression validation.
 Neither synthetic handling-time records nor document equality establish
 merchant participation, privacy approval or measured commercial value.
+
+Equal-timestamp conflict handling retains the existing signed intake and
+monotonic ordering rules while recording disputed field names in order and
+delivery audit history. Regression and PostgreSQL concurrency checks must
+verify the same winning facts, no second order and no unintended action.
+An authorized development-store exercise is still required; synthetic signed
+receipts do not prove actual Shopify timestamp semantics.

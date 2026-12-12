@@ -721,3 +721,72 @@ def test_new_signed_receipt_logs_complete_bounded_phase_timings(monkeypatch):
     assert "webhook_phases_ms" not in requests[1]
     encoded = json.dumps(requests)
     assert "private-phase" not in encoded and "synthetic-phase-id" not in encoded
+
+
+def test_equal_source_timestamp_conflict_preserves_order_and_safe_evidence(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    original = {
+        "id": "synthetic-tied-order",
+        "name": "#TIED",
+        "email": "original@example.test",
+        "total_price": "12.00",
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+
+    def send(payload, key):
+        raw = json.dumps(payload).encode()
+        response = client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": sig(raw),
+                "X-Shopify-Webhook-Id": key,
+                "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                "X-Shopify-Topic": "orders/updated",
+            },
+        )
+        assert response.status_code == 202
+        delivery_id = response.json()["delivery_id"]
+        with TestingSession() as db:
+            assert process_delivery(db, delivery_id)["status"] == "processed"
+        return delivery_id
+
+    send(original, "tied-original")
+    # Equal instant, different offset and omitted facts are not conflicts.
+    send(
+        {"id": original["id"], "updated_at": "2026-01-01T08:00:00+08:00"},
+        "tied-partial",
+    )
+    send({**original, "updated_at": "2025-12-31T23:59:59Z"}, "older")
+    conflict_id = send(
+        {**original, "email": "changed@example.test", "total_price": "99.00"},
+        "tied-conflict",
+    )
+    with TestingSession() as db:
+        order = db.scalar(select(Order))
+        assert order.email == original["email"] and order.total == "12.00"
+        order_id = order.id
+        assert db.get(Delivery, conflict_id).status == "processed"
+        events = list(db.scalars(select(Audit).where(Audit.event == "source_timestamp_conflict")))
+        assert {(event.entity_type, event.entity_id) for event in events} == {
+            ("order", order_id),
+            ("delivery", conflict_id),
+        }
+        assert all(event.details == {"differing_fields": ["email", "total"]} for event in events)
+        assert db.scalar(select(func.count()).where(Audit.event == "stale_event_ignored")) == 3
+        assert db.scalar(select(Approval)) is None
+        assert process_delivery(db, conflict_id)["status"] == "duplicate"
+    sign_in()
+    for path in (f"/orders/{order_id}", f"/deliveries/{conflict_id}"):
+        page = client.get(path)
+        assert page.status_code == 200
+        assert "Conflicting facts at the same source timestamp" in page.text
+        assert "did not overwrite the saved order" in page.text
+    # A genuinely newer signed event still updates the saved order.
+    send({**original, "total_price": "22.00", "updated_at": "2026-01-02T00:00:00Z"}, "newer")
+    with TestingSession() as db:
+        assert db.get(Order, order_id).total == "22.00"
+        assert (
+            db.scalar(select(func.count()).where(Audit.event == "source_timestamp_conflict")) == 2
+        )

@@ -139,3 +139,10 @@ preparation of the same conflicting content yields the same key while the
 application signing secret is unchanged. Preparation alone records no case or
 approval; the existing inquiry and history remain intact. Do not prepare a new
 request merely to bypass a replay or a pending approval.
+
+For an equal-source-timestamp conflict, the signed receipt is still processed
+under the existing no-overwrite rule. The order and delivery histories now
+record a conflict with only the differing supplied field names. Review the
+saved source facts and the received evidence before relying on either version;
+no automatic correction, provider lookup, retry or new approval is implied.
+A strictly newer signed update still follows the existing ordering policy.
