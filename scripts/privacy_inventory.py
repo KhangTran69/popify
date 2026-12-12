@@ -112,8 +112,17 @@ def aged_active_work(db, cutoff):
             Approval.created_at,
             (Approval.status == "pending")
             | Approval.execution_status.in_(
-                ("queued", "retryable", "failed", "exhausted", "ambiguous", "disputed",
-                 "evidence_changed", "blocked_prior_outcome", "invalid_action")
+                (
+                    "queued",
+                    "retryable",
+                    "failed",
+                    "exhausted",
+                    "ambiguous",
+                    "disputed",
+                    "evidence_changed",
+                    "blocked_prior_outcome",
+                    "invalid_action",
+                )
             ),
         ),
         (
