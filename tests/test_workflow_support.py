@@ -313,6 +313,8 @@ def test_no_public_support_facts_or_demo_mutations():
         ("completed", {"confidence": 101}),
         ("completed", {"missing_info": ["private synthetic fragment"]}),
         ("completed", {"missing_info": "invalid\x00text"}),
+        ("completed", {"missing_info": "Contact private-synthetic@example.test"}),
+        ("completed", {"missing_info": "Refund was already issued"}),
         ("completed", {"unexpected": "private synthetic fragment"}),
         ("completed", {"draft": "Refund already sent"}),
     ],
@@ -670,3 +672,51 @@ def test_prepare_separate_requires_actual_conflict_and_valid_csrf():
     )
     with TestingSession() as db:
         assert len(list(db.scalars(select(Case)))) == 1
+
+
+def test_external_classifier_accepts_only_generic_review_hint(monkeypatch):
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            result = {
+                "category": "damaged_item",
+                "confidence": 40,
+                "draft": "Thanks for reaching out.",
+                "missing_info": "Clarify item details",
+            }
+            return {
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "content": [{"type": "output_text", "text": json.dumps(result)}],
+                    }
+                ],
+            }
+
+    def fake_post(*args, **kwargs):
+        schema = kwargs["json"]["text"]["format"]["schema"]
+        assert schema["properties"]["missing_info"]["enum"] == [
+            "",
+            "Clarify requested outcome",
+            "Clarify item details",
+            "Clarify issue description",
+        ]
+        return FakeResponse()
+
+    monkeypatch.setattr(settings, "llm_mode", "openai")
+    monkeypatch.setattr(settings, "allow_external_ai", True)
+    monkeypatch.setattr(settings, "openai_api_key", "synthetic-only")
+    monkeypatch.setattr("app.integrations.httpx.post", fake_post)
+    with TestingSession() as db:
+        case = create_support_case(db, "Synthetic broken item", None, None)
+        assert case.category == "damaged_item" and case.status == "needs_review"
+        assert case.missing_info == (
+            "Verified order reference; Photo or item details; "
+            "Uncertain classification — operator review required; Clarify item details"
+        )
+        approval = db.scalar(select(Approval))
+        assert approval.status == "pending"
+        assert approval.supporting_facts["missing_info"] == case.missing_info

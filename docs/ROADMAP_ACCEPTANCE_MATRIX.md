@@ -255,3 +255,9 @@ operator roles through the overview and delivery queue. The filter is read-only,
 searchable and paginated; it does not alter processing status, trigger retries
 or claim provider reconciliation. Verify signed intake and managed accessibility
 journeys at the candidate revision.
+
+Optional model-result privacy now constrains missing-information hints to a
+fixed enum and rejects arbitrary customer fragments or invented execution
+claims before local persistence. Require the synthetic fallback and allowed
+hint regressions. External AI remains separately gated; no external calls or
+real-data processing are authorized by repository tests.
