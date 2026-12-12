@@ -187,3 +187,11 @@ firewall, identity, revocation and rollback observations. For a selected
 HTTPS alert receiver, an ID-only manual acknowledgement cannot replace
 verified receipt delivery; preserve the outbox and assign independent
 escalation ownership when delivery is blocked.
+
+Before independently approved single-store pilot enrollment, run the read-only
+`python -m scripts.single_store_review` on the approved private database.
+Inspect aggregate cross-store and dangling-subject counts; an empty or clean
+report is not tenant-isolation certification. The retention inventory also
+reports aged active work separately from existing approval/reconciliation
+links. No count authorizes business deletion or cross-store data migration.
+Investigate a mismatch without changing the allowlist or deleting history.
