@@ -13,10 +13,7 @@ OTHER = b"C" * 40
 
 
 def status(subkey=SUBKEY, primary=PRIMARY):
-    return (
-        b"[GNUPG:] DECRYPTION_KEY " + subkey + b" " + primary
-        + b" u\n[GNUPG:] DECRYPTION_OKAY\n"
-    )
+    return b"[GNUPG:] DECRYPTION_KEY " + subkey + b" " + primary + b" u\n[GNUPG:] DECRYPTION_OKAY\n"
 
 
 def test_selected_primary_or_actual_encryption_subkey_is_required():
@@ -61,12 +58,16 @@ def test_keyring_with_other_valid_secret_cannot_validate_selected_recipient(tmp_
             )
         first = next(
             row.split(":")[9]
-            for row in gpg("--with-colons", "--list-keys", "first@example.test").decode().splitlines()
+            for row in gpg("--with-colons", "--list-keys", "first@example.test")
+            .decode()
+            .splitlines()
             if row.startswith("fpr:")
         )
         second = next(
             row.split(":")[9]
-            for row in gpg("--with-colons", "--list-keys", "second@example.test").decode().splitlines()
+            for row in gpg("--with-colons", "--list-keys", "second@example.test")
+            .decode()
+            .splitlines()
             if row.startswith("fpr:")
         )
         archive = tmp_path / "fixture.gpg"
