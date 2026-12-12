@@ -256,7 +256,9 @@ def verify_selected_store_scope(sessions):
             assert old.status == "received" and old.attempts == 0
             assert current.status == "processed"
             foreign_receipt_order = db.scalar(
-                select(Order.id).where(Order.shop_domain == foreign, Order.external_id == "scope-old")
+                select(Order.id).where(
+                    Order.shop_domain == foreign, Order.external_id == "scope-old"
+                )
             )
             assert foreign_receipt_order is None
             foreign_order = Order(
