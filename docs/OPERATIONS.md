@@ -684,3 +684,19 @@ Manual ID-only acknowledgement is retained for legacy unbound outboxes.
 Once HTTPS receiver selection is durable, use the selected relay and exact
 receipt verification; the CLI will not discard its events by ID. Escalate
 receiver outages independently; do not delete selection or retry files.
+
+The scheduler watchdog can publish a separate durable escalation outbox using
+`--escalation-outbox-file /approved/independent-private-directory/outbox.json`.
+It must not share the primary directory or alias selected evidence. An
+unavailable observation opens a fixed critical event; attention alone cannot
+resolve it. Only a healthy observation resolves it. Relay this outbox using
+an independently approved receiver/owner and monitor that delivery separately;
+local durable publication does not prove independent host, ownership or receipt.
+Neither watchdog publication nor escalation delivery acknowledges primary events.
+Missing durable selection invalidates previously bound HTTPS receipts and
+cannot be silently recreated from a receipt. Preserve the original files and
+obtain independent recovery review rather than resetting receiver state.
+
+A definite provider nonexecution retry-after remains a lower bound even when
+the automatic retry budget becomes exhausted. An explicit operator requeue
+cannot waive it. No live provider adapter is registered.

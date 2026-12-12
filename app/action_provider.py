@@ -116,5 +116,6 @@ def normalize_adapter_result(adapter, request):
     # mock copy or fixed generic text. Never persist arbitrary adapter detail.
     if type(adapter) is MockActionAdapter and result.detail == SAFE_MOCK_DETAILS[state]:
         return ActionResult(state, SAFE_MOCK_DETAILS[state])
-    retry_after = result.retry_after_seconds if state == "retryable" else None
+    # Exhausting the automatic budget does not waive a provider retry deadline.
+    retry_after = result.retry_after_seconds if state in ("retryable", "exhausted") else None
     return ActionResult(state, SAFE_ADAPTER_DETAILS[state], retry_after)

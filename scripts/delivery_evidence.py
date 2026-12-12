@@ -84,9 +84,11 @@ def enforce_selection(outbox, binding, *, initialize=False, unresolved_retry=Fal
     """Called under the relay lock before sending; never replace a selected receiver."""
     if binding is not None and not valid_binding(binding):
         raise ValueError("Invalid selected receiver")
+    previously_bound = False
     with locked_state(evidence_path(outbox)) as (_, receipt):
         if receipt is not None:
             validate(receipt)
+            previously_bound = receipt["version"] == 2
             if receipt["version"] == 2 and (
                 binding is None or not hmac.compare_digest(receipt["receiver_binding"], binding)
             ):
@@ -97,6 +99,8 @@ def enforce_selection(outbox, binding, *, initialize=False, unresolved_retry=Fal
             if binding is None or not hmac.compare_digest(actual, binding):
                 raise ValueError("Receiver differs from durable selection")
             return
+        if previously_bound:
+            raise ValueError("Bound receipt exists without durable receiver selection")
         if binding is not None and initialize:
             if unresolved_retry:
                 raise ValueError("Cannot bind an unresolved legacy delivery to a new receiver")
@@ -108,7 +112,7 @@ def selected_receiver_status(outbox, expected_binding):
     try:
         with locked_state(selection_path(outbox)) as (_, data):
             if data is None:
-                return "unselected"
+                return "unavailable" if expected_binding is not None else "unselected"
             actual = validate_selection(data)
         if expected_binding is None or not hmac.compare_digest(actual, expected_binding):
             return "unavailable"
@@ -167,6 +171,10 @@ def inspect(outbox, kind, now, maximum_age, *, expected_binding=None):
     ):
         raise ValueError("Invalid required delivery evidence configuration")
     try:
+        if expected_binding is not None and selected_receiver_status(
+            outbox, expected_binding
+        ) != "matched":
+            raise ValueError("Durable receiver selection is unavailable")
         with locked_state(evidence_path(outbox)) as (_, data):
             validate(data)
         age = now - data["verified_at_epoch"]

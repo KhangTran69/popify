@@ -508,6 +508,7 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
     approval.next_attempt_at = (
         utcnow() + timedelta(seconds=retry_delay(execution.attempts, retry_after))
         if execution.state == "retryable"
+        or (execution.state == "exhausted" and result.retry_after_seconds is not None)
         else None
     )
     audit(

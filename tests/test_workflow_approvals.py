@@ -1221,3 +1221,32 @@ def test_explicit_store_change_blocks_previously_approved_delayed_order(monkeypa
         assert approval.execution_status == "evidence_changed"
         assert db.scalar(select(ActionExecution)) is None
         assert not calls
+
+
+def test_exhausted_provider_attempt_retains_supplied_retry_after_for_manual_retry(monkeypatch):
+    monkeypatch.setattr(settings, "max_action_attempts", 1)
+    calls = []
+
+    class SandboxAdapter:
+        def execute(self, request):
+            calls.append(request)
+            return ActionResult("retryable", "Synthetic definite non-execution", 7200)
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        start = utcnow()
+        execute_approved(db, approval, adapter=SandboxAdapter(), durable=True)
+        db.commit()
+        assert approval.execution_status == "exhausted"
+        deadline = as_utc(approval.next_attempt_at)
+        assert deadline >= start + timedelta(seconds=7200)
+        queue_approval_retry(db, approval.id, "operator")
+        assert as_utc(approval.next_attempt_at) == deadline
+        execute_approved(db, approval, adapter=SandboxAdapter(), durable=True)
+        db.commit()
+        assert len(calls) == 1
+        event = db.scalar(select(Audit).where(Audit.event == "action_execution_exhausted"))
+        assert event.details["retry_after_seconds"] == 7200
