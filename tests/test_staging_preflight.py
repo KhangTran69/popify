@@ -107,3 +107,20 @@ def test_preflight_rejects_configuration_drift(path, value, issue):
         target = target[part]
     target[path[-1]] = value
     assert issue in check(config)
+
+
+@pytest.mark.parametrize("field", ["devices", "volumes_from", "post_start", "pre_stop"])
+def test_preflight_rejects_host_resource_and_lifecycle_overrides(field):
+    config = rendered()
+    config["services"]["api"][field] = ["unexpected"]
+    expected = (
+        "host_resource_override" if field in ("devices", "volumes_from") else "lifecycle_hook_override"
+    )
+    assert expected in check(config)
+
+
+def test_preflight_rejects_dispatch_without_worker_and_preview_override():
+    config = rendered()
+    env = config["services"]["api"]["environment"]
+    env.update(N8N_DISPATCH_ENABLED="true", N8N_BASE_URL="", POPIFY_PREVIEW_MODE="1")
+    assert set(check(config)) >= {"worker_origin", "unsafe_api_mode"}

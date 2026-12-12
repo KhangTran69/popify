@@ -669,3 +669,18 @@ containers, contacts a database, approves a deployment or proves TLS, image,
 mount-source contents, effective permissions or actual firewall isolation. The
 existing disposable restricted staging exercise invokes the same verifier on
 actual rendered Compose JSON before provisioning the runtime role.
+
+The read-only private HTTPS boundary check is available as
+`python -m scripts.verify_private_boundary --ca /approved/path/tls.crt --confirm-approved-target`.
+It targets only localhost:8444, validates TLS and fixed public/private route
+responses, performs no login or mutation, and emits only fixed paths and
+issue codes. The disposable restricted staging exercise uses it after API
+replacement. A pass does not verify firewall reachability from other hosts,
+actual role revocation, deployed image provenance or approve release.
+The configuration preflight rejects host device/volume inheritance, lifecycle
+hooks, preview overrides and dispatch without a worker origin.
+
+Manual ID-only acknowledgement is retained for legacy unbound outboxes.
+Once HTTPS receiver selection is durable, use the selected relay and exact
+receipt verification; the CLI will not discard its events by ID. Escalate
+receiver outages independently; do not delete selection or retry files.

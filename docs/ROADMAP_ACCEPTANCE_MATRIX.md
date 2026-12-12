@@ -261,3 +261,10 @@ fixed enum and rejects arbitrary customer fragments or invented execution
 claims before local persistence. Require the synthetic fallback and allowed
 hint regressions. External AI remains separately gated; no external calls or
 real-data processing are authorized by repository tests.
+
+The deployed-boundary preparation adds a read-only localhost HTTPS probe,
+shared with the disposable staging exercise, and restores explicit preflight
+host-resource, lifecycle and dispatch drift checks. Bound alert delivery
+cannot be bypassed by the manual ID-only acknowledgement CLI. These are
+technical prerequisites; deployed topology, independently staffed delivery
+and actual acceptance remain external.

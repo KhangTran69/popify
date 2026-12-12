@@ -75,10 +75,16 @@ def check(config):
         require(not service.get("network_mode"), "network_mode_override")
         require(not service.get("privileged"), "privileged_container")
         require(not service.get("pid") and not service.get("ipc"), "namespace_override")
-
+        require(
+            not service.get("devices") and not service.get("volumes_from"),
+            "host_resource_override",
+        )
         require(not service.get("cap_add"), "extra_capabilities")
         require(not service.get("extra_hosts"), "host_mapping_override")
-
+        require(
+            not service.get("post_start") and not service.get("pre_stop"),
+            "lifecycle_hook_override",
+        )
         if name != "operator-gateway":
             require(not service.get("ports"), "unexpected_host_port")
     api, db, n8n, gateway = (services[name] for name in ("api", "db", "n8n", "operator-gateway"))
@@ -87,7 +93,11 @@ def check(config):
     worker = n8n["environment"]
     require(all(env.get(key) == value for key, value in REQUIRED_API.items()), "unsafe_api_mode")
     require(env.get("N8N_BASE_URL", "http://n8n:5678") in ("", "http://n8n:5678"), "worker_origin")
-
+    require(
+        not (env.get("N8N_DISPATCH_ENABLED") == "true" and env.get("N8N_BASE_URL") == ""),
+        "worker_origin",
+    )
+    require(env.get("POPIFY_PREVIEW_MODE", "0") == "0", "unsafe_api_mode")
     require(api.get("user") == "10001:10001" and api.get("read_only") is True, "api_isolation")
     require(api.get("init") is True and set(api.get("cap_drop", [])) == {"ALL"}, "api_isolation")
     require("no-new-privileges:true" in api.get("security_opt", []), "api_isolation")

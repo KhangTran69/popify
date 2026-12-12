@@ -402,6 +402,28 @@ def update_outbox(
         return pending
 
 
+def manual_acknowledge(path, event_id):
+    """Retain legacy manual delivery only for an unbound outbox.
+
+    A selected receiver or its durable retry must be resolved through the
+    matching relay. Take the same lock as the relay so selection cannot race
+    the ID-only acknowledgement.
+    """
+    from scripts.delivery_evidence import enforce_selection
+    from scripts.relay_alerts import require_retry_receiver, retry_record
+
+    path = Path(path)
+    with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        enforce_selection(path, None)
+        pending = update_outbox(path)
+        with locked_state(path.with_name(path.name + ".retry.json")) as (_, previous):
+            retry = retry_record(previous)
+        for event in pending:
+            if event["event_id"] == event_id:
+                require_retry_receiver(retry, event, None)
+        return update_outbox(path, acknowledge=event_id)
+
+
 def handoff_summary(pending, now, max_unacknowledged_seconds):
     age = max(0, now - min(e["observed_at_epoch"] for e in pending)) if pending else None
     return {
@@ -556,7 +578,7 @@ def main(argv=None):
         ):
             parser.error("--ack-event requires --outbox-file and a valid event ID")
         try:
-            pending = update_outbox(args.outbox_file, acknowledge=args.ack_event)
+            pending = manual_acknowledge(args.outbox_file, args.ack_event)
         except (OSError, ValueError):
             print(
                 json.dumps(
