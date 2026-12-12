@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import canonical_shop_domain, settings
 from app.db import SessionLocal, configure_monitor_transaction
 from app.models import Approval, Case, Delivery, Order
+from app.store_scope import case_scope_condition
 
 
 def inspect_scope(db, selected_shop=None):
@@ -60,11 +61,15 @@ def inspect_scope(db, selected_shop=None):
         "approvals_outside_selected_store": count(Approval, approval_outside),
         "approvals_with_missing_or_invalid_subject": count(Approval, orphan),
     }
+    blocked_cases = count(Case, ~case_scope_condition(configured))
     return {
         "scope": "single_store_aggregate_review",
         "selection": "configured_store" if configured else "demo_default",
-        "status": "attention" if any(counts.values()) else "no_observed_scope_conflicts",
+        "status": "attention"
+        if blocked_cases or any(counts.values())
+        else "no_observed_scope_conflicts",
         "counts": counts,
+        "support_scope_blocked_cases": blocked_cases,
         "tenant_isolation": "not_evaluated",
         "gate_decision": "not_evaluated",
     }

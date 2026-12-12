@@ -16,6 +16,7 @@ from app.models import (
     ActionExecution,
     Approval,
     Case,
+    Order,
     utcnow,
 )
 from app.reconciliation_guard import confirmed_reconciliation, valid_confirmation
@@ -28,6 +29,7 @@ from app.services.approvals import (
     replacement_approval_facts,
 )
 from app.services.common import as_utc, audit
+from app.store_scope import case_scope_allowed
 
 
 def subject_execution_keys(subject_type, subject_id, excluding=None):
@@ -170,8 +172,14 @@ def queue_approval_retry(db, approval_id, actor):
         raise ValueError(
             "Another approval revision has a terminal or uncertain outcome; inspect it before retrying"
         )
+    lock_approval_sources(db, approval)
+    if approval.subject_type == "case" and not case_scope_allowed(db, approval.subject_id):
+        raise ValueError("Inquiry is outside the selected store or lacks scope evidence")
+    if approval.subject_type == "order" and settings.shopify_store_domain:
+        order = db.get(Order, approval.subject_id)
+        if order is None or order.shop_domain != settings.shopify_store_domain:
+            raise ValueError("Order is outside the selected store")
     if is_resolved_block:
-        lock_approval_sources(db, approval)
         differences = services_api.approval_freshness_differences(db, approval)
         if differences:
             approval.execution_status = "evidence_changed"

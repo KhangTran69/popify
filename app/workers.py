@@ -16,6 +16,7 @@ from app.services import (
     process_delivery,
     process_support,
 )
+from app.store_scope import case_scope_condition
 
 
 def process_next_delivery(db):
@@ -37,6 +38,7 @@ def process_next_support(db):
         .where(
             Case.status.in_(["queued", "failed"]),
             or_(Case.next_attempt_at.is_(None), Case.next_attempt_at <= utcnow()),
+            case_scope_condition(),
         )
         .order_by(Case.id)
         .with_for_update(skip_locked=True)
