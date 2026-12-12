@@ -194,9 +194,7 @@ def operational_snapshot(db, *, preview=False):
     if settings.shopify_store_domain:
         outside_scope = any(
             db.scalar(
-                select(model.id)
-                .where(model.shop_domain != settings.shopify_store_domain)
-                .limit(1)
+                select(model.id).where(model.shop_domain != settings.shopify_store_domain).limit(1)
             )
             is not None
             for model in (Order, Delivery)

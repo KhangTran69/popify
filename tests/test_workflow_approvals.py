@@ -1160,13 +1160,13 @@ def test_structured_adapter_retry_after_is_persisted_and_not_shortened(monkeypat
         db.commit()
         assert approval.execution_status == "retryable"
         assert as_utc(approval.next_attempt_at) >= started + timedelta(seconds=7200)
-        deadline = approval.next_attempt_at
+        deadline = as_utc(approval.next_attempt_at)
         event = db.scalar(select(Audit).where(Audit.event == "action_execution_retryable"))
         assert event.details["retry_after_seconds"] == 7200
         execute_approved(db, approval, adapter=SandboxAdapter(), durable=True)
-        assert len(calls) == 1 and approval.next_attempt_at == deadline
+        assert len(calls) == 1 and as_utc(approval.next_attempt_at) == deadline
         queue_approval_retry(db, approval.id, "operator")
-        assert approval.next_attempt_at == deadline
+        assert as_utc(approval.next_attempt_at) == deadline
 
 
 @pytest.mark.parametrize(

@@ -26,11 +26,7 @@ def process_next_delivery(db):
     )
     if settings.shopify_store_domain:
         query = query.where(Delivery.shop_domain == settings.shopify_store_domain)
-    pending = db.scalar(
-        query.order_by(Delivery.id)
-        .with_for_update(skip_locked=True)
-        .limit(1)
-    )
+    pending = db.scalar(query.order_by(Delivery.id).with_for_update(skip_locked=True).limit(1))
     return process_delivery(db, pending.id) if pending else {"status": "idle"}
 
 
