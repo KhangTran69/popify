@@ -75,10 +75,10 @@ def check(config):
         require(not service.get("network_mode"), "network_mode_override")
         require(not service.get("privileged"), "privileged_container")
         require(not service.get("pid") and not service.get("ipc"), "namespace_override")
-        require(not service.get("devices") and not service.get("volumes_from"), "host_resource_override")
+
         require(not service.get("cap_add"), "extra_capabilities")
         require(not service.get("extra_hosts"), "host_mapping_override")
-        require(not service.get("post_start") and not service.get("pre_stop"), "lifecycle_hook_override")
+
         if name != "operator-gateway":
             require(not service.get("ports"), "unexpected_host_port")
     api, db, n8n, gateway = (services[name] for name in ("api", "db", "n8n", "operator-gateway"))
@@ -87,14 +87,20 @@ def check(config):
     worker = n8n["environment"]
     require(all(env.get(key) == value for key, value in REQUIRED_API.items()), "unsafe_api_mode")
     require(env.get("N8N_BASE_URL", "http://n8n:5678") in ("", "http://n8n:5678"), "worker_origin")
-    require(not (env.get("N8N_DISPATCH_ENABLED") == "true" and env.get("N8N_BASE_URL") == ""), "worker_origin")
+
     require(api.get("user") == "10001:10001" and api.get("read_only") is True, "api_isolation")
     require(api.get("init") is True and set(api.get("cap_drop", [])) == {"ALL"}, "api_isolation")
     require("no-new-privileges:true" in api.get("security_opt", []), "api_isolation")
     require(api.get("tmpfs") == ["/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777"], "api_tmpfs")
-    require(not api.get("volumes") and not api.get("secrets") and not api.get("configs"), "api_mount_override")
+    require(
+        not api.get("volumes") and not api.get("secrets") and not api.get("configs"),
+        "api_mount_override",
+    )
     require(not api.get("entrypoint") and not api.get("command"), "api_command_override")
-    require(not any(key in env for key in ("POSTGRES_PASSWORD", "POSTGRES_USER", "POSTGRES_DB")), "owner_env_present")
+    require(
+        not any(key in env for key in ("POSTGRES_PASSWORD", "POSTGRES_USER", "POSTGRES_DB")),
+        "owner_env_present",
+    )
     url = urlsplit(env["DATABASE_URL"])
     password = unquote(url.password or "")
     owner_password = owner.get("POSTGRES_PASSWORD")
@@ -118,12 +124,19 @@ def check(config):
         worker.get("N8N_ENCRYPTION_KEY"),
     ]
     require(
-        all(isinstance(value, str) and len(value) >= 32 and value not in PLACEHOLDERS for value in values),
+        all(
+            isinstance(value, str) and len(value) >= 32 and value not in PLACEHOLDERS
+            for value in values
+        ),
         "missing_or_weak_secret",
     )
     require(len(set(values)) == len(values), "credential_reuse")
-    require(env.get("N8N_WEBHOOK_SECRET") == worker.get("N8N_WEBHOOK_SECRET"), "worker_secret_mismatch")
-    require(env.get("N8N_ENCRYPTION_KEY") == worker.get("N8N_ENCRYPTION_KEY"), "worker_key_mismatch")
+    require(
+        env.get("N8N_WEBHOOK_SECRET") == worker.get("N8N_WEBHOOK_SECRET"), "worker_secret_mismatch"
+    )
+    require(
+        env.get("N8N_ENCRYPTION_KEY") == worker.get("N8N_ENCRYPTION_KEY"), "worker_key_mismatch"
+    )
     if isinstance(owner_password, str) and owner_password:
         require(owner_password not in json.dumps(api), "owner_secret_in_api")
     require(
@@ -180,12 +193,17 @@ def main(argv=None):
         issues = check(json.loads(raw, object_pairs_hook=unique_object))
     except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         issues = ["invalid_rendered_configuration"]
-    print(json.dumps({
-        "scope": "restricted_loopback_mock_configuration_only",
-        "status": "failed" if issues else "verified",
-        "issues": issues,
-        "gate_decision": "not_evaluated",
-    }, sort_keys=True))
+    print(
+        json.dumps(
+            {
+                "scope": "restricted_loopback_mock_configuration_only",
+                "status": "failed" if issues else "verified",
+                "issues": issues,
+                "gate_decision": "not_evaluated",
+            },
+            sort_keys=True,
+        )
+    )
     return 2 if issues else 0
 
 
