@@ -9,7 +9,9 @@ from scripts.staging_preflight import NETWORKS, REQUIRED_API, check
 
 def rendered():
     owner, runtime, app, worker, key = ("a" * 32, "b" * 32, "c" * 32, "d" * 32, "e" * 32)
-    services = {name: {"networks": dict.fromkeys(networks, {})} for name, networks in NETWORKS.items()}
+    services = {
+        name: {"networks": dict.fromkeys(networks, {})} for name, networks in NETWORKS.items()
+    }
     services["api"].update(
         user="10001:10001",
         read_only=True,
@@ -55,7 +57,9 @@ def rendered():
             {"target": "/etc/nginx/tls", "type": "bind", "read_only": True},
         ],
     )
-    networks = {name: {"internal": name != "ingress_plane"} for name in set().union(*NETWORKS.values())}
+    networks = {
+        name: {"internal": name != "ingress_plane"} for name in set().union(*NETWORKS.values())
+    }
     networks["operator_plane"]["ipam"] = {"config": [{"subnet": "172.28.10.0/24"}]}
     return {"services": services, "networks": networks}
 
@@ -77,9 +81,21 @@ def test_preflight_is_read_only():
         (("services", "api", "environment", "ALLOW_EXTERNAL_AI"), "true", "unsafe_api_mode"),
         (("services", "api", "environment", "POSTGRES_PASSWORD"), "a" * 32, "owner_env_present"),
         (("services", "api", "environment", "APP_SECRET"), "b" * 32, "credential_reuse"),
-        (("services", "api", "environment", "N8N_WEBHOOK_SECRET"), "x" * 32, "worker_secret_mismatch"),
-        (("services", "api", "environment", "OPERATOR_ORIGIN"), "http://localhost", "operator_origin"),
-        (("services", "operator-gateway", "ports"), [{"host_ip": "0.0.0.0"}], "nonloopback_gateway"),
+        (
+            ("services", "api", "environment", "N8N_WEBHOOK_SECRET"),
+            "x" * 32,
+            "worker_secret_mismatch",
+        ),
+        (
+            ("services", "api", "environment", "OPERATOR_ORIGIN"),
+            "http://localhost",
+            "operator_origin",
+        ),
+        (
+            ("services", "operator-gateway", "ports"),
+            [{"host_ip": "0.0.0.0"}],
+            "nonloopback_gateway",
+        ),
         (("services", "n8n", "extra_hosts"), ["example.test:127.0.0.1"], "host_mapping_override"),
         (("networks", "worker_plane", "internal"), False, "noninternal_service_network"),
     ],
