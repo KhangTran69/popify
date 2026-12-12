@@ -223,3 +223,11 @@ delivery audit history. Regression and PostgreSQL concurrency checks must
 verify the same winning facts, no second order and no unintended action.
 An authorized development-store exercise is still required; synthetic signed
 receipts do not prove actual Shopify timestamp semantics.
+
+The revision-bound workload package provides executable independent checks
+of all eight fixed profiles, the complete signed-receipt counts, existing
+acknowledgment/queue limits, and the selected run, tested SHA and attempt.
+It checks consistency of downloaded evidence, not provenance beyond the
+trusted CI record or real merchant capacity. Require the exact candidate's
+successful jobs and actual independently selected packages; do not reuse a
+previous candidate's manifests as evidence of a new revision.
