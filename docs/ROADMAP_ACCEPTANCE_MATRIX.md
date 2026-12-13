@@ -497,3 +497,30 @@ old health observations, deploy a receiver, or establish independent
 offsite custody. The actual coordinated recovery point, approved encrypted
 archive and key custody, verified receiver survival and staffed response
 remain required. No original RPO/RTO or acceptance threshold changes.
+
+### December 13 verified acceptance checkpoint
+
+- #129 `9f93861`: [49081003114](https://github.com/KhangTran69/popify/actions/runs/49081003114),
+  17/17 CommerceOps jobs plus autofix; 810 tests, 91.04% application coverage.
+- #130 `9be0cad`: [49081863511](https://github.com/KhangTran69/popify/actions/runs/49081863511),
+  17/17 jobs plus autofix; 813 tests, 91.05% coverage.
+- #131 `668d2a7`: [49081874235](https://github.com/KhangTran69/popify/actions/runs/49081874235),
+  17/17 jobs plus autofix; 816 tests, 91.11% coverage.
+
+#125–131 are prepared for independent review; review and merge authorization
+remain separate. The successful 119/119 jobs are exact-head evidence, not a
+claim that subsequent revisions have passed. #132 `14f72a4` passed the
+54.088 ms cold-start check, but six regression fixtures retained obsolete
+seven-phase timing assumptions. The #133 predecessor inherited those six
+failures (812 tests passed, 91.12% coverage); its PostgreSQL cached-record
+concurrency exercise passed. Corrected #132 `a8fb3e3` reconciles the fixture
+labels, chronology and duration, and validates all refined phase maxima
+without relabeling historical seven-phase reports. The fix is integrated
+through #133–137. Require exact-revision validation of every newer candidate.
+
+The durable reference receiver and alert handoff checkpoint candidates add
+reusable isolated receiver/recovery functionality, not an independently
+staffed notification service or a verified operational host-loss exercise.
+The original 13 acceptance requirements, seven decision gates, thresholds
+and human authorization boundaries remain unchanged. No gate approval,
+live integration, actual offsite custody or merchant acceptance is inferred.
