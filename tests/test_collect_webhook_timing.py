@@ -32,7 +32,7 @@ def test_retains_first_and_slowest_without_private_fields():
     assert report["receipt_count"] == 2
     assert report["invalid_count"] == 0
     assert report["first"]["duration_ms"] == len(LABELS)
-    assert report["slowest"]["phases_ms"]["audit_and_commit"] == 4200
+    assert report["slowest"]["phases_ms"]["database_commit"] == 4200
     assert report["slowest"]["ordinal"] == 2
     assert report["phase_maxima"]["database_commit"] == {"ordinal": 2, "duration_ms": 4200}
     assert "private-" not in json.dumps(report)
