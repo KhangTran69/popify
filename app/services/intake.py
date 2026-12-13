@@ -200,6 +200,8 @@ def process_delivery(db: Session, delivery_id: int):
         delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
         if not delivery or delivery.status == "processed":
             return {"status": "duplicate"}
+        if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:
+            return {"status": "scope_blocked"}
         # Rollback releases the row lock. A competing worker can finish or
         # schedule a retry before we reacquire it; never consume its attempt.
         if delivery.status == "exhausted":

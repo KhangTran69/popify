@@ -322,3 +322,50 @@ regressions. The main tree at `3f5f335` equals the common
 ancestor tree, so recording both parents retains main history without losing
 content. Require all exact-revision checks and independent review. No original
 acceptance entry or decision gate is satisfied by these synthetic results.
+
+
+### December 13 continuation
+
+#125 ([48913085706](https://github.com/KhangTran69/popify/actions/runs/48913085706)),
+#126 ([48913165974](https://github.com/KhangTran69/popify/actions/runs/48913165974))
+and consolidated #127 ([48913945036](https://github.com/KhangTran69/popify/actions/runs/48913945036))
+completed 17/17 CommerceOps jobs each and autofix. #127 includes both predecessors
+and main at `3f5f335`; the established intermediate result was 805 tests and
+90.94% application coverage. Independent review and merge authorization remain
+separate. #128's initial revision `5b8cc4d` ([49079741975](https://github.com/KhangTran69/popify/actions/runs/49079741975))
+passed 805 tests, including its two new regressions, with two failures in
+older orphan-source fixtures and a formatting failure (91.02% coverage).
+Corrected fixtures provide real synthetic subjects without weakening recovery
+guards. Require all checks at the corrected revision `28a8aff`
+([49080291191](https://github.com/KhangTran69/popify/actions/runs/49080291191)).
+
+The next candidate adds missing/unsupported approval-source integrity counts,
+critical durable alert delivery and matching aggregate metrics, while preserving
+historical decisions and uncertain outcome reconciliation. Reacquired delivery
+failure locks recheck selected scope before retry bookkeeping. Cold-start
+checks use processable synthetic order fields and verify minimized persistence,
+without pre-warming with a write or altering the 500 ms threshold. The original
+failed overload attempt (run 48894827184, attempt 1, job 150370481071) recorded
+4531.949 ms client acknowledgment p95 and a 4530 ms server request following a
+2 ms health check; the following new receipt was 4 ms. That historical log has
+no phase breakdown. A successful rerun or fresh-process check establishes
+non-recurrence under those observations, not the cause. The cold-start,
+overload, mixed and sustained profiles remain distinct regression gates.
+
+No actual external provider, receiver, merchant, offsite custodian, protected
+host or release decision is authorized or demonstrated by this continuation.
+The existing 13-entry acceptance table and all seven decision gates remain
+controlling. Require independent review and authorized manual exercises,
+including real development-store delivery, provider sandbox reconciliation,
+WCAG 2.2 AA, host-loss RPO/RTO and merchant comparison before the respective
+release decisions.
+
+The corrected #128 revision `28a8aff` passed 807 tests at 91.02% application
+coverage and static checks. Cold-start and PostgreSQL concurrency/PITR
+checks also passed. The browser job reported an intermittent toolbar target
+size assertion on the unchanged stylesheet. The follow-up `f1aa988`
+explicitly waits for the approval destination's load event and measures
+all actual target dimensions, preserving the 24 px threshold and adding
+diagnostic geometry. This addresses a plausible navigation race; it does
+not establish the original failure's cause. Require the new browser result
+and the complete current revision's CI before readiness.

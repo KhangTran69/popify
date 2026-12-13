@@ -1,4 +1,6 @@
-from scripts.verify_cold_receipts import ROUNDS, summarize
+from app.privacy import minimized_order_payload
+from app.services.intake import normalize_order
+from scripts.verify_cold_receipts import ROUNDS, cold_payload, summarize
 
 
 def samples():
@@ -34,3 +36,13 @@ def test_incomplete_or_unverified_receipts_fail_even_with_fast_latency():
         observations[0][field] = value
         assert not summarize(observations)["passed"]
     assert not summarize(samples()[:-1])["passed"]
+
+
+def test_cold_payload_is_processable_and_minimizes_unneeded_fields():
+    payload = cold_payload("synthetic-cold")
+    minimized = minimized_order_payload(payload)
+    assert "shipping_address" not in minimized and "line_items" not in minimized
+    order = normalize_order(minimized)
+    assert order["external_id"] == "synthetic-cold"
+    assert order["source_updated_at"].year == 2026
+    assert order["total"] == "12.00" and order["email"] == "synthetic@example.test"

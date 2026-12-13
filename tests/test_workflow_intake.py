@@ -842,3 +842,29 @@ def test_selected_store_change_blocks_old_queued_receipt_without_mutation(monkey
         assert "previous.myshopify.com" not in json.dumps(snapshot)
         monkeypatch.setattr(settings, "shopify_store_domain", "")
         assert "selected_store_scope_conflict" in operational_snapshot(db)["preserve_codes"]
+
+
+def test_failed_receipt_rechecks_scope_before_recording_retry(monkeypatch):
+    from app.services import intake
+
+    monkeypatch.setattr(settings, "shopify_store_domain", "selected.myshopify.com")
+
+    def fail_after_scope_change(*_args):
+        monkeypatch.setattr(settings, "shopify_store_domain", "other.myshopify.com")
+        raise ValueError("synthetic failure")
+
+    monkeypatch.setattr(intake, "normalize_order", fail_after_scope_change)
+    with TestingSession() as db:
+        delivery = Delivery(
+            webhook_id="scope-changed-during-failure",
+            topic="orders/create",
+            shop_domain="selected.myshopify.com",
+            payload={"id": "synthetic-order", "created_at": "2026-01-01T00:00:00Z"},
+        )
+        db.add(delivery)
+        db.commit()
+        assert process_delivery(db, delivery.id) == {"status": "scope_blocked"}
+        assert delivery.status == "received" and delivery.attempts == 0
+        assert delivery.error is None and delivery.next_attempt_at is None
+        assert db.scalar(select(Order)) is None
+        assert db.scalar(select(Audit)) is None
