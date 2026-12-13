@@ -1,6 +1,5 @@
 """Interpret terminal approval claims using their persisted execution record."""
 
-
 from sqlalchemy import String, cast, literal, select
 
 from app.models import ActionExecution, Approval, Audit
@@ -34,9 +33,7 @@ def missing_execution_claim(execution, approval):
         .correlate(approval)
         .exists()
     )
-    return execution.id.is_(None) & (
-        approval.execution_status.in_(TERMINAL_CLAIMS) | attempted
-    )
+    return execution.id.is_(None) & (approval.execution_status.in_(TERMINAL_CLAIMS) | attempted)
 
 
 def missing_execution_query(approval=Approval):

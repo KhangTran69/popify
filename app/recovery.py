@@ -84,7 +84,8 @@ def recovery_union(now=None):
         .select_from(missing_prior)
         .outerjoin(
             missing_execution,
-            missing_execution.idempotency_key == literal("approval:") + cast(missing_prior.id, String),
+            missing_execution.idempotency_key
+            == literal("approval:") + cast(missing_prior.id, String),
         )
         .where(
             missing_prior.subject_type == Approval.subject_type,
