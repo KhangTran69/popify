@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 
 from sqlalchemy import create_engine
@@ -409,7 +410,13 @@ def test_missing_approval_sources_raise_durable_identifier_free_integrity_alert(
         opened = update_outbox(outbox, snapshot)
         incident = next(event for event in opened if event["code"] == code)
         assert incident["severity"] == "critical" and incident["transition"] == "opened"
-        assert b"98001" not in remote_event_bytes(incident)
+        assert json.loads(remote_event_bytes(incident)) == {
+            "event_id": incident["event_id"],
+            "code": code,
+            "severity": "critical",
+            "transition": "opened",
+            "observed_at_epoch": incident["observed_at_epoch"],
+        }
         assert "private synthetic text" not in str(snapshot)
         for event in opened:
             update_outbox(outbox, acknowledge=event["event_id"])
