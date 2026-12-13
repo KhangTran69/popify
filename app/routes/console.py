@@ -991,7 +991,9 @@ def refresh_approval_route(
     verify_csrf(request, csrf_token)
     try:
         replacement = refresh_approval(
-            db, approval_id, actor,
+            db,
+            approval_id,
+            actor,
             authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except LookupError:
@@ -1110,7 +1112,9 @@ def retry(
     verify_csrf(request, csrf_token)
     try:
         queue_approval_retry(
-            db, approval_id, actor,
+            db,
+            approval_id,
+            actor,
             authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except LookupError:

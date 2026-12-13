@@ -1132,7 +1132,9 @@ def verify_expiry_during_business_lock(sessions):
         case = queue_support(db, "Synthetic inquiry", None, None, "ci-business-expiry")
         process_support(db, case)
         approval_id = db.scalar(
-            select(Approval.id).where(Approval.subject_type == "case", Approval.subject_id == case.id)
+            select(Approval.id).where(
+                Approval.subject_type == "case", Approval.subject_id == case.id
+            )
         )
         account_id = db.scalar(
             select(OperatorAccount.id).where(OperatorAccount.username == username)
@@ -1181,13 +1183,16 @@ def verify_expiry_during_business_lock(sessions):
                 approval = db.get(Approval, approval_id)
                 assert approval.status == "pending" and approval.actor is None
                 assert approval.execution_status == "not_started"
-                assert db.scalar(
-                    select(Audit.id).where(
-                        Audit.entity_type == "approval",
-                        Audit.entity_id == approval_id,
-                        Audit.event == "approval_approved",
+                assert (
+                    db.scalar(
+                        select(Audit.id).where(
+                            Audit.entity_type == "approval",
+                            Audit.entity_id == approval_id,
+                            Audit.event == "approval_approved",
+                        )
                     )
-                ) is None
+                    is None
+                )
             assert client.get("/").status_code == 401
         finally:
             identity.utcnow = real_clock

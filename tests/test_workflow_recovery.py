@@ -932,8 +932,13 @@ def test_terminal_audit_cannot_be_downgraded_to_retryable(claim):
         db.commit()
         assert operational_snapshot(db)["queues"]["contradictory_execution_records"] == 1
         alternate = service_create_approval(
-            db, original.kind, original.subject_type, original.subject_id,
-            original.proposed_action, dict(original.supporting_facts), revision=2,
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
         )
         decide_approval(db, alternate.id, "approved", "operator")
         execute_approved(db, alternate, durable=True)
