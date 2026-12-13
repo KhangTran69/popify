@@ -8,6 +8,7 @@ import pytest
 from scripts.collect_webhook_timing import LABELS
 from scripts.workload_evidence import (
     FILES,
+    LEGACY_LABELS,
     MANIFEST,
     PROFILES,
     SCOPE,
@@ -69,7 +70,7 @@ def raw_files(profile):
         "order_queue": queue(count),
         "support_queue": queue(count + independent),
     }
-    sample = {"ordinal": 1, "duration_ms": 7, "phases_ms": dict.fromkeys(LABELS, 1)}
+    sample = {"ordinal": 1, "duration_ms": len(LABELS), "phases_ms": dict.fromkeys(LABELS, 1)}
     timing = {
         "status": "observed",
         "complete": True,
@@ -78,6 +79,7 @@ def raw_files(profile):
         "invalid_count": 0,
         "first": sample,
         "slowest": sample,
+        "phase_maxima": {label: {"ordinal": 1, "duration_ms": 1} for label in LABELS},
     }
     return {
         FILES[0]: ("SCHEDULED WORKLOAD " + json.dumps(workload)).encode(),
@@ -166,3 +168,32 @@ def test_manifest_rejects_boolean_run_attempt(tmp_path):
     path = package(tmp_path / "invalid-attempt.zip", "steady", mutate=mutate)
     with pytest.raises(ValueError):
         verify_archive(path, REVISION, RUN, {"steady": 1})
+
+
+def test_historical_phase_schema_remains_verifiable():
+    raw = raw_files("steady")
+    timing = json.loads(raw[FILES[1]])
+    timing.pop("phase_maxima")
+    for key in ("first", "slowest"):
+        timing[key]["phases_ms"] = dict.fromkeys(LEGACY_LABELS, 1)
+        timing[key]["duration_ms"] = len(LEGACY_LABELS)
+    raw[FILES[1]] = json.dumps(timing).encode()
+    assert make_manifest(REVISION, RUN, 1, "steady", raw)["version"] == 1
+
+
+@pytest.mark.parametrize("damage", ["missing", "underreported", "invalid_ordinal", "mixed_schema"])
+def test_manifest_rejects_invalid_refined_phase_maxima(damage):
+    raw = raw_files("steady")
+    timing = json.loads(raw[FILES[1]])
+    if damage == "missing":
+        timing.pop("phase_maxima")
+    elif damage == "underreported":
+        timing["phase_maxima"][LABELS[0]]["duration_ms"] = 0
+    elif damage == "invalid_ordinal":
+        timing["phase_maxima"][LABELS[0]]["ordinal"] = 13
+    else:
+        timing["slowest"]["phases_ms"] = dict.fromkeys(LEGACY_LABELS, 1)
+        timing["slowest"]["duration_ms"] = len(LEGACY_LABELS)
+    raw[FILES[1]] = json.dumps(timing).encode()
+    with pytest.raises(ValueError):
+        make_manifest(REVISION, RUN, 1, "steady", raw)

@@ -178,7 +178,9 @@ def shopify_order(
     shop = shop.lower()
     mark(request, "validated")
     bound_transaction_lock_wait(db)
+    mark(request, "lock_policy_ready")
     existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
+    mark(request, "delivery_checked")
     if existing:
         return acknowledge_existing_delivery(
             db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload
@@ -206,6 +208,7 @@ def shopify_order(
             details={"topic": topic},
             correlation_id=webhook_id,
         )
+        mark(request, "audit_staged")
         db.commit()
         mark(request, "committed")
     except IntegrityError:

@@ -4,20 +4,29 @@ import math
 import time
 
 STAGES = (
-    ("body_ready", "admission_and_body"),
+    ("admission_entered", "middleware_entry"),
+    ("admission_granted", "admission"),
+    ("body_buffered", "body_receive_and_buffer"),
+    ("body_ready", "body_replay_and_routing"),
     ("handler_started", "dependency_and_worker_wait"),
     ("validated", "signature_and_validation"),
-    ("database_checked", "connection_and_replay_lookup"),
+    ("lock_policy_ready", "db_checkout_and_lock_policy"),
+    ("delivery_checked", "delivery_lookup"),
+    ("database_checked", "event_replay_check"),
     ("flushed", "delivery_insert"),
-    ("committed", "audit_and_commit"),
+    ("audit_staged", "audit_staging"),
+    ("committed", "database_commit"),
 )
 
 
-def mark(request, stage):
+def mark_scope(scope, stage):
     # No payload, header, path or external identifier becomes a timing label.
-    if stage == "body_ready":
-        request.state.webhook_timing = {}
-    request.state.webhook_timing[stage] = time.monotonic()
+    timing = scope.setdefault("state", {}).setdefault("webhook_timing", {})
+    timing[stage] = time.monotonic()
+
+
+def mark(request, stage):
+    mark_scope(request.scope, stage)
 
 
 def phase_durations(started, completed, marks):

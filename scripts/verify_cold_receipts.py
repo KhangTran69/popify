@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 from scripts.benchmark import percentile_ms
-from scripts.collect_webhook_timing import collect, number
+from scripts.collect_webhook_timing import LABELS, collect, number
 
 PROJECT = "popify-cold-start-ci"
 SIGNING_KEY = "synthetic-ci-scheduled-intake-only"
@@ -117,11 +117,23 @@ def summarize(samples):
         )
     )
     p95 = percentile_ms(valid, 0.95) if valid else None
+    phase_maxima = {}
+    for sample in samples:
+        server = sample.get("server", {})
+        if server.get("receipt_count") != 1 or server.get("invalid_count") != 0:
+            continue
+        first = server.get("first") or {}
+        phases = first.get("phases_ms") or {}
+        for label in LABELS:
+            value = phases.get(label)
+            if number(value) and value > phase_maxima.get(label, {}).get("duration_ms", -1):
+                phase_maxima[label] = {"round": sample["round"], "duration_ms": value}
     return {
         "scope": "synthetic isolated fresh API process; scheduled workloads verified separately",
         "required_rounds": ROUNDS,
         "observed_rounds": len(samples),
         "samples": samples,
+        "phase_maxima": phase_maxima,
         "complete": complete,
         "network_ack_p95_ms": p95,
         "limit_ms": LIMIT_MS,
