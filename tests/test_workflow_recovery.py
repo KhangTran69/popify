@@ -717,7 +717,8 @@ def test_stale_reconciliation_correction_requires_new_review():
 
 
 @pytest.mark.parametrize(
-    "damage", ["missing_audit", "wrong_approval", "gap", "wrong_state", "wrong_action", "wrong_hash"]
+    "damage",
+    ["missing_audit", "wrong_approval", "gap", "wrong_state", "wrong_action", "wrong_hash"],
 )
 def test_inconsistent_nonexecution_cannot_release_another_action(damage):
     from app.models import Audit
@@ -815,7 +816,9 @@ def test_contradictory_execution_contract_blocks_first_assertion_and_controls():
     with TestingSession() as db:
         approval = db.get(Approval, approval_id)
         execution = db.scalar(
-            select(ActionExecution).where(ActionExecution.idempotency_key == f"approval:{approval_id}")
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
         )
         execution.evidence_hash = "f" * 64
         db.commit()
@@ -862,7 +865,9 @@ def test_missing_execution_blocks_related_and_own_recovery(claim):
     with TestingSession() as db:
         original = db.get(Approval, original_id)
         execution = db.scalar(
-            select(ActionExecution).where(ActionExecution.idempotency_key == f"approval:{original_id}")
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{original_id}"
+            )
         )
         db.delete(execution)
         original.execution_status = claim
