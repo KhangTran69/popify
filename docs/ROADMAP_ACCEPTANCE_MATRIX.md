@@ -535,3 +535,18 @@ For verified local-only custody, the separate local confirmation is
 available; unresolved unbound attempts remain blocked. The command does not
 contact a receiver, establish external acceptance or resume a scheduler.
 A fresh successful matching receipt is required for observed delivery.
+
+### Independent pilot error assessment preparation
+
+The offline rubric reviewer receives only the selected preregistered plan
+and exact export seal, not active times, original error labels, customer
+identifiers or free text. It records one binary assessment per fixed
+category/cohort slot, prevents overwrite and omission, and seals the
+completed private review to a separately selected digest. The evaluator's
+optional independent-review mode checks the unchanged source export,
+selected protocol, plan and review digest, reporting matched, incomplete,
+disagreement or privacy-suppressed without replacing observations. This
+provides a reproducible independent assessment prerequisite, not proof of
+reviewer independence, participation, feedback or a gate decision. The
+original comparison and reporting minimum are unchanged; actual approved
+protocol, reviewer custody and merchant participation remain necessary.

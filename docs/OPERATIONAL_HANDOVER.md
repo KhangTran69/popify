@@ -333,3 +333,32 @@ For verified local-only custody, the separate local confirmation is
 available; unresolved unbound attempts remain blocked. The command does not
 contact a receiver, establish external acceptance or resume a scheduler.
 A fresh successful matching receipt is required for observed delivery.
+
+### Separate timing-blind rubric assessment
+
+After the original preregistered capture is finalized and sealed, use a
+distinct private reviewer directory and independently selected plan/export
+seal. The reviewer is given only cohort slots, not duration or original
+error labels. Under the approved protocol, a separately assigned person
+assesses each corresponding authorized case:
+
+```sh
+python -m scripts.pilot_error_review PRIVATE_REVIEW \
+  --expected-plan-file SELECTED_PLAN --expected-export-digest-file SOURCE_SEAL prepare
+python -m scripts.pilot_error_review PRIVATE_REVIEW \
+  --expected-plan-file SELECTED_PLAN --expected-export-digest-file SOURCE_SEAL \
+  assess order_review baseline 1 ok
+python -m scripts.pilot_error_review PRIVATE_REVIEW \
+  --expected-plan-file SELECTED_PLAN --expected-export-digest-file SOURCE_SEAL \
+  seal --output INDEPENDENT_REVIEW_SEAL
+```
+
+All preregistered slots must be assessed before sealing. Use the existing
+selected plan, source digest and protocol flags to evaluate the original
+export with `--independent-error-review-file`, `--expected-error-review-digest-file`
+and `--require-independent-error-review`. Disagreement, missing assessments
+and privacy suppression fail the optional required review mode. Neither
+artifact is modified. A matched result is consistency evidence only:
+verify actual independence, consent, slot mapping and representative case
+assignment separately. No real merchant collection is authorized by this
+procedure.
