@@ -8,6 +8,7 @@ from sqlalchemy import String, and_, cast, exists, func, literal, or_, select
 from sqlalchemy.orm import aliased
 
 from app.models import ActionExecution, Approval, Audit, ExecutionReconciliation
+from app.outcome import terminal_execution_conflict
 
 CONFIRMED_STATES = {
     "reconciled_completed": "confirmed_completed",
@@ -122,6 +123,7 @@ def confirmed_reconciliation(execution, approval, state):
         approval.status == "approved",
         approval.execution_status == state,
         execution_contract_matches(execution, approval),
+        ~terminal_execution_conflict(execution, approval),
         conclusion,
         ~inconsistent_history(execution, approval),
     )
@@ -142,6 +144,7 @@ def inconsistent_confirmation(execution, approval):
             or_(
                 execution.state != "ambiguous",
                 ~execution_contract_matches(execution, approval),
+                terminal_execution_conflict(execution, approval),
                 inconsistent_history(execution, approval),
             ),
         ),
@@ -173,6 +176,7 @@ def valid_history(db, approval, execution):
             select(
                 and_(
                     execution_contract_matches(ActionExecution, Approval),
+                    ~terminal_execution_conflict(ActionExecution, Approval),
                     ~inconsistent_history(ActionExecution, Approval),
                 )
             )

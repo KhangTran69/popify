@@ -75,6 +75,7 @@ def reconcile_approval_execution(
         select(ActionExecution)
         .where(ActionExecution.idempotency_key == f"approval:{approval.id}")
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if not execution:
         raise ValueError("No persisted execution is available to reconcile")
@@ -83,6 +84,7 @@ def reconcile_approval_execution(
         .where(ExecutionReconciliation.action_execution_id == execution.id)
         .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
         .limit(1)
+        .execution_options(populate_existing=True)
     )
     if not valid_confirmation(db, approval) or not valid_history(db, approval, execution):
         raise ValueError(

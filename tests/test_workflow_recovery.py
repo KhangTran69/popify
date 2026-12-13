@@ -911,3 +911,50 @@ def test_missing_execution_blocks_related_and_own_recovery(claim):
     assert "Requeue approved action" not in page.text
     original_page = client.get(f"/approvals/{original_id}")
     assert "Execution record missing" in original_page.text
+
+
+@pytest.mark.parametrize("claim", ["ambiguous", "queued"])
+def test_terminal_audit_cannot_be_downgraded_to_retryable(claim):
+    from app.operations import operational_snapshot
+    from app.recovery import recovery_page
+
+    original_id = make_ambiguous_approval(2874)
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{original_id}"
+            )
+        )
+        execution.state = "retryable"
+        original.execution_status = claim
+        original.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        assert operational_snapshot(db)["queues"]["contradictory_execution_records"] == 1
+        alternate = service_create_approval(
+            db, original.kind, original.subject_type, original.subject_id,
+            original.proposed_action, dict(original.supporting_facts), revision=2,
+        )
+        decide_approval(db, alternate.id, "approved", "operator")
+        execute_approved(db, alternate, durable=True)
+        db.commit()
+        assert alternate.execution_status == "blocked_prior_outcome"
+        assert alternate.attempts == 0
+        with pytest.raises(ValueError, match="terminal or uncertain outcome"):
+            queue_approval_retry(db, alternate.id, "operator")
+        execute_approved(db, original, durable=True)
+        db.commit()
+        assert original.execution_status == ("evidence_changed" if claim == "queued" else claim)
+        assert execution.state == "retryable" and execution.attempts == 1
+        assert db.scalar(select(func.count()).select_from(ActionExecution)) == 1
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        assert any(row["record_id"] == original_id and row["inconsistent"] for row in rows)
+        assert any(row["record_id"] == alternate.id and row["prior_terminal"] for row in rows)
+        if claim == "queued":
+            with pytest.raises(ValueError, match="Execution records disagree"):
+                refresh_approval(db, original_id, "operator")
+
+    sign_in()
+    page = client.get(f"/approvals/{original_id}")
+    assert "Persisted outcome inconsistent" in page.text
+    assert "Requeue approved action" not in page.text

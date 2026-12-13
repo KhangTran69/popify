@@ -6,7 +6,7 @@ from sqlalchemy import String, case, cast, exists, func, literal, or_, select, u
 from sqlalchemy.orm import aliased
 
 from app.models import ActionExecution, Approval, Case, Delivery, utcnow
-from app.outcome import missing_execution_claim
+from app.outcome import missing_execution_claim, terminal_execution_conflict
 from app.reconciliation_guard import confirmed_reconciliation, inconsistent_confirmation
 from app.store_scope import approval_scope_blocked, case_scope_condition, stored_order_scope_blocked
 
@@ -68,6 +68,7 @@ def recovery_union(now=None):
     inconsistent = or_(
         (Approval.status == "rejected") & own_execution.id.is_not(None),
         inconsistent_confirmation(own_execution, Approval),
+        terminal_execution_conflict(own_execution, Approval),
         missing_execution_claim(own_execution, Approval)
         & ~Approval.execution_status.in_(("ambiguous", "disputed")),
         (Approval.execution_status == "succeeded")
@@ -107,8 +108,15 @@ def recovery_union(now=None):
             prior_revision.subject_type == Approval.subject_type,
             prior_revision.subject_id == Approval.subject_id,
             prior_revision.id != Approval.id,
-            ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
-            ~confirmed_reconciliation(ActionExecution, prior_revision, "reconciled_not_executed"),
+            or_(
+                terminal_execution_conflict(ActionExecution, prior_revision),
+                (
+                    ActionExecution.state.in_(["started", "succeeded", "ambiguous"])
+                    & ~confirmed_reconciliation(
+                        ActionExecution, prior_revision, "reconciled_not_executed"
+                    )
+                ),
+            ),
         )
         .correlate(Approval)
     )
