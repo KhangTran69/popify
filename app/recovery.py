@@ -6,6 +6,7 @@ from sqlalchemy import String, case, cast, exists, func, literal, or_, select, u
 from sqlalchemy.orm import aliased
 
 from app.models import ActionExecution, Approval, Case, Delivery, utcnow
+from app.outcome import missing_execution_claim
 from app.reconciliation_guard import confirmed_reconciliation, inconsistent_confirmation
 from app.store_scope import approval_scope_blocked, case_scope_condition, stored_order_scope_blocked
 
@@ -67,6 +68,8 @@ def recovery_union(now=None):
     inconsistent = or_(
         (Approval.status == "rejected") & own_execution.id.is_not(None),
         inconsistent_confirmation(own_execution, Approval),
+        missing_execution_claim(own_execution, Approval)
+        & ~Approval.execution_status.in_(("ambiguous", "disputed")),
         (Approval.execution_status == "succeeded")
         & or_(
             Approval.status != "approved",
@@ -74,7 +77,24 @@ def recovery_union(now=None):
             own_execution.state != "succeeded",
         ),
     )
-    has_prior_terminal = exists(
+    missing_prior = aliased(Approval)
+    missing_execution = aliased(ActionExecution)
+    prior_missing = exists(
+        select(1)
+        .select_from(missing_prior)
+        .outerjoin(
+            missing_execution,
+            missing_execution.idempotency_key == literal("approval:") + cast(missing_prior.id, String),
+        )
+        .where(
+            missing_prior.subject_type == Approval.subject_type,
+            missing_prior.subject_id == Approval.subject_id,
+            missing_prior.id != Approval.id,
+            missing_execution_claim(missing_execution, missing_prior),
+        )
+        .correlate(Approval)
+    )
+    has_prior_terminal = prior_missing | exists(
         select(1)
         .select_from(ActionExecution)
         .join(

@@ -19,6 +19,7 @@ from app.models import (
     Order,
     utcnow,
 )
+from app.outcome import own_missing_execution, prior_missing_execution
 from app.reconciliation_guard import confirmed_reconciliation, valid_confirmation
 from app.services.approvals import (
     ACTION_CONTRACTS,
@@ -79,6 +80,8 @@ def refresh_approval(db, approval_id, actor):
     lock_approval_sources(db, approval)
     if reconciled_not_executed and not valid_confirmation(db, approval):
         raise ValueError("The saved non-execution assertion is inconsistent; inspect its history.")
+    if own_missing_execution(db, approval) or prior_missing_execution(db, approval):
+        raise ValueError("An execution record is missing; inspect its outcome before replacement.")
     prior_execution = prior_terminal_execution(db, approval)
     if not reconciled_not_executed:
         prior_execution = prior_execution or db.scalar(
@@ -168,11 +171,15 @@ def queue_approval_retry(db, approval_id, actor):
         raise ValueError(
             "The recorded execution may have completed; inspect its outcome before retrying"
         )
+    if own_missing_execution(db, approval) or prior_missing_execution(db, approval):
+        raise ValueError("An execution record is missing; inspect its outcome before retrying.")
     if prior_terminal_execution(db, approval):
         raise ValueError(
             "Another approval revision has a terminal or uncertain outcome; inspect it before retrying"
         )
     lock_approval_sources(db, approval)
+    if approval.subject_type not in ("case", "order"):
+        raise ValueError("Unsupported approval subject; preserve the record for review")
     if approval.subject_type == "case" and not case_scope_allowed(db, approval.subject_id):
         raise ValueError("Inquiry is outside the selected store or lacks scope evidence")
     if approval.subject_type == "order":
@@ -294,6 +301,22 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    if not execution and own_missing_execution(db, approval):
+        if approval.execution_status in ("queued", "retryable"):
+            approval.execution_status = "ambiguous"
+            approval.failure_detail = (
+                "Execution evidence is missing. Preserve the original audit and investigate."
+            )
+            approval.next_attempt_at = None
+            audit(
+                db,
+                "approval",
+                approval.id,
+                "action_execution_missing_record_blocked",
+                correlation_id=approval.supporting_facts.get("correlation_id"),
+            )
+            db.flush()
+        return
     if execution and execution.state == "started":
         if (
             durable
@@ -328,6 +351,22 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
             "reconciled_not_executed",
         ):
             approval.execution_status = execution.state
+        return
+    missing_prior = prior_missing_execution(db, approval)
+    if missing_prior:
+        approval.execution_status = "blocked_prior_outcome"
+        approval.failure_detail = (
+            "Execution blocked: a related approval has missing execution evidence."
+        )
+        audit(
+            db,
+            "approval",
+            approval.id,
+            "action_execution_blocked_prior_outcome",
+            details={"prior_approval_id": missing_prior.id, "prior_state": "missing_execution"},
+            correlation_id=approval.supporting_facts.get("correlation_id"),
+        )
+        db.flush()
         return
     prior_execution = prior_terminal_execution(db, approval)
     if prior_execution:
@@ -496,6 +535,7 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
             or as_utc(approval.next_attempt_at) <= utcnow()
             or services_api.approval_freshness_differences(db, approval)
             or prior_terminal_execution(db, approval)
+            or prior_missing_execution(db, approval)
         ):
             quarantine_started(db, approval, execution, "prepared_attempt_no_longer_eligible")
             return

@@ -850,3 +850,59 @@ def test_contradictory_execution_contract_blocks_first_assertion_and_controls():
         follow_redirects=False,
     )
     assert rejected.status_code == 409
+
+
+@pytest.mark.parametrize("claim", ["ambiguous", "succeeded", "queued"])
+def test_missing_execution_blocks_related_and_own_recovery(claim):
+    from app.models import Audit
+    from app.operations import operational_snapshot
+    from app.recovery import recovery_page
+
+    original_id = make_ambiguous_approval(2873)
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        execution = db.scalar(
+            select(ActionExecution).where(ActionExecution.idempotency_key == f"approval:{original_id}")
+        )
+        db.delete(execution)
+        original.execution_status = claim
+        original.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        assert operational_snapshot(db)["queues"]["missing_execution_records"] == 1
+        alternate = service_create_approval(
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
+        )
+        decide_approval(db, alternate.id, "approved", "operator")
+        execute_approved(db, alternate, durable=True)
+        db.commit()
+        assert alternate.execution_status == "blocked_prior_outcome"
+        assert alternate.attempts == 0
+        with pytest.raises(ValueError, match="execution record is missing"):
+            queue_approval_retry(db, alternate.id, "operator")
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        assert any(row["record_id"] == alternate.id and row["prior_terminal"] for row in rows)
+        execute_approved(db, original, durable=True)
+        db.commit()
+        assert original.execution_status == ("ambiguous" if claim == "queued" else claim)
+        assert db.scalar(select(func.count()).select_from(ActionExecution)) == 0
+        assert db.scalar(
+            select(Audit.id).where(
+                Audit.entity_id == original_id,
+                Audit.entity_type == "approval",
+                Audit.event == "action_execution_ambiguous",
+            )
+        )
+        alternate_id = alternate.id
+
+    sign_in()
+    page = client.get(f"/approvals/{alternate_id}")
+    assert "The related approval has no execution record" in page.text
+    assert "Requeue approved action" not in page.text
+    original_page = client.get(f"/approvals/{original_id}")
+    assert "Execution record missing" in original_page.text

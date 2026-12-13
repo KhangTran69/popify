@@ -92,6 +92,7 @@ def test_due_scheduled_exhausted_and_uncertain_are_distinct():
             "orders_overdue",
             "support_exhausted",
             "uncertain_actions",
+            "execution_record_integrity_failed",
             "worker_1_failed",
             "worker_3_stale",
         }

@@ -89,4 +89,5 @@ def approval_scope_blocked():
     return or_(
         (Approval.subject_type == "case") & ~case_allowed,
         (Approval.subject_type == "order") & ~order_allowed,
+        ~Approval.subject_type.in_(("case", "order")),
     )
