@@ -18,7 +18,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from scripts.check_operations import strict_json_loads
+from scripts.check_operations import MonitorLockBusy, exclusive_file_lock, strict_json_loads
 from scripts.relay_alerts import (
     BlockedDeliveryError,
     LocalReceiptSink,
@@ -54,8 +54,15 @@ def accept_receipt(sink, key, raw):
     except (UnicodeError, BlockedDeliveryError, ValueError) as exc:
         raise ReceiptRejected(400) from exc
     try:
-        sink(item)
-    except OSError as exc:
+        if isinstance(sink, LocalReceiptSink):
+            # Serialize durable publication and replay across receiver processes.
+            # A competing no-clobber link can otherwise change inode metadata
+            # during stable receipt verification as its temporary link is removed.
+            with exclusive_file_lock(sink.directory / ".receiver.lock", wait_seconds=2):
+                sink(item)
+        else:
+            sink(item)
+    except (OSError, MonitorLockBusy) as exc:
         raise ReceiptRejected(503) from exc
     except ValueError as exc:
         # A conflicting or untrustworthy existing receipt must never be replaced.

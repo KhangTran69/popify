@@ -75,7 +75,7 @@ def test_host_loss_preserves_bound_pending_receipt_and_retry(tmp_path, monkeypat
     assert relay_with_retry(restored, sink, now=lambda: 1004, **options)["status"] == "deferred"
     assert relay_with_retry(restored, sink, now=lambda: 1005, **options)["delivered"] == 1
     assert attempts == [first["event_id"]] * 2
-    assert len(list(receipt_dir.iterdir())) == 1
+    assert len(list(receipt_dir.glob("*.json"))) == 1
     assert update_outbox(restored) == []
     assert update_outbox(outbox) == [first]
     assert not (target / "outbox.json.relay.heartbeat.json").exists()
