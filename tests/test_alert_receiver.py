@@ -98,3 +98,65 @@ def test_receiver_storage_failure_is_retryable():
         accept_receipt(failed, event["event_id"], remote_event_bytes(event))
     assert exc.value.status == 503
     assert "private storage path" not in str(exc.value)
+
+
+def test_receiver_storage_replacement_never_acknowledges_other_directory(tmp_path, monkeypatch):
+    import os
+
+    directory = tmp_path / "receipts"
+    directory.mkdir(mode=0o700)
+    original = tmp_path / "original"
+    sink = LocalReceiptSink(directory)
+    item = synthetic_event()
+    raw = remote_event_bytes(item)
+    real_link = os.link
+
+    def replace_after_link(*args, **kwargs):
+        real_link(*args, **kwargs)
+        directory.rename(original)
+        directory.mkdir(mode=0o700)
+
+    monkeypatch.setattr(os, "link", replace_after_link)
+    with pytest.raises(ReceiptRejected) as exc:
+        accept_receipt(sink, item["event_id"], raw)
+    assert exc.value.status == 503
+    assert not list(directory.glob("*.json"))
+    receipt = original / (item["event_id"] + ".json")
+    assert receipt.read_bytes() == raw
+    monkeypatch.setattr(os, "link", real_link)
+    with pytest.raises(ReceiptRejected) as exc:
+        accept_receipt(sink, item["event_id"], raw)
+    assert exc.value.status == 503
+    (directory / ".receiver.lock").unlink()
+    directory.rmdir()
+    original.rename(directory)
+    reply = accept_receipt(sink, item["event_id"], raw)
+    assert reply["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert len(list(directory.glob("*.json"))) == 1
+
+
+def test_receiver_fsync_failure_replays_same_durable_identity(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    directory = tmp_path / "receipts"
+    directory.mkdir(mode=0o700)
+    sink = LocalReceiptSink(directory)
+    item = synthetic_event()
+    raw = remote_event_bytes(item)
+    real_fsync = os.fsync
+
+    def interrupted(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("Synthetic storage failure after publication")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", interrupted)
+    with pytest.raises(ReceiptRejected) as exc:
+        accept_receipt(sink, item["event_id"], raw)
+    assert exc.value.status == 503
+    receipt = directory / (item["event_id"] + ".json")
+    identity = receipt.stat().st_ino
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    assert accept_receipt(sink, item["event_id"], raw)["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert receipt.stat().st_ino == identity and receipt.read_bytes() == raw
