@@ -425,3 +425,17 @@ incident code also covers contradictory records, with separate aggregate
 counts. Existing valid nonexecution reconciliation still permits a
 separately reviewed action. No historical data is repaired or live
 provider operation authorized. Require exact-revision verification.
+
+### Managed identity after business-lock waits
+
+The ordinary managed mutation dependency already locks account and session
+rows, protecting against concurrent role changes or revocation. Approval
+decision, replacement, retry, reconciliation, manual receipt/support retry
+and operator inquiry insertion now recheck the same managed session after
+acquiring business locks, before changing the record. Expiry during a
+business lock wait denies the mutation; the isolated PostgreSQL verifier
+holds an approval lifecycle lock and advances the session clock to exercise
+that boundary. Trusted worker/service calls and the disposable mock mode
+retain their existing behavior. The exact role and username must still
+match the initial authorization. Independent security and approved staging
+verification remain required.

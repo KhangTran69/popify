@@ -51,6 +51,7 @@ from app.routes.deps import (
     review_operator,
     support_operator,
     verify_csrf,
+    verify_mutation_actor,
 )
 from app.services import (
     ACTION_CONTRACTS,
@@ -899,6 +900,7 @@ def retry_delivery(
         raise HTTPException(409, "Delivery does not belong to the selected store")
     if delivery.status not in ("failed", "exhausted"):
         raise HTTPException(409, "Delivery is not retryable or already queued")
+    verify_mutation_actor(request, db, actor)
     delivery.status = "received"
     # Manual requeue must not shorten an existing backoff deadline.
     audit(
@@ -934,6 +936,7 @@ def approval_decision(
             decision,
             actor,
             on_approved=execute_preview_approval if settings.preview_mode else None,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except LookupError:
         raise HTTPException(404) from None
@@ -987,7 +990,10 @@ def refresh_approval_route(
 ):
     verify_csrf(request, csrf_token)
     try:
-        replacement = refresh_approval(db, approval_id, actor)
+        replacement = refresh_approval(
+            db, approval_id, actor,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
+        )
     except LookupError:
         raise HTTPException(404) from None
     except ValueError as exc:
@@ -1058,6 +1064,7 @@ def reconcile_approval_route(
             actor,
             synthetic=settings.preview_mode,
             observed_revision=observed_revision,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except LookupError:
         raise HTTPException(404) from None
@@ -1102,7 +1109,10 @@ def retry(
 ):
     verify_csrf(request, csrf_token)
     try:
-        queue_approval_retry(db, approval_id, actor)
+        queue_approval_retry(
+            db, approval_id, actor,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
+        )
     except LookupError:
         raise HTTPException(404) from None
     except ValueError as exc:
@@ -1164,6 +1174,7 @@ def retry_case(
         raise HTTPException(409, "Inquiry is outside the selected store or lacks scope evidence")
     if case.status not in ("failed", "exhausted"):
         raise HTTPException(409, "Case is not retryable")
+    verify_mutation_actor(request, db, actor)
     case.status = "queued"
     # Preserve the earliest safe retry time, including manual requests.
     audit(
@@ -1269,7 +1280,13 @@ def support_submit(
                 separate_prepared=True,
             )
         case = queue_support(
-            db, message, order_ref or None, email or None, request_key=request_key, actor=actor
+            db,
+            message,
+            order_ref or None,
+            email or None,
+            request_key=request_key,
+            actor=actor,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except SupportRequestKeyConflict:
         db.rollback()

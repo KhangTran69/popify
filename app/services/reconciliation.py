@@ -60,6 +60,7 @@ def reconcile_approval_execution(
     synthetic=False,
     *,
     observed_revision=None,
+    authorize_change=None,
 ):
     """Append an operator assertion without changing the original execution."""
     if not valid_text_fields(outcome, explanation, reference, actor):
@@ -177,6 +178,8 @@ def reconcile_approval_execution(
         correlation_id=correlation_id,
         synthetic=bool(synthetic),
     )
+    if authorize_change:
+        authorize_change()
     db.add(reconciliation)
     approval.execution_status = {
         "confirmed_completed": "reconciled_completed",
