@@ -66,6 +66,7 @@ def prior_missing_execution(db, approval):
 
 def terminal_execution_conflict(execution, approval):
     """Terminal claims and append-only outcome events cannot be downgraded to retryable."""
+
     def recorded(state):
         return (
             select(Audit.id)

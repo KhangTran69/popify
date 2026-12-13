@@ -1259,14 +1259,10 @@ def test_authorization_guard_denies_decision_before_any_mutation():
         raise HTTPException(401, "Synthetic expired session")
 
     with TestingSession() as db:
-        approval = create_approval(
-            db, "support", "case", 2970, "send_reply", {"draft": "Reviewed"}
-        )
+        approval = create_approval(db, "support", "case", 2970, "send_reply", {"draft": "Reviewed"})
         db.commit()
         with pytest.raises(HTTPException) as exc:
-            decide_approval(
-                db, approval.id, "approved", "operator", authorize_change=expired
-            )
+            decide_approval(db, approval.id, "approved", "operator", authorize_change=expired)
         db.rollback()
         assert exc.value.status_code == 401
         assert approval.status == "pending" and approval.actor is None

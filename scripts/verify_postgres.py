@@ -1193,11 +1193,14 @@ def run():
             )
             assert action.state == "retryable" and action.attempts == 1
             assert alternate.attempts == 0
-            assert db.scalar(
-                select(ActionExecution).where(
-                    ActionExecution.idempotency_key == f"approval:{alternate_id}"
+            assert (
+                db.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{alternate_id}"
+                    )
                 )
-            ) is None
+                is None
+            )
             for operation in (queue_approval_retry, refresh_approval):
                 try:
                     operation(db, alternate_id, "test-operator")
@@ -1206,7 +1209,6 @@ def run():
                 else:
                     raise AssertionError("Contradictory execution allowed recovery")
         print("PASS: concurrent workers preserved contradictory terminal evidence without replay")
-
 
         def reconciliation_request(approval_id, outcome, explanation, reference):
             with sessions() as db:
