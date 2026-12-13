@@ -141,11 +141,24 @@ try {
   await Promise.all([page.waitForURL(/\/demo\/scenarios\/\d+/), page.getByRole("button", { name: "Start success run" }).click()]);
   const scenario = page.url();
   await scan(page, "pending-scenario");
-  await page.getByRole("link", { name: "Review pending decision" }).click();
-  assert(await page.locator(".top-actions>.button").evaluateAll(links => links.every(link => {
+  await Promise.all([
+    page.waitForURL(/\/approvals\/\d+(?:\?|$)/, { waitUntil: "load" }),
+    page.getByRole("link", { name: "Review pending decision" }).click()
+  ]);
+  // Measure the rendered destination, after its stylesheet resources load.
+  // A navigation commit alone can expose transient unstyled anchor geometry.
+  await page.waitForLoadState("load");
+  const toolbar = page.locator(".top-actions>.button");
+  assert(await toolbar.count() > 0, "Expected approval toolbar controls");
+  const targets = await toolbar.evaluateAll(links => links.map(link => {
     const rect = link.getBoundingClientRect();
-    return rect.width >= 24 && rect.height >= 24;
-  })), "Approval toolbar targets must retain the WCAG minimum size");
+    const style = getComputedStyle(link);
+    return { width: rect.width, height: rect.height, minWidth: style.minWidth,
+      minHeight: style.minHeight, display: style.display };
+  }));
+  report.push({ name: "approval-toolbar-targets", viewport: page.viewportSize(), targets });
+  assert(targets.every(target => target.width >= 24 && target.height >= 24),
+    "Approval toolbar targets must retain the WCAG minimum size: " + JSON.stringify(targets));
   await scan(page, "approval");
   await checkReflow(page, "approval", report, scan);
   await checkTextSpacing(page, "approval", report);

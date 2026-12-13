@@ -720,6 +720,8 @@ def test_recovery_workspace_prioritizes_uncertain_pending_then_oldest_actionable
     with TestingSession() as db:
         db.add_all(
             [
+                Case(id=701, message="Synthetic uncertain inquiry"),
+                Case(id=702, message="Synthetic pending inquiry"),
                 Approval(
                     kind="support",
                     subject_type="case",

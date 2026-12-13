@@ -346,6 +346,7 @@ def test_manual_requeue_preserves_backoff_and_repeated_click_is_safe(kind):
             )
             prefix = "cases"
         else:
+            db.add(Order(id=99, external_id="manual-delay", order_number="#99"))
             row = Approval(
                 kind="exception",
                 subject_type="order",
