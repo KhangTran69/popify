@@ -59,6 +59,19 @@ def stored_order_scope_blocked(model):
     return model.shop_domain != settings.shopify_store_domain
 
 
+def approval_subject_missing():
+    """Identify missing or unsupported polymorphic sources without exposing IDs."""
+    case_exists = select(Case.id).where(Case.id == Approval.subject_id).correlate(Approval).exists()
+    order_exists = (
+        select(Order.id).where(Order.id == Approval.subject_id).correlate(Approval).exists()
+    )
+    return or_(
+        (Approval.subject_type == "case") & ~case_exists,
+        (Approval.subject_type == "order") & ~order_exists,
+        ~Approval.subject_type.in_(("case", "order")),
+    )
+
+
 def approval_scope_blocked():
     """Classify missing or mismatched subjects without rewriting historical decisions."""
     case_allowed = (

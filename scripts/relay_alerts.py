@@ -70,6 +70,7 @@ REMOTE_SEVERITIES = {
     "started_execution_unresolved": "critical",
     "uncertain_actions": "critical",
     "reconciliation_integrity_failed": "critical",
+    "approval_subject_integrity_failed": "critical",
     "database_unavailable": "critical",
     "selected_store_scope_conflict": "critical",
     "scheduler_watchdog_unavailable": "critical",

@@ -46,6 +46,23 @@ def send(raw, headers):
         connection.close()
 
 
+def cold_payload(key):
+    """Use a processable synthetic order, including fields that must be discarded."""
+    return {
+        "id": key,
+        "name": "#" + key,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "email": "synthetic@example.test",
+        "currency": "USD",
+        "total_price": "12.00",
+        "financial_status": "paid",
+        "fulfillment_status": "unfulfilled",
+        "shipping_address": {"address1": "Synthetic discarded fixture"},
+        "line_items": [{"title": "Synthetic discarded item"}],
+    }
+
+
 def check_receipt(key, delivery_id):
     # This runs in a separate process after the actual HTTP acknowledgment.
     from sqlalchemy import select
@@ -53,6 +70,7 @@ def check_receipt(key, delivery_id):
     from app.config import settings
     from app.db import SessionLocal
     from app.models import ActionExecution, Approval, Audit, Delivery, Order
+    from app.privacy import minimized_order_payload
 
     if (
         os.environ.get("POPIFY_ENV") != "development"
@@ -71,6 +89,8 @@ def check_receipt(key, delivery_id):
         assert len(deliveries) == 1
         delivery = deliveries[0]
         assert delivery.id == delivery_id and delivery.status == "received"
+        assert delivery.payload == minimized_order_payload(cold_payload(key))
+        assert delivery.event_id == key and delivery.shop_domain == "demo.myshopify.com"
         events = list(
             db.scalars(
                 select(Audit.event).where(
@@ -137,7 +157,7 @@ def run():
                     "api",
                 )
                 key = f"cold-receipt-{run_id}-{index}"
-                raw = json.dumps({"id": key, "name": "#" + key}).encode()
+                raw = json.dumps(cold_payload(key)).encode()
                 headers = {
                     "Content-Type": "application/json",
                     "X-Shopify-Hmac-SHA256": base64.b64encode(

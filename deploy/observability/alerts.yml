@@ -90,7 +90,7 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: Uncertain or started execution needs reconciliation; never blindly replay.
+          summary: Execution or approval integrity needs review; never blindly replay.
       - alert: PopifyQueueExhausted
         expr: 'popify_queue_exhausted_items{job="popify-api"} > 0'
         for: 1m
