@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.config import settings
+from app.intake_timing import mark_scope
 from app.metrics import record_admission_active, record_admission_rejection
 
 WEBHOOK_BODY_LIMIT = 1_000_000
@@ -145,6 +146,11 @@ class RequestBodyLimitMiddleware:
         if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}:
             return await self.app(scope, receive, send)
 
+        signed_receipt = (
+            scope["method"] == "POST" and scope["path"] == "/webhooks/shopify/orders"
+        )
+        if signed_receipt:
+            mark_scope(scope, "admission_entered")
         login = scope["path"] == "/login"
         if login and not self._login_slots.acquire(blocking=False):
             return await admission_response(
@@ -177,6 +183,8 @@ class RequestBodyLimitMiddleware:
                 )(scope, receive, send)
             record_admission_active(kind or "ordinary", 1)
             try:
+                if signed_receipt:
+                    mark_scope(scope, "admission_granted")
                 return await self._bounded_request(scope, receive, send)
             finally:
                 record_admission_active(kind or "ordinary", -1)
@@ -231,6 +239,8 @@ class RequestBodyLimitMiddleware:
         # Replay the exact bytes; signed webhook verification must see the original body.
         buffered = bytes(body)
         del body
+        if scope["method"] == "POST" and scope["path"] == "/webhooks/shopify/orders":
+            mark_scope(scope, "body_buffered")
         delivered = False
 
         async def replay():

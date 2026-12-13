@@ -383,3 +383,19 @@ Unsupported polymorphic subjects cannot enter manual retry. This is a
 fail-closed repository safeguard, not authorization to repair history or
 perform a live provider operation. Require exact-revision CI and independent
 review, and retain all original release gates.
+
+### Cold receipt and overload diagnostics refinement
+
+New signed 202 observations distinguish entry into the admission middleware,
+admission acquisition, body receipt/buffering, replay/routing, dependency
+and worker wait, validation, transaction lock policy/checkout, delivery
+lookup, event replay checks, insert, audit staging, commit and response
+headers. This adds no SQL statement or synthetic prewarming write. On
+PostgreSQL, the lock-policy step includes connection checkout; on SQLite
+the first lookup can include checkout. Log collection retains phase maxima
+and receipt ordinals as well as the first and slowest overall observations.
+Cold-start reports retain phase maxima across the six fresh processes.
+The 500 ms p95 threshold and complete-observation checks are unchanged.
+Historical coarse logs remain valid at their recorded revision; do not
+reinterpret them as fine-grained evidence or claim the original incident
+has been causally resolved. No live credentials or external calls.

@@ -709,12 +709,18 @@ def test_new_signed_receipt_logs_complete_bounded_phase_timings(monkeypatch):
     assert len(requests) == 2
     phases = requests[0]["webhook_phases_ms"]
     assert set(phases) == {
-        "admission_and_body",
+        "middleware_entry",
+        "admission",
+        "body_receive_and_buffer",
+        "body_replay_and_routing",
         "dependency_and_worker_wait",
         "signature_and_validation",
-        "connection_and_replay_lookup",
+        "db_checkout_and_lock_policy",
+        "delivery_lookup",
+        "event_replay_check",
         "delivery_insert",
-        "audit_and_commit",
+        "audit_staging",
+        "database_commit",
         "response_headers",
     }
     assert all(value >= 0 for value in phases.values())

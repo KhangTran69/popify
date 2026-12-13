@@ -1,5 +1,6 @@
 from app.privacy import minimized_order_payload
 from app.services.intake import normalize_order
+from scripts.collect_webhook_timing import LABELS
 from scripts.verify_cold_receipts import ROUNDS, cold_payload, summarize
 
 
@@ -46,3 +47,15 @@ def test_cold_payload_is_processable_and_minimizes_unneeded_fields():
     assert order["external_id"] == "synthetic-cold"
     assert order["source_updated_at"].year == 2026
     assert order["total"] == "12.00" and order["email"] == "synthetic@example.test"
+
+
+def test_cold_summary_retains_slowest_phase_even_when_other_round_is_slowest():
+    observations = samples()
+    for sample in observations:
+        sample["server"]["first"] = {"phases_ms": dict.fromkeys(LABELS, 1.0)}
+    observations[0]["network_ms"] = 100
+    observations[1]["server"]["first"]["phases_ms"]["database_commit"] = 42.0
+    report = summarize(observations)
+    assert report["passed"]
+    assert report["network_ack_p95_ms"] == 100
+    assert report["phase_maxima"]["database_commit"] == {"round": 2, "duration_ms": 42.0}
