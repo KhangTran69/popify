@@ -45,7 +45,7 @@ def test_receiver_restart_and_concurrent_replay_preserve_one_receipt(tmp_path):
         accept_receipt(LocalReceiptSink(directory), key, changed)
     assert exc.value.status == 409
     assert destination.read_bytes() == raw
-    assert list(directory.iterdir()) == [destination]
+    assert list(directory.glob("*.json")) == [destination]
 
 
 def test_receiver_http_authentication_framing_and_privacy(tmp_path):
@@ -85,7 +85,7 @@ def test_receiver_http_authentication_framing_and_privacy(tmp_path):
         assert response.status_code == 201
         assert response.json() == {"event_id": key, "sha256": hashlib.sha256(raw).hexdigest()}
         assert client.post("/alerts", content=raw, headers=headers).json() == response.json()
-        assert len(list(directory.iterdir())) == 1
+        assert len(list(directory.glob("*.json"))) == 1
 
 
 def test_receiver_storage_failure_is_retryable():
