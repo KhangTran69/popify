@@ -180,6 +180,7 @@ def test_recovery_workspace_exposes_scope_blocks_without_retry_controls(monkeypa
         assert forbidden not in page.text
     assert "Reject" in client.get(f"/approvals/{approval_id}").text
 
+
 @pytest.mark.parametrize("shop", ["", "demo.myshopify.com"])
 def test_missing_approval_subject_is_blocked_but_uncertain_history_is_preserved(monkeypatch, shop):
     monkeypatch.setattr(settings, "shopify_store_domain", shop)
