@@ -248,3 +248,22 @@ blocked-case counts before any authorized store configuration change. Do not
 rewrite historical audit evidence or use another store selection to clear
 blocked work. Historical review and uncertain-outcome reconciliation remain
 available to authorized operators; this is not shared-tenant authorization.
+
+
+An approval with a missing source stays in recovery as blocked; a decision
+or retry cannot reconstruct a missing subject. The critical aggregate
+approval-subject integrity alert remains active even when the historical
+request is rejected. Investigate source integrity without deleting or
+rebinding the approval, and keep an uncertain execution available for
+reconciliation if its persisted contract is consistent.
+
+A contradictory execution action or evidence hash now invalidates its
+reconciliation evidence, including a previously confirmed non-execution
+assertion. Do not append a new assertion, retry or create a replacement to
+bypass this integrity failure. Preserve the original execution, review
+snapshot, assertions and audit for independent investigation. Previously
+supported legacy absent metadata remains distinct from a contradictory
+record; no data migration or automatic repair is performed. The fixed
+critical reconciliation-integrity incident remains available to the
+durable monitor and relay. Actual provider-side proof still requires the
+approved sandbox and independently reviewed evidence.

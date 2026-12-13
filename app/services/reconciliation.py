@@ -84,12 +84,20 @@ def reconcile_approval_execution(
         .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
         .limit(1)
     )
-    if not valid_confirmation(db, approval) or (
-        latest and not valid_history(db, approval, execution)
-    ):
+    if not valid_confirmation(db, approval) or not valid_history(db, approval, execution):
         raise ValueError(
             "The saved reconciliation history is inconsistent; inspect it before appending."
         )
+    if approval.status != "approved" or execution.state != "ambiguous":
+        raise ValueError("Only an approved ambiguous execution can be reconciled")
+    if approval.execution_status not in (
+        "ambiguous",
+        "disputed",
+        "reconciled_completed",
+        "reconciled_not_executed",
+    ):
+        raise ValueError("This approval is not in a state that supports reconciliation")
+
     asserted_outcome = outcome
     if latest:
         same_request = (
@@ -130,15 +138,6 @@ def reconcile_approval_execution(
             raise ValueError(
                 "Conflicting evidence changed. Review the latest assertion before resolving."
             )
-    if approval.status != "approved" or execution.state != "ambiguous":
-        raise ValueError("Only an approved ambiguous execution can be reconciled")
-    if approval.execution_status not in (
-        "ambiguous",
-        "disputed",
-        "reconciled_completed",
-        "reconciled_not_executed",
-    ):
-        raise ValueError("This approval is not in a state that supports reconciliation")
 
     prior_definitive = db.scalar(
         select(ExecutionReconciliation)

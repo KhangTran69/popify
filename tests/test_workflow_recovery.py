@@ -716,7 +716,10 @@ def test_stale_reconciliation_correction_requires_new_review():
         assert db.scalar(select(func.count()).select_from(ExecutionReconciliation)) == 1
 
 
-@pytest.mark.parametrize("damage", ["missing_audit", "wrong_approval", "gap", "wrong_state"])
+@pytest.mark.parametrize(
+    "damage",
+    ["missing_audit", "wrong_approval", "gap", "wrong_state", "wrong_action", "wrong_hash"],
+)
 def test_inconsistent_nonexecution_cannot_release_another_action(damage):
     from app.models import Audit
     from app.observability import render_metrics
@@ -762,6 +765,10 @@ def test_inconsistent_nonexecution_cannot_release_another_action(damage):
             assertion.approval_id = alternate.id
         elif damage == "gap":
             assertion.revision = 2
+        elif damage == "wrong_action":
+            execution.proposed_action = "different_action"
+        elif damage == "wrong_hash":
+            execution.evidence_hash = "f" * 64
         else:
             execution.state = "succeeded"
         db.flush()
@@ -798,3 +805,51 @@ def test_inconsistent_nonexecution_cannot_release_another_action(damage):
             )
         )
         db.rollback()
+
+
+def test_contradictory_execution_contract_blocks_first_assertion_and_controls():
+    from app.operations import operational_snapshot
+    from app.recovery import recovery_page
+
+    token = sign_in()
+    approval_id = make_ambiguous_approval(2872)
+    with TestingSession() as db:
+        approval = db.get(Approval, approval_id)
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+        execution.evidence_hash = "f" * 64
+        db.commit()
+        assert operational_snapshot(db)["queues"]["inconsistent_reconciliations"] == 1
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        assert any(row["record_id"] == approval_id and row["inconsistent"] for row in rows)
+        with pytest.raises(ValueError, match="history is inconsistent"):
+            reconcile_approval_execution(
+                db,
+                approval_id,
+                "confirmed_not_executed",
+                "Synthetic operator review cannot resolve a contradictory contract.",
+                "SYNTH-2872",
+                "operator",
+            )
+        db.rollback()
+        assert approval.execution_status == "ambiguous"
+        assert db.scalar(select(func.count()).select_from(ExecutionReconciliation)) == 0
+
+    page = client.get(f"/approvals/{approval_id}")
+    assert page.status_code == 200
+    assert "Saved reconciliation is inconsistent" in page.text
+    assert "Append reconciliation" not in page.text
+    rejected = client.post(
+        f"/approvals/{approval_id}/reconcile",
+        data={
+            "csrf_token": token,
+            "outcome": "confirmed_not_executed",
+            "explanation": "Synthetic ledger assertion must not override the saved contract.",
+            "reference": "SYNTH-2872",
+        },
+        follow_redirects=False,
+    )
+    assert rejected.status_code == 409
