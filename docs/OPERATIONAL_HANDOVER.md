@@ -322,3 +322,14 @@ receiver; never generate substitute IDs for unresolved delivery. The
 restore deliberately omits old heartbeat and health observations. Fresh
 monitor and relay checks, an approved receiver, and the separately
 authorized host-loss exercise are required before operational acceptance.
+
+Restored alert state is held by a durable restore marker. Normal relays,
+manual acknowledgement and watchdog delivery evidence fail closed while
+held. After independent custody reconciliation, an authorized operator may
+run the checkpoint tool's `authorize-resume` subcommand with the original
+independently recorded checkpoint digest, the separately selected receiver
+URL and binding-key files, and explicit receiver-custody confirmation.
+For verified local-only custody, the separate local confirmation is
+available; unresolved unbound attempts remain blocked. The command does not
+contact a receiver, establish external acceptance or resume a scheduler.
+A fresh successful matching receipt is required for observed delivery.

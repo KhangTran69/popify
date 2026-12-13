@@ -24,8 +24,14 @@ from scripts.check_operations import (
     strict_json_loads,
     validate_outbox,
 )
+from scripts.delivery_evidence import (
+    expected_receiver_binding,
+    restore_hold_path,
+    selection_path,
+    validate_restore_hold,
+    validate_selection,
+)
 from scripts.delivery_evidence import validate as validate_delivery
-from scripts.delivery_evidence import validate_selection
 from scripts.local_evidence import read_private_bytes
 from scripts.relay_alerts import retry_matches_event, retry_record
 
@@ -129,6 +135,19 @@ def restore(checkpoint, expected_digest, destination):
             for name in COMPANIONS:
                 if value[name] is not None:
                     atomic_write(staged / f"outbox.json.{name}.json", value[name])
+            binding = (
+                validate_selection(value["receiver"]) if value["receiver"] is not None else None
+            )
+            hold = {
+                "version": 1,
+                "checkpoint_sha256": expected_digest,
+                "receiver_binding": binding,
+                "previous_delivery_epoch": (
+                    value["delivery"]["verified_at_epoch"] if value["delivery"] else None
+                ),
+                "released_at_epoch": None,
+            }
+            atomic_write(restore_hold_path(staged / "outbox.json"), validate_restore_hold(hold))
             if target.exists() or target.is_symlink():
                 raise ValueError("Restore destination collision")
             staged.rename(target)
@@ -139,7 +158,42 @@ def restore(checkpoint, expected_digest, destination):
         "captured_at_epoch": value["captured_at_epoch"],
         "pending_count": len(value["outbox"]["pending"]),
         "receiver_bound": value["receiver"] is not None,
+        "relay_held": True,
     }
+
+
+def authorize_resume(outbox, checkpoint_digest, binding, *, confirm_custody=False, now=None):
+    """Release only the selected restore after separately approved custody reconciliation."""
+    if not confirm_custody:
+        raise ValueError("Receiver custody must be explicitly confirmed")
+    path = Path(outbox)
+    epoch = int(time.time()) if now is None else now
+    with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        with locked_state(restore_hold_path(path)) as (target, previous):
+            hold = validate_restore_hold(previous)
+            if (
+                not isinstance(checkpoint_digest, str)
+                or not hmac.compare_digest(hold["checkpoint_sha256"], checkpoint_digest)
+                or hold["receiver_binding"] != binding
+            ):
+                raise ValueError("Restore checkpoint or receiver selection differs")
+            with locked_state(selection_path(path)) as (_, selected):
+                actual = validate_selection(selected) if selected is not None else None
+                if actual != binding:
+                    raise ValueError("Restored receiver selection changed")
+            with locked_state(path) as (_, outbox_state):
+                validate_outbox(outbox_state)
+                with locked_state(path.with_name(path.name + ".retry.json")) as (_, retry):
+                    state = retry_record(retry)
+                    if binding is None and any(
+                        event["event_id"] == state.get("event_id")
+                        for event in outbox_state["pending"]
+                    ):
+                        raise ValueError("Unbound interrupted delivery requires investigation")
+            if hold["released_at_epoch"] is None:
+                hold["released_at_epoch"] = epoch
+                atomic_write(target, validate_restore_hold(hold))
+    return {"status": "resume_authorized", "external_acceptance": False}
 
 
 def main(argv=None):
@@ -154,6 +208,14 @@ def main(argv=None):
     recover.add_argument("destination", type=Path)
     recover.add_argument("--expected-sha256", required=True)
     recover.add_argument("--confirm-isolated", action="store_true", required=True)
+    resume = commands.add_parser("authorize-resume")
+    resume.add_argument("outbox", type=Path)
+    resume.add_argument("--expected-sha256", required=True)
+    custody = resume.add_mutually_exclusive_group(required=True)
+    custody.add_argument("--confirm-approved-receiver-custody", action="store_true")
+    custody.add_argument("--confirm-local-custody", action="store_true")
+    resume.add_argument("--receiver-url-file", type=Path)
+    resume.add_argument("--receiver-binding-key-file", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "capture":
@@ -161,8 +223,21 @@ def main(argv=None):
                 "status": "captured_private_staging",
                 "sha256": publish_checkpoint(args.outbox, args.destination),
             }
-        else:
+        elif args.command == "restore":
             result = restore(args.checkpoint, args.expected_sha256, args.destination)
+        else:
+            binding = None
+            if args.confirm_approved_receiver_custody:
+                if not args.receiver_url_file or not args.receiver_binding_key_file:
+                    raise ValueError("Require separately selected receiver binding inputs")
+                binding = expected_receiver_binding(
+                    args.receiver_url_file, args.receiver_binding_key_file
+                )
+            elif args.receiver_url_file or args.receiver_binding_key_file:
+                raise ValueError("Local custody cannot select an HTTPS receiver")
+            result = authorize_resume(
+                args.outbox, args.expected_sha256, binding, confirm_custody=True
+            )
     except (OSError, ValueError):
         print(json.dumps({"status": "unavailable", "detail": "Alert checkpoint verification failed"}))
         return 2

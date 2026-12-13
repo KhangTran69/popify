@@ -524,3 +524,14 @@ staffed notification service or a verified operational host-loss exercise.
 The original 13 acceptance requirements, seven decision gates, thresholds
 and human authorization boundaries remain unchanged. No gate approval,
 live integration, actual offsite custody or merchant acceptance is inferred.
+
+Restored alert state is held by a durable restore marker. Normal relays,
+manual acknowledgement and watchdog delivery evidence fail closed while
+held. After independent custody reconciliation, an authorized operator may
+run the checkpoint tool's `authorize-resume` subcommand with the original
+independently recorded checkpoint digest, the separately selected receiver
+URL and binding-key files, and explicit receiver-custody confirmation.
+For verified local-only custody, the separate local confirmation is
+available; unresolved unbound attempts remain blocked. The command does not
+contact a receiver, establish external acceptance or resume a scheduler.
+A fresh successful matching receipt is required for observed delivery.

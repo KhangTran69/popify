@@ -80,10 +80,49 @@ def validate_selection(data):
     return data["receiver_binding"]
 
 
+def restore_hold_path(outbox):
+    path = Path(outbox)
+    return path.with_name(path.name + ".restore.json")
+
+
+def validate_restore_hold(data):
+    if (
+        not isinstance(data, dict)
+        or set(data) != {
+            "version",
+            "checkpoint_sha256",
+            "receiver_binding",
+            "previous_delivery_epoch",
+            "released_at_epoch",
+        }
+        or type(data["version"]) is not int
+        or data["version"] != 1
+        or not valid_binding(data["checkpoint_sha256"])
+        or (data["receiver_binding"] is not None and not valid_binding(data["receiver_binding"]))
+        or any(
+            data[key] is not None and not valid_epoch(data[key])
+            for key in ("previous_delivery_epoch", "released_at_epoch")
+        )
+    ):
+        raise ValueError("Invalid restored alert handoff hold")
+    return data
+
+
+def require_restored_handoff_released(outbox, binding):
+    with locked_state(restore_hold_path(outbox)) as (_, data):
+        hold = validate_restore_hold(data) if data is not None else None
+    if hold is not None and (
+        hold["released_at_epoch"] is None or hold["receiver_binding"] != binding
+    ):
+        raise ValueError("Restored alert handoff requires separate custody authorization")
+    return hold
+
+
 def enforce_selection(outbox, binding, *, initialize=False, unresolved_retry=False):
     """Called under the relay lock before sending; never replace a selected receiver."""
     if binding is not None and not valid_binding(binding):
         raise ValueError("Invalid selected receiver")
+    require_restored_handoff_released(outbox, binding)
     previously_bound = False
     with locked_state(evidence_path(outbox)) as (_, receipt):
         if receipt is not None:
@@ -110,6 +149,7 @@ def enforce_selection(outbox, binding, *, initialize=False, unresolved_retry=Fal
 def selected_receiver_status(outbox, expected_binding):
     """Observe the selection without changing it or exposing the destination."""
     try:
+        require_restored_handoff_released(outbox, expected_binding)
         with locked_state(selection_path(outbox)) as (_, data):
             actual = validate_selection(data) if data is not None else None
         if actual is None:
@@ -176,6 +216,7 @@ def inspect(outbox, kind, now, maximum_age, *, expected_binding=None):
     ):
         raise ValueError("Invalid required delivery evidence configuration")
     try:
+        hold = require_restored_handoff_released(outbox, expected_binding)
         if (
             expected_binding is not None
             and selected_receiver_status(outbox, expected_binding) != "matched"
@@ -183,6 +224,14 @@ def inspect(outbox, kind, now, maximum_age, *, expected_binding=None):
             raise ValueError("Durable receiver selection is unavailable")
         with locked_state(evidence_path(outbox)) as (_, data):
             validate(data)
+        if hold is not None and (
+            data["verified_at_epoch"] < hold["released_at_epoch"]
+            or (
+                hold["previous_delivery_epoch"] is not None
+                and data["verified_at_epoch"] <= hold["previous_delivery_epoch"]
+            )
+        ):
+            raise ValueError("Restored historical delivery is not a fresh observation")
         age = now - data["verified_at_epoch"]
         if age < 0 or data["kind"] != kind:
             raise ValueError("Delivery evidence does not match required scope")
