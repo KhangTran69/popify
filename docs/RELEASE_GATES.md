@@ -191,3 +191,45 @@ staffed notification service or a verified operational host-loss exercise.
 The original 13 acceptance requirements, seven decision gates, thresholds
 and human authorization boundaries remain unchanged. No gate approval,
 live integration, actual offsite custody or merchant acceptance is inferred.
+
+### December 13 validation and operational continuation
+
+#132 at `a8fb3e3` completed 17/17 CommerceOps jobs and autofix
+([49083433131](https://github.com/KhangTran69/popify/actions/runs/49083433131)):
+822 tests, 91.14% application coverage. It is prepared for independent review.
+#125–132 now have 136/136 successful jobs at their recorded heads.
+Six fresh-process receipts measured 62.659 ms acknowledgment p95; maximum
+body replay/routing 43.857 ms, lookup 6.290 ms and commit 3.818 ms.
+Overload measured 10.005 ms acknowledgment, 83.561 s order and 40.953 s
+support p95; sustained measured 8.302 ms/48.437 s/49.138 s;
+sustained dispatch measured 7.107 ms/0.077 s/1.937 s.
+All three profiles drained. The historical 4.53-second failure remains
+causally unresolved; no speculative tuning or threshold change.
+
+#133 at `20fc15b` passed 823 tests at 91.14% coverage, static, cold-start
+and PostgreSQL checks; its full run [49083460450](https://github.com/KhangTran69/popify/actions/runs/49083460450)
+still requires terminal success. Earlier #134 `71ed52f` and #135
+`fcd841a` PostgreSQL runs 49082837621 and 49082901034 explicitly passed
+the concurrent contradictory-outcome guard and the latter's managed
+reviewer session expiry after a business lock. Those revisions failed
+the inherited six timing-fixture tests; #135 also failed formatting.
+The timing corrections and reported formatting are integrated into newer
+heads. Require exact-revision CI, not inherited readiness.
+
+The reference receiver now anchors receipt publication to a directory
+descriptor and pins its configured storage identity for the running sink.
+Storage substitution or failed file/directory durability cannot acknowledge
+the event; retry retains the original bytes and immutable receipt.
+The isolated alert restore now holds delivery until separate custody
+authorization, rejects mismatched digest/receiver selections and suppresses
+historical receipt observations until a fresh matching receipt. The offline
+pilot rubric reviewer records and seals timing-blind slot assessments;
+its optional required evaluation rejects disagreements or unavailable
+evidence without overwriting the source. All these additions need their
+own validation. Neither reviewer identity, merchant participation, actual
+receiver custody, approved host loss, nor gate approval is inferred.
+
+The original 13 entries, seven gates, 85% coverage, 500 ms acknowledgment,
+120 s normal queue wait, 24 h RPO, 4 h RTO and WCAG 2.2 AA remain unchanged.
+No merge, deployment, live provider, credential or protected environment
+access is authorized by this work.
