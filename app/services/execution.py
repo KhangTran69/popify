@@ -62,9 +62,7 @@ def prior_terminal_execution(db, approval):
                 terminal_execution_conflict(ActionExecution, prior),
                 and_(
                     ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
-                    ~confirmed_reconciliation(
-                        ActionExecution, prior, "reconciled_not_executed"
-                    ),
+                    ~confirmed_reconciliation(ActionExecution, prior, "reconciled_not_executed"),
                 ),
             ),
         )
@@ -95,9 +93,13 @@ def refresh_approval(db, approval_id, actor):
     if own_missing_execution(db, approval) or prior_missing_execution(db, approval):
         raise ValueError("An execution record is missing; inspect its outcome before replacement.")
     if own_execution_conflict(db, approval):
-        raise ValueError("Execution records disagree; inspect the saved outcome before replacement.")
+        raise ValueError(
+            "Execution records disagree; inspect the saved outcome before replacement."
+        )
     if prior_terminal_execution(db, approval):
-        raise ValueError("A prior execution may have acted; inspect its outcome before replacement.")
+        raise ValueError(
+            "A prior execution may have acted; inspect its outcome before replacement."
+        )
     prior_execution = None
     if not reconciled_not_executed:
         prior_execution = db.scalar(
