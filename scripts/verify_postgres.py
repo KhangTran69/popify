@@ -311,6 +311,7 @@ def verify_cached_receipt_state(sessions):
     try:
         settings.shopify_store_domain = shop
         with sessions() as db:
+
             def receipt(key, timestamp, total):
                 return Delivery(
                     webhook_id=f"cached-state-{key}",
@@ -361,24 +362,30 @@ def verify_cached_receipt_state(sessions):
             assert db.get(Order, order_id).total == "30.00"
             assert db.get(Delivery, latest_id).attempts == 1
             assert db.get(Delivery, foreign_id).status == "received"
-            assert db.scalar(
-                select(func.count())
-                .select_from(Audit)
-                .where(
-                    Audit.entity_type == "delivery",
-                    Audit.entity_id == latest_id,
-                    Audit.event == "delivery_processed",
+            assert (
+                db.scalar(
+                    select(func.count())
+                    .select_from(Audit)
+                    .where(
+                        Audit.entity_type == "delivery",
+                        Audit.entity_id == latest_id,
+                        Audit.event == "delivery_processed",
+                    )
                 )
-            ) == 1
-            assert db.scalar(
-                select(func.count())
-                .select_from(Audit)
-                .where(
-                    Audit.entity_type == "order",
-                    Audit.entity_id == order_id,
-                    Audit.event == "stale_event_ignored",
+                == 1
+            )
+            assert (
+                db.scalar(
+                    select(func.count())
+                    .select_from(Audit)
+                    .where(
+                        Audit.entity_type == "order",
+                        Audit.entity_id == order_id,
+                        Audit.event == "stale_event_ignored",
+                    )
                 )
-            ) == 1
+                == 1
+            )
         print("PASS: cached receipt identity, newer order facts and selected-store lock rechecks")
     finally:
         settings.shopify_store_domain = previous

@@ -439,3 +439,28 @@ that boundary. Trusted worker/service calls and the disposable mock mode
 retain their existing behavior. The exact role and username must still
 match the initial authorization. Independent security and approved staging
 verification remain required.
+
+### Verified continuation checkpoint
+
+#128 at `f1aa988` completed all 17 CommerceOps jobs and autofix
+([49080609739](https://github.com/KhangTran69/popify/actions/runs/49080609739));
+807 tests, 91.02% coverage. It is prepared for independent review.
+Its six fresh-process rounds passed at 32.41 ms acknowledgment p95.
+Overload p95 was 40.462 ms acknowledgment, 74.209 s order wait and
+40.157 s support wait. Sustained polling measured 7.425 ms/46.599 s/
+42.360 s, and sustained dispatch 9.523 ms/0.090 s/1.888 s respectively.
+All three workload profiles drained. These are disposable synthetic
+observations; the historical 4531.949 ms cause is still unproven.
+The observed cold admission/body maximum was 20.703 ms; checkout/replay
+maximum was 6.368 ms. No configuration tuning is justified by these
+passing samples alone. The refined #132 timing results remain required.
+
+#133's current-revision static run reported formatting of the new cached
+state verifier; the exact reported correction is applied and integrated
+with the new contradictory-state concurrency exercise, retaining branch
+history. #134 and #135 are draft candidates requiring their own CI.
+The independent review, approved staging, development-store and sandbox,
+receiver custody and staffed response, offsite restore and merchant
+acceptance dependencies in the original thirteen entries remain open.
+The 85% coverage, 500 ms acknowledgment, 120 s normal queue, 24 h RPO,
+4 h RTO and WCAG 2.2 AA requirements and seven decision gates are unchanged.
