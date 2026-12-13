@@ -369,3 +369,17 @@ all actual target dimensions, preserving the 24 px threshold and adding
 diagnostic geometry. This addresses a plausible navigation race; it does
 not establish the original failure's cause. Require the new browser result
 and the complete current revision's CI before readiness.
+
+### Missing execution recovery continuation
+
+A missing execution row does not establish nonexecution. Saved terminal or
+uncertain claims and append-only attempt events now block related revisions,
+manual retry and replacement when the execution record is absent. Workers
+quarantine due work with missing attempt evidence without creating another
+execution; historical claims and audit events remain intact. Recovery and
+the operator detail identify the blocking approval, and an aggregate fixed
+critical alert travels through the existing durable receiver contract.
+Unsupported polymorphic subjects cannot enter manual retry. This is a
+fail-closed repository safeguard, not authorization to repair history or
+perform a live provider operation. Require exact-revision CI and independent
+review, and retain all original release gates.
