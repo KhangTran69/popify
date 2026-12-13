@@ -304,6 +304,86 @@ def verify_selected_store_scope(sessions):
         settings.shopify_store_domain = previous
 
 
+def verify_cached_receipt_state(sessions):
+    """Exercise independent transactions with deliberately retained ORM identities."""
+    previous = settings.shopify_store_domain
+    shop = "cached-state-scope.myshopify.com"
+    try:
+        settings.shopify_store_domain = shop
+        with sessions() as db:
+            def receipt(key, timestamp, total):
+                return Delivery(
+                    webhook_id=f"cached-state-{key}",
+                    topic="orders/create",
+                    shop_domain=shop,
+                    payload={
+                        "id": "cached-state-order",
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": timestamp,
+                        "total_price": total,
+                    },
+                )
+
+            first = receipt("first", "2026-01-01T00:00:00Z", "10.00")
+            middle = receipt("middle", "2026-01-02T00:00:00Z", "20.00")
+            latest = receipt("latest", "2026-01-03T00:00:00Z", "30.00")
+            foreign = receipt("foreign", "2026-01-04T00:00:00Z", "40.00")
+            db.add_all([first, middle, latest, foreign])
+            db.commit()
+            middle_id, latest_id, foreign_id = middle.id, latest.id, foreign.id
+            result = process_delivery(db, first.id)
+            assert result["status"] == "processed"
+            order_id = result["order_id"]
+
+        with sessions() as stale:
+            cached_order = stale.get(Order, order_id)
+            cached_latest = stale.get(Delivery, latest_id)
+            cached_foreign = stale.get(Delivery, foreign_id)
+            assert cached_order.total == "10.00"
+            assert cached_latest.status == "received"
+            stale.commit()
+            with sessions() as writer:
+                assert process_delivery(writer, latest_id)["status"] == "processed"
+                changed = writer.get(Delivery, foreign_id)
+                changed.shop_domain = "cached-state-foreign.myshopify.com"
+                writer.commit()
+
+            # No stale cached delivery may consume another attempt or undo a later update.
+            assert process_delivery(stale, latest_id)["status"] == "duplicate"
+            assert cached_latest.status == "processed" and cached_latest.attempts == 1
+            assert process_delivery(stale, middle_id)["status"] == "processed"
+            assert cached_order.total == "30.00"
+            assert process_delivery(stale, foreign_id)["status"] == "scope_blocked"
+            assert cached_foreign.attempts == 0
+            stale.commit()
+
+        with sessions() as db:
+            assert db.get(Order, order_id).total == "30.00"
+            assert db.get(Delivery, latest_id).attempts == 1
+            assert db.get(Delivery, foreign_id).status == "received"
+            assert db.scalar(
+                select(func.count())
+                .select_from(Audit)
+                .where(
+                    Audit.entity_type == "delivery",
+                    Audit.entity_id == latest_id,
+                    Audit.event == "delivery_processed",
+                )
+            ) == 1
+            assert db.scalar(
+                select(func.count())
+                .select_from(Audit)
+                .where(
+                    Audit.entity_type == "order",
+                    Audit.entity_id == order_id,
+                    Audit.event == "stale_event_ignored",
+                )
+            ) == 1
+        print("PASS: cached receipt identity, newer order facts and selected-store lock rechecks")
+    finally:
+        settings.shopify_store_domain = previous
+
+
 def verify_observation_contention(isolated, sessions):
     """A held relation must produce unavailable observations, then recover."""
     sqlstates = []
@@ -1346,6 +1426,7 @@ def run():
         verify_equal_timestamp_conflict(sessions)
         verify_observation_contention(isolated, sessions)
         verify_selected_store_scope(sessions)
+        verify_cached_receipt_state(sessions)
         measure_workflow_index(isolated)
         print(
             "PASS: concurrent webhook duplicates, duplicate workers, first-insert/out-of-order races, conflicting support request-key reuse, repeated and conflicting approval decisions, source freshness locking, refresh/execution and retry/execution races, concurrent replacement requests, immutable reconciliation follow-ups, later evidence racing replacement execution, duplicate decision callbacks, concurrent blocker resolution/requeue, and repeated execution."
