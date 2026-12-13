@@ -146,9 +146,7 @@ class RequestBodyLimitMiddleware:
         if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}:
             return await self.app(scope, receive, send)
 
-        signed_receipt = (
-            scope["method"] == "POST" and scope["path"] == "/webhooks/shopify/orders"
-        )
+        signed_receipt = scope["method"] == "POST" and scope["path"] == "/webhooks/shopify/orders"
         if signed_receipt:
             mark_scope(scope, "admission_entered")
         login = scope["path"] == "/login"

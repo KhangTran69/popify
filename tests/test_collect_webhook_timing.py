@@ -26,7 +26,9 @@ def test_retains_first_and_slowest_without_private_fields():
         "logger": "commerceops",
         "message": json.dumps(receipt(4200 + len(LABELS) - 1, slow)),
     }
-    report = collect(["unrelated log", json.dumps(receipt(len(LABELS), phases)), json.dumps(wrapped)])
+    report = collect(
+        ["unrelated log", json.dumps(receipt(len(LABELS), phases)), json.dumps(wrapped)]
+    )
     assert report["receipt_count"] == 2
     assert report["invalid_count"] == 0
     assert report["first"]["duration_ms"] == len(LABELS)
