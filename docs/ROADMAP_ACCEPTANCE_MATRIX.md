@@ -484,3 +484,16 @@ body replay/routing phase 36.700 ms, delivery lookup 5.132 ms, commit
 do not identify the historical 4.53-second cause. Keep the original
 threshold and require the remaining workload results; no speculative
 tuning or artificial warming is introduced.
+
+### Alert handoff host-loss checkpoint
+
+Capture validates the outbox and associated retry, selected receiver and
+delivery evidence under shared locks. Restore verifies the independently
+recorded digest and publishes a new isolated private state directory,
+preserving immutable event identity, retry deadline and selected receiver.
+Synthetic regression simulates an interrupted receipt, receiver mismatch,
+restoration and replay to the same durable receipt. It does not restore
+old health observations, deploy a receiver, or establish independent
+offsite custody. The actual coordinated recovery point, approved encrypted
+archive and key custody, verified receiver survival and staffed response
+remain required. No original RPO/RTO or acceptance threshold changes.
