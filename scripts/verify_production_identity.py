@@ -4,6 +4,7 @@ The HTTPS TestClient models secure cookies, not a real TLS network connection.
 Run only on an explicitly disposable database; each run owns a unique schema.
 """
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -16,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
 
+import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.orm import sessionmaker
@@ -42,7 +44,8 @@ from app.operations import operational_snapshot
 from app.reconciliation_guard import valid_confirmation
 from app.recovery import recovery_page
 from app.schema import migration_paths
-from app.services import prior_terminal_execution
+from app.security import MAX_CONCURRENT_MUTATIONS, RESERVED_WORKER_MUTATIONS
+from app.services import prior_terminal_execution, queue_support
 from scripts.migrate import migrate
 from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
 from scripts.verify_runtime_role import run as verify_runtime_role
@@ -127,22 +130,18 @@ def verify_delivery_batches(sessions):
 def verify_support_batches(sessions):
     keys = [f"production-support-batch-{i}" for i in range(9)]
     with sessions() as db:
+        # Exercise the real intake transaction and its selected-store binding.
         for key in keys:
-            db.add(
-                Case(
-                    request_key=key,
-                    correlation_id=key,
-                    message="Synthetic inquiry",
-                    status="queued",
-                )
-            )
+            queue_support(db, "Synthetic inquiry", None, None, key)
+        future = queue_support(db, "Synthetic retry", None, None, "production-support-future")
+        future.status = "failed"
+        future.attempts = 1
+        future.next_attempt_at = utcnow() + timedelta(hours=1)
         db.add(
             Case(
-                request_key="production-support-future",
-                message="Synthetic retry",
-                status="failed",
-                attempts=1,
-                next_attempt_at=utcnow() + timedelta(hours=1),
+                request_key="production-support-unbound",
+                message="Synthetic legacy unbound inquiry",
+                status="queued",
             )
         )
         db.commit()
@@ -177,6 +176,16 @@ def verify_support_batches(sessions):
             assert len(approvals) == 1 and approvals[0].status == "pending"
         future = db.scalar(select(Case).where(Case.request_key == "production-support-future"))
         assert future.status == "failed" and future.attempts == 1
+        unbound = db.scalar(select(Case).where(Case.request_key == "production-support-unbound"))
+        assert unbound.status == "queued" and unbound.attempts == 0 and unbound.draft is None
+        assert not list(
+            db.scalars(
+                select(Approval).where(
+                    Approval.subject_type == "case", Approval.subject_id == unbound.id
+                )
+            )
+        )
+    print("PASS: explicit-store triage excluded an unbound historical fixture without mutation")
     print(
         "PASS: competing support batches created nine pending approvals exactly once at five-item limit and skipped future retry"
     )
@@ -235,10 +244,7 @@ def verify_worker_lock_contention(sessions):
         with sessions() as db:
             blocked = db.scalar(select(Delivery).where(Delivery.webhook_id == blocked_key))
             assert blocked.status == "processed" and blocked.attempts == 1
-            db.add(
-                Case(request_key="ci-lock-support", message="Synthetic inquiry", status="queued")
-            )
-            db.commit()
+            queue_support(db, "Synthetic inquiry", None, None, "ci-lock-support")
         with sessions() as blocker:
             blocker.execute(text("LOCK TABLE approvals IN SHARE MODE"))
             response = client.post("/api/n8n/triage-next?batch_size=5", headers=headers)
@@ -384,6 +390,122 @@ def verify_signed_event_contention(sessions):
         )
         assert response.json()["status"] == "processed"
     print("PASS: competing signed event bodies preserve one accepted delivery and conflict audit")
+
+
+def verify_admission_recovery(sessions):
+    """Exercise real ASGI routing and PostgreSQL work while intake holds its budget."""
+    keys = [f"ci-admission-{i}" for i in range(3)]
+    workers = {"X-N8N-Secret": settings.n8n_webhook_secret}
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="https://testserver") as client:
+            for key in keys:
+                now = utcnow()
+                raw = json.dumps(
+                    {
+                        "id": key,
+                        "name": key,
+                        "created_at": (
+                            now - timedelta(hours=settings.order_delay_hours + 1)
+                        ).isoformat(),
+                        "updated_at": now.isoformat(),
+                        "fulfillment_status": "unfulfilled",
+                    }
+                ).encode()
+                signature = base64.b64encode(
+                    hmac.new(settings.shopify_webhook_secret.encode(), raw, hashlib.sha256).digest()
+                ).decode()
+                response = await client.post(
+                    "/webhooks/shopify/orders",
+                    content=raw,
+                    headers={
+                        "X-Shopify-Hmac-SHA256": signature,
+                        "X-Shopify-Webhook-Id": key,
+                        "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                        "X-Shopify-Topic": "orders/create",
+                    },
+                )
+                assert response.status_code == 202
+                response = await client.post(
+                    "/api/support",
+                    json={"message": "Synthetic admission inquiry", "request_key": key},
+                    headers=workers,
+                )
+                assert response.status_code == 202
+
+            entered = asyncio.Queue()
+            release = asyncio.Event()
+
+            async def synthetic_body():
+                await entered.put(True)
+                await release.wait()
+                yield b"{}"
+
+            ordinary = MAX_CONCURRENT_MUTATIONS - RESERVED_WORKER_MUTATIONS
+            held = [
+                asyncio.create_task(
+                    client.post("/webhooks/shopify/orders", content=synthetic_body())
+                )
+                for _ in range(ordinary)
+            ]
+            try:
+                async with asyncio.timeout(12):
+                    for _ in held:
+                        await entered.get()
+                    metrics = await client.get("/metrics")
+                    assert (
+                        f'popify_mutation_admission_active{{kind="ordinary"}} {ordinary}'
+                        in metrics.text
+                    )
+                    rejected = await client.post("/webhooks/shopify/orders", content=b"{}")
+                    assert rejected.status_code == 503
+                    order, support = await asyncio.gather(
+                        client.post("/api/n8n/process-next?batch_size=5", headers=workers),
+                        client.post("/api/n8n/triage-next?batch_size=5", headers=workers),
+                    )
+                    assert order.status_code == support.status_code == 200
+                    assert order.json()["outcomes"]["processed"] == len(keys)
+                    assert support.json()["outcomes"]["needs_review"] == len(keys)
+                    scan = await client.post("/api/n8n/delayed-exceptions", headers=workers)
+                    assert scan.status_code == 200 and scan.json()["new_exceptions"] >= len(keys)
+            finally:
+                release.set()
+                results = await asyncio.gather(*held, return_exceptions=True)
+            assert all(
+                isinstance(result, httpx.Response) and result.status_code == 401
+                for result in results
+            )
+            assert (await client.post("/webhooks/shopify/orders", content=b"{}")).status_code == 401
+            metrics = await client.get("/metrics")
+            for kind in ("ordinary", "orders", "support", "approvals"):
+                assert f'popify_mutation_admission_active{{kind="{kind}"}} 0' in metrics.text
+
+    asyncio.run(scenario())
+    with sessions() as db:
+        deliveries = list(db.scalars(select(Delivery).where(Delivery.webhook_id.in_(keys))))
+        cases = list(db.scalars(select(Case).where(Case.request_key.in_(keys))))
+        orders = list(db.scalars(select(Order).where(Order.external_id.in_(keys))))
+        assert len(deliveries) == len(cases) == len(orders) == len(keys)
+        assert all(d.status == "processed" and d.attempts == 1 for d in deliveries)
+        assert all(c.status == "needs_review" and c.attempts == 1 for c in cases)
+        for subject_type, subjects in (("order", orders), ("case", cases)):
+            for subject in subjects:
+                approvals = list(
+                    db.scalars(
+                        select(Approval).where(
+                            Approval.subject_type == subject_type,
+                            Approval.subject_id == subject.id,
+                        )
+                    )
+                )
+                assert len(approvals) == 1 and approvals[0].status == "pending"
+                assert not db.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{approvals[0].id}"
+                    )
+                )
+    print("PASS: saturated ASGI intake preserves PostgreSQL worker progress and pending approvals")
 
 
 def verify_order_pilot(sessions, worker, reviewer, reviewer_token):
@@ -893,7 +1015,7 @@ def verify_admin_logout_order(sessions):
 
 
 def verify_account_version_contention(sessions, admin, admin_token):
-    """Two competing browser forms cannot both mutate a reviewed account version."""
+    """Competing HTTP clients cannot both mutate a reviewed account version."""
     username = "ci-stale-account"
     with sessions() as db:
         manage_account(db, username, "create", role="support", password=PASSWORD)
@@ -901,12 +1023,20 @@ def verify_account_version_contention(sessions, admin, admin_token):
         observed = db.scalar(select(identity.account_change_version(account.id)))
         account_id = account.id
 
-    def change(role):
+    missing = admin.post(
+        f"/operators/{username}",
+        headers={"Accept": "application/json"},
+        data={"action": "role", "role": "auditor", "csrf_token": admin_token},
+    )
+    assert missing.status_code == 409
+
+    def change(candidate):
+        role, accept = candidate
         with TestClient(main.app, base_url="https://testserver", follow_redirects=False) as client:
             client.cookies.set("session", admin.cookies.get("session"))
             response = client.post(
                 f"/operators/{username}",
-                headers={"Accept": "text/html"},
+                headers={"Accept": accept},
                 data={
                     "action": "role",
                     "role": role,
@@ -917,7 +1047,9 @@ def verify_account_version_contention(sessions, admin, admin_token):
             return role, response.status_code
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(change, ("reviewer", "auditor")))
+        results = list(
+            pool.map(change, (("reviewer", "text/html"), ("auditor", "application/json")))
+        )
     assert sorted(status for _, status in results) == [303, 409], results
     winner = next(role for role, status in results if status == 303)
     with sessions() as db:
@@ -1052,6 +1184,64 @@ def verify_identity_lock_contention(sessions):
             )
     print(
         "PASS: bounded managed identity contention, no failed-login charge or unauthorized mutation"
+    )
+
+
+def verify_global_session_maintenance(sessions, admin, support):
+    """Exercise audited maintenance against the isolated PostgreSQL schema."""
+    with sessions() as db:
+        expected = {}
+        for row in db.scalars(select(OperatorSession)):
+            expected[row.account_id] = expected.get(row.account_id, 0) + 1
+        accounts_before = [
+            (row.id, row.username, row.role, row.active, row.password_hash)
+            for row in db.scalars(select(OperatorAccount).order_by(OperatorAccount.id))
+        ]
+        buckets_before = [
+            (row.key, row.failures, row.expires_at)
+            for row in db.scalars(select(LoginBucket).order_by(LoginBucket.key))
+        ]
+        expected_summary = {
+            "affected_accounts": len(expected),
+            "sessions": sum(expected.values()),
+        }
+        assert expected_summary["sessions"] >= 2
+        assert identity.revoke_all_operator_sessions(db, reason="policy_change") == expected_summary
+        assert len(list(db.scalars(select(OperatorSession)))) == expected_summary["sessions"]
+        existing_audit_ids = set(db.scalars(select(Audit.id)))
+        assert (
+            identity.revoke_all_operator_sessions(db, reason="policy_change", apply=True)
+            == expected_summary
+        )
+        assert not list(db.scalars(select(OperatorSession)))
+        new_events = [row for row in db.scalars(select(Audit)) if row.id not in existing_audit_ids]
+        assert len(new_events) == len(expected)
+        assert {row.entity_id: row.details["revoked_sessions"] for row in new_events} == expected
+        assert all(
+            row.event == "operator_account_revoke"
+            and row.actor == "deployment_admin"
+            and row.details["reason"] == "policy_change"
+            for row in new_events
+        )
+        assert [
+            (row.id, row.username, row.role, row.active, row.password_hash)
+            for row in db.scalars(select(OperatorAccount).order_by(OperatorAccount.id))
+        ] == accounts_before
+        assert [
+            (row.key, row.failures, row.expires_at)
+            for row in db.scalars(select(LoginBucket).order_by(LoginBucket.key))
+        ] == buckets_before
+        assert identity.revoke_all_operator_sessions(db, reason="policy_change", apply=True) == {
+            "affected_accounts": 0,
+            "sessions": 0,
+        }
+        assert len(list(db.scalars(select(Audit)))) == len(existing_audit_ids) + len(expected)
+    assert admin.get("/operators").status_code == 401
+    assert support.get("/").status_code == 401
+    sign_in(admin, "ci-admin")
+    assert admin.get("/operators").status_code == 200
+    print(
+        "PASS: PostgreSQL maintenance revokes old sessions, preserves login budgets and accounts, audits actual deletions, and permits fresh authorized login"
     )
 
 
@@ -1197,18 +1387,30 @@ def run():
             verify_worker_lock_contention(sessions)
             verify_delayed_scan_contention(sessions)
             verify_signed_event_contention(sessions)
+            verify_admission_recovery(sessions)
             verify_order_pilot(sessions, admin, reviewer, reviewer_token)
             verify_recovery(sessions, admin, support, support_token, reviewer, reviewer_token)
             cookie = reviewer.cookies.get("session")
+            with sessions() as db:
+                account = db.scalar(
+                    select(OperatorAccount).where(OperatorAccount.username == "ci-reviewer")
+                )
+                observed = db.scalar(select(identity.account_change_version(account.id)))
             assert (
                 admin.post(
-                    "/operators/ci-reviewer", data={"action": "revoke", "csrf_token": admin_token}
+                    "/operators/ci-reviewer",
+                    data={
+                        "action": "revoke",
+                        "csrf_token": admin_token,
+                        "observed_version": observed,
+                    },
                 ).status_code
                 == 303
             )
             replay = TestClient(main.app, base_url="https://testserver", follow_redirects=False)
             replay.cookies.set("session", cookie)
             assert replay.get("/").status_code == 401
+            verify_global_session_maintenance(sessions, admin, support)
         print(
             "PASS: production configuration, secure cookie attributes, PostgreSQL-backed roles, attributable triage and approval, mock execution and session revocation"
         )

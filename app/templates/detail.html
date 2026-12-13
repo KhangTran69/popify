@@ -13,6 +13,7 @@
     <h2 id="record-guidance-title">{{ record_guidance.state }}</h2>
     <p><strong>Next supported action:</strong> {{ record_guidance.action }}{% if record_guidance.href %} <a href="{{ record_guidance.href }}">{{ record_guidance.link or 'Open relevant record' }} ↗</a>{% endif %}</p>
   </section>
+  {% if scope_blocked %}<section class="notice warn" aria-labelledby="scope-blocked-title"><h2 id="scope-blocked-title">Selected-store scope requires review</h2><p>This record is retained for authorized historical inspection. Processing and new actions are blocked until independently verified scope is restored. Existing uncertain outcomes still require reconciliation.</p></section>{% endif %}
   {% if kind == 'approval' %}<nav aria-label="Approval page shortcuts" class="record-shortcuts"><a href="#record-details">Review facts</a><a href="#approval-actions">Decision and recovery</a><a href="#operational-journey">Saved history</a></nav>{% endif %}
   <div class="detailgrid">
     <section class="box" id="record-details" tabindex="-1" aria-label="Record details">
@@ -39,7 +40,7 @@
         <p class="field-help">Draft only. Any completed response is a mock action.</p>
         {% if entity.missing_info %}<div class="notice warn"><strong>Review needed</strong><p>{{ entity.missing_info }}</p></div>{% endif %}
         {% if entity.failure_detail and entity.execution_status not in ['evidence_changed', 'invalid_action'] %}<div class="notice error">{{ entity.failure_detail }}</div>{% endif %}
-        {% if entity.status in ['failed', 'exhausted'] %}
+        {% if not scope_blocked and entity.status in ['failed', 'exhausted'] %}
           <div class="notice warn"><strong>{{ 'Recovery required' if entity.status == 'exhausted' else 'Triage failed' }}</strong><p>{{ retry_guidance(entity.next_attempt_at) }} {% if entity.next_attempt_at %}Next eligible: {{ entity.next_attempt_at|utc }}.{% endif %}</p></div>
           {% if request.state.operator_role in ["admin", "support"] %}<form id="case-recovery" method="post" action="/cases/{{ entity.id }}/retry{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Queue triage retry</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}
         {% endif %}
@@ -55,7 +56,7 @@
           <dt>Next attempt</dt><dd>{{ entity.next_attempt_at|utc }}</dd>
         </dl>
         {% if entity.error %}<div class="notice error">{{ entity.error }}. Check the payload and worker logs before retrying.</div>{% endif %}
-        {% if entity.status in ['failed', 'exhausted'] %}
+        {% if not scope_blocked and entity.status in ['failed', 'exhausted'] %}
           <div class="notice warn"><strong>{{ 'Recovery required' if entity.status == 'exhausted' else 'Delivery failed' }}</strong><p>{{ retry_guidance(entity.next_attempt_at) }} {% if entity.next_attempt_at %}Next eligible: {{ entity.next_attempt_at|utc }}.{% endif %}</p></div>
           {% if request.state.operator_role == "admin" %}<form id="delivery-recovery" method="post" action="/deliveries/{{ entity.id }}/retry{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Queue delivery retry</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}
         {% endif %}
@@ -127,7 +128,7 @@
         {% if entity.failure_detail and entity.execution_status == 'ambiguous' and reconciliation %}<div class="notice warn">{{ entity.failure_detail }}</div>{% elif entity.failure_detail and not (reconciliation or entity.execution_status in ['reconciled_completed', 'reconciled_not_executed', 'blocked_prior_outcome']) %}<div class="notice error">{{ entity.failure_detail }}</div>{% endif %}
         <div id="approval-actions" tabindex="-1">
         {% if entity.status == 'pending' %}
-          <div class="decision"><p>{% if preview_can_demonstrate_blocked %}This synthetic action has no registered adapter. Approving records the decision and demonstrates the execution block; no action will run. Rejecting closes the request.{% elif preview_mode %}Approve to run the local mock adapter and save its result in the disposable database. Reject to close this request without running it. Workflow execution is disabled in preview.{% else %}Approving queues this mock action for n8n. Rejecting closes this request without executing it.{% endif %}</p>
+          <div class="decision"><p>{% if scope_blocked %}Approval is blocked by selected-store scope. Rejecting closes this request without executing it.{% elif preview_can_demonstrate_blocked %}This synthetic action has no registered adapter. Approving records the decision and demonstrates the execution block; no action will run. Rejecting closes the request.{% elif preview_mode %}Approve to run the local mock adapter and save its result in the disposable database. Reject to close this request without running it. Workflow execution is disabled in preview.{% else %}Approving queues this mock action for n8n. Rejecting closes this request without executing it.{% endif %}</p>
             {% if request.state.operator_role in ["admin", "reviewer"] %}<form method="post" action="/approvals/{{ entity.id }}/decision{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}">{% if (refresh_supported or preview_can_demonstrate_blocked) and not freshness_differences %}<button name="decision" value="approved">{{ 'Approve to demonstrate block' if preview_can_demonstrate_blocked else 'Approve mock action' }}</button>{% else %}<span class="field-help">Approval is disabled until the evidence and action can be verified.</span>{% endif %} <button class="secondary" name="decision" value="rejected">Reject</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}
           </div>
         {% elif entity.status == 'superseded' %}
@@ -136,6 +137,8 @@
           {% if own_action_execution %}<div class="notice error">Rejected by {{ entity.actor or 'operator' }}, but execution #{{ own_action_execution.id }} is also recorded as {{ own_action_execution.state }}. Investigate this inconsistent outcome.</div>{% else %}<div class="notice">Rejected by {{ entity.actor or 'operator' }}. No mock action will run for this approval.</div>{% endif %}
         {% elif own_action_execution and own_action_execution.state == 'started' %}
           <div class="notice warn" role="status"><strong>Execution outcome not recorded</strong><p>An attempt is recorded, but no terminal outcome is available. Wait for the worker to finish or quarantine the attempt. Retrying is blocked.</p></div>
+        {% elif scope_blocked and entity.execution_status not in ['ambiguous', 'disputed', 'reconciled_completed', 'reconciled_not_executed', 'succeeded'] %}
+          <div class="notice warn">No retry or new execution is available while scope requires review.</div>
         {% elif entity.status == 'approved' and entity.execution_status in ['failed', 'retryable', 'exhausted', 'queued'] %}
           <div class="notice warn"><strong>{% if entity.execution_status == 'exhausted' %}Automatic retry budget used{% elif entity.execution_status == 'queued' %}Recovery attempt queued{% else %}Action needs another attempt{% endif %}</strong><p>{{ retry_guidance(entity.next_attempt_at) }} {% if entity.next_attempt_at %}Next eligible: {{ entity.next_attempt_at|utc }}.{% endif %}</p></div>
           {% if preview_mode and preview_run_due %}{% if request.state.operator_role == "admin" and demo_enabled %}<form method="post" action="/approvals/{{ entity.id }}/preview-run{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Run due local mock attempt</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}{% elif preview_mode and entity.execution_status == 'queued' %}<p class="field-help">The attempt remains queued until its recorded retry deadline.</p>{% elif entity.execution_status in ['failed', 'exhausted'] %}{% if request.state.operator_role in ["admin", "reviewer"] %}<form method="post" action="/approvals/{{ entity.id }}/retry{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button>Queue action retry</button></form>{% else %}<p class="field-help">This action requires an authorized operator.</p>{% endif %}{% endif %}

@@ -391,3 +391,323 @@ Mutable PostgreSQL, full-stack, audit and retention health receipts now reject a
 A fresh health timestamp alone cannot prove that the selected backup generation was checked. After independent custody approval, use a dedicated 32-byte generation-binding key on the custodian only. The optional bound mode requires measured rehearsal mode. Create a new private expected-generation file with the recovery_binding command using --kind postgres or stack, --expected-sha256, --key-file, --output and --confirm-approved-generation. Verify the chosen catalog through the existing independent custody procedure; transport only the opaque expectation over an approved authenticated path, not the binding key, catalog or recovery keys. Do not reuse a binding key for another purpose.
 
 Pass --generation-binding-key-file to the appropriate recovery_health or stack_health publisher and --require-measured-rehearsal. Configure check_operations with --recovery-generation-binding-file or --stack-generation-binding-file alongside the corresponding health receipt and all already required key, rehearsal and point-witness checks. Version 4 receipts carry a purpose-separated keyed binding to the actual supplied catalog digest. They require the matching expectation; legacy, mismatched, invalid or unconfigured bound receipts are unavailable rather than healthy. The status CLI and monitor do not expose the binding. Changing the selected catalog requires a new independently selected expected file, then a fresh matching check. A binding is not an authentication mechanism for the entire health receipt or proof of independent custody, approved recovery, actual operational RPO/RTO or deployment authorization. Preserve existing receipt protection, trusted scheduling and independently reviewed evidence.
+
+
+### Independent rehearsal expiry and receiver selection
+
+Measured PostgreSQL and full-stack publishers now emit version 5 receipts
+(version 6 when generation-bound). Their rehearsal validity deadline is
+derived from the actual validated completion epoch and the configured
+maximum rehearsal age, not from the time the health receipt is republished.
+The monitor checks that deadline on each read, even while the receipt itself
+is fresh. Expired rehearsal evidence opens or retains the existing critical
+rehearsal alert while independent integrity, redundancy and key observations
+remain visible. Strict measured-rehearsal monitoring requires the deadline;
+older version 3/4 receipts remain readable but cannot satisfy strict measured
+mode. Republish from the genuine measured witness after upgrading both
+publisher and monitor; do not edit the receipt or extend a deadline to clear
+an incident. The existing 24-hour RPO and four-hour RTO checks are unchanged.
+The private rehearsal and point-witness readers also reject multiply linked
+or substituted files and private directory aliases.
+
+A receiver-bound HTTPS delivery receipt requires the matching independently
+selected receiver even when inspecting without the binding options. Missing
+receiver configuration cannot downgrade a bound receipt to generic observed
+HTTPS delivery. Continue to require actual approved receiver verification
+and separate scheduler escalation; no live receiver or custody configuration
+is modified by this repository change.
+
+
+### Bounded trailing wake-up hint
+
+An enqueue received during an active optional n8n wake-up now coalesces into
+at most one trailing notice for that queue after the existing minimum
+interval. This avoids losing the hint when the first worker has already
+selected its batch. A continuous burst cannot keep extending a response's
+background task: additional work during the follow-up relies on the durable
+scheduled polls. The two-second HTTP deadline, minimum notice interval,
+per-process queue serialization, mock-only extra support dispatch and
+existing polling/batch limits remain unchanged. This is a best-effort
+latency improvement, not a durable dispatch guarantee; durable intake,
+worker idempotency and scheduled recovery remain authoritative.
+
+
+### Worker incident continuity and mutable health custody
+
+A stale, future-dated or disabled worker observation cannot resolve an
+existing worker failure incident. The monitor retains the earlier incident
+as unconfirmed while separately opening the stale-worker alert if the
+worker is enabled. A fresh healthy poll is required to resolve the failure;
+a fresh failed poll confirms only that polling has resumed. Keep the
+existing 180-second worker staleness and 120-second queue age thresholds.
+The operational status view remains a snapshot, not the durable incident
+history; inspect the independently maintained outbox for unconfirmed codes.
+
+Mutable recovery, stack, audit and retention receipts now use the same
+stable private descriptor reader as selected generation evidence. A
+substitution during parsing or an additional filesystem link cannot provide
+a valid observation. Immutable catalog verification keeps its existing
+digest and archive semantics. These checks do not replace independent
+custody and authenticated evidence transport.
+
+
+### Timing metric startup and integrity
+
+The two known first-attempt queue histograms now expose their zero counters
+and cumulative buckets before the first observation. A scraper can establish
+a baseline before work arrives; the first slow sample no longer disappears
+because the series was created with a nonzero counter. This cannot recover
+samples recorded before the first scrape or during a monitoring outage.
+Unknown queue labels and invalid timing samples are excluded and counted
+through the existing fixed-label invalid queue counter. Invalid webhook
+acknowledgment durations are excluded from timing histograms and reported
+by a separate counter and alert; accepted HTTP requests still contribute to
+request counts. The 120-second and 500-ms objectives remain unchanged.
+
+Worker completion timestamps and attention metrics now derive from the same
+latest-by-audit-ID snapshot, avoiding three extra independent database
+queries and rejecting future-dated completion timestamps. A zero completion
+timestamp means unavailable evidence, not a recent success. A separate
+fixed-workflow metric and alert identifies future timestamps in the latest
+poll, completion or failure observations. This complements durable incident
+continuity; actual scraper, receiver and on-call verification remains
+necessary before operational acceptance.
+
+
+### Disposable image acquisition and worker admission under pressure
+
+CommerceOps acquires the existing PostgreSQL, n8n and (where needed) nginx
+images before starting the disposable stack. A bounded three-attempt pull
+budget retries recognized transient registry transport errors, with a
+90-second timeout per attempt and 5/15-second backoff. Distinct image pulls
+run concurrently. Permanent authorization, tag and integrity failures are
+not retried. An exhausted pull fails the job; no substitute image or skipped
+assertion is allowed. Compose starts once using the acquired service images;
+application build, readiness, worker execution and workload assertions
+are not retried by this helper. BuildKit base image resolution and package
+mirrors remain separate dependencies. This is CI resilience, not a registry
+availability guarantee or a deployed recovery mechanism.
+
+The application keeps the existing aggregate 64 concurrent mutation bound
+and four-login bound. Four aggregate slots are reserved for authenticated
+internal worker POST requests: ordinary mutation intake has a 60-slot
+sub-budget. Duplicate, absent or invalid worker credentials do not qualify.
+All requests still share the aggregate limit, and endpoint authentication,
+body bounds, transaction limits, private ingress and durable polling remain
+unchanged. Admission rejection continues to emit the existing fixed-label
+capacity metric. This protects scheduled draining under concurrent intake;
+the reservation size is a provisional per-process engineering choice,
+not a deployed capacity claim. Verify the original workload profiles and
+representative approved topology before release.
+
+
+### Interrupted delivery versus active relay
+
+The independent watchdog checks the existing relay lock without waiting when
+the durable pending head has an in-flight retry marker. A held valid lock
+means the relay can still be processing the receipt. An available lock means
+the previous attempt was interrupted, and immediately reports unavailable
+through the independent scheduler exit-2 escalation, even if the preceding
+relay heartbeat is fresh. An invalid or missing lock fails closed. The
+watchdog never acknowledges, rewrites or retries delivery; the existing
+idempotent retry path retains the original event and backoff.
+
+Monitor, outbox, heartbeat, retry, receipt and observation history readers
+now validate file identity through parsing, using the same private bounded
+reader as other mutable health evidence. Substitution or removal after the
+initial lookup fails rather than initializing empty state. The lock
+acquisition also rechecks the owner-only directory identity. This remains
+local consistency protection in a trusted private directory; independently
+owned scheduler escalation and actual external receipt recovery must still
+be exercised before operational acceptance.
+
+
+### Standalone archive rotation and retention custody
+
+Standalone rotation now holds both source and destination lifecycle locks
+in deterministic order, matching complete-set rotation and redundant-copy
+cleanup. The source is verified while locked, and original bytes and both
+directory identities are checked again before publishing a replacement.
+Competing cooperative cleanup cannot remove the original during rotation.
+Rotation receipts and mutable retention inventories require a stable,
+owner-only single-link read with strict metadata validation.
+
+Before applying explicitly approved redundant-copy cleanup, both directory
+identities, the reserved recovery-set catalog boundary and the source
+ciphertext/receipt identities are rechecked after survivor verification.
+A replaced source or receipt, or a source that reappears during interrupted
+cleanup, fails closed. The existing dry-run default, minimum receipt age,
+independent retained-device requirement, expected digest and separate
+retention authorization remain controlling. This does not add automatic
+deletion, authorize key retirement or establish actual independent custody.
+
+
+Archive hashing and manifest verification now also compare the open
+descriptor against the current filename and directory identity. Complete
+archive verification rechecks both named objects after hashing, and
+redundant-copy cleanup verifies the retained identities again before
+removing a source. These checks do not establish remote immutability or
+eliminate the need to quiesce noncooperating processes in approved custody
+directories. Do not acknowledge a copy or remove a redundant archive if
+verification reports a changed name, directory or retained copy.
+
+
+### Worker class fairness during mutation admission
+
+The aggregate cap stays 64, with the ordinary mutation cap of 60 and
+login cap of four. The shared pool has 61 slots; order processing,
+support triage and exception scanning each have one separate worker
+slot available when the shared pool is full. Each authenticated worker
+class is bounded to 16 concurrent requests across both pools, preserving the
+existing 1–16 worker concurrency verification range. Only
+recognized POST worker routes with exactly one valid credential qualify.
+An ordinary request cannot acquire a reserved slot. Slots are released on
+completion, cancellation, timeout and failure. This is process-local
+admission protection, not a distributed fairness or latency guarantee.
+The concurrent ASGI regression holds 60 actual intake calls open, admits
+all three worker classes, rejects excess traffic, cancels and replaces
+one reserved call, and verifies recovery. Keep actual HTTP/n8n workload
+and approved deployed capacity validation separate.
+
+The fixed-label private `popify_mutation_admission_active` gauge reports
+actual acquired mutation slots per process (ordinary, orders, support and
+approvals), including the body-read interval. Saturation and recovery tests
+check all four values and their return to zero.
+
+The disposable PostgreSQL identity verifier now uses actual ASGI HTTP routing
+to hold the full ordinary budget, then processes committed synthetic orders,
+support and exception work through the authenticated worker endpoints. It
+checks exactly-once records, pending human approvals, absence of unintended
+execution and zero active slots after recovery. This is complementary to,
+not a replacement for, the unchanged real-network scheduled n8n profiles
+and approved deployed capacity measurement.
+
+The approval-page browser scan found a WCAG 2.2 target-size violation on
+the two top toolbar links. Preserve their minimum dimensions and separation
+when the header wraps; the browser regression checks the actual target
+rectangles and retains the full axe, reflow and spacing assertions.
+
+An intermittent overload run observed a 4.53-second first acknowledgment
+inside the API while subsequent acknowledgments were fast. The original
+500 ms p95 assertion remains unchanged, including the first actual receipt.
+ORM mappings are now configured before lifespan readiness, and newly
+committed signed receipts record fixed monotonic stage durations in existing
+private request logs: admission/body, worker/dependency wait, validation,
+connection/replay lookup, insert, audit/commit and response headers. No
+customer fields, delivery IDs or raw signatures are logged by the timing
+projection. Missing/invalid chronology is reported as unavailable, not zero.
+These diagnostics isolate cold-start and runtime causes; do not infer a
+specific cause or resolution from a successful repeat alone.
+
+The scheduled workload CI artifact also contains `webhook-timing.json` with
+identifier-free first and slowest observed 202 signed receipt phase timings.
+A successful workload must have one valid timing observation per new order;
+missing or inconsistent observations fail the diagnostic check separately.
+On a failed workload the collector still preserves available observations.
+These are server-side completion-order timings, not a replacement for the
+existing network acknowledgment measurements or a root-cause conclusion.
+
+
+The cold-receipt-startup CI job recreates the API process six times against a
+disposable PostgreSQL database, keeping n8n stopped for this isolated check.
+It sends the first actual signed order immediately after Compose health,
+verifies an exact duplicate and independently queries the saved receipt and
+audit events. Each recreated container must emit exactly one valid 202 timing
+observation. The aggregate first-receipt p95 must meet the unchanged 500 ms
+limit; with six samples the nearest-rank p95 includes the slowest. No receipt
+is discarded or retried for timing. The artifact retains observations even
+when the check fails. The eight original scheduled n8n profiles still run
+separately; the isolated startup drill does not establish a deployed SLA or
+prove the historical latency excursion's cause.
+
+### Independently check the fixed workload evidence package
+
+Successful scheduled-workload jobs bind their two diagnostic files to the
+actual checked-out merge revision, workflow run ID, run attempt and fixed
+profile with SHA-256 digests. A failed workload still preserves available
+logs but does not publish a success manifest. An independent reviewer should
+select the actual tested merge SHA and run/attempt from the trusted GitHub
+run record, download the eight ZIPs without extracting them, and run:
+
+```sh
+python -m scripts.workload_evidence verify --revision FULL_TESTED_SHA \\
+  --run-id RUN_ID --run-attempt 1 scheduled-workload-*.zip
+```
+
+When specific jobs were selectively rerun, specify their independently
+verified attempt using `--attempt PROFILE=NUMBER` for each override. The
+verifier refuses missing/duplicate profiles, unexpected archive members,
+wrong revision/run/attempt, altered bytes, mismatched profile counts and
+receipt evidence, and violations of the existing workload limits. It does
+not extract ZIP members or export raw log lines. Earlier unbound artifacts
+remain historical evidence and cannot satisfy this new consistency check.
+The manifest is not a signature or independent proof of CI authenticity;
+use the trusted run record, all original jobs and independent review.
+The output is repository evidence only, never operational acceptance.
+
+Recovery key-usability checks now require the actual GnuPG decryption-key
+status to match the catalog's declared encryption subkey or its primary
+fingerprint, in addition to successful decryption and ciphertext integrity.
+This applies to the PostgreSQL base, every WAL/history member, and the n8n
+and configuration components. A keyring containing another working secret
+key is not proof that the selected recovery key works. No plaintext, key
+fingerprints or raw GnuPG status is published. Keep the original and rotated
+recovery sets intact; investigate a mismatch on the approved custodian before
+considering retirement. The change does not authorize a restore or key change.
+
+### Read-only restricted staging configuration preflight
+
+Before a separately authorized deployment, render the three existing Compose
+files with the intended private configuration and pipe the JSON directly into
+`python -m scripts.staging_preflight` (use shell pipefail). Do not save or upload
+the rendered configuration: it contains credentials. The preflight checks the
+fixed loopback-only restricted profile, service/network membership, API process
+isolation, owner/runtime credential separation, worker settings and expected
+mounts. Non-loopback operator bind or custom topology requires a separately
+reviewed verification procedure rather than relaxing this check. It never starts
+containers, contacts a database, approves a deployment or proves TLS, image,
+mount-source contents, effective permissions or actual firewall isolation. The
+existing disposable restricted staging exercise invokes the same verifier on
+actual rendered Compose JSON before provisioning the runtime role.
+
+The read-only private HTTPS boundary check is available as
+`python -m scripts.verify_private_boundary --ca /approved/path/tls.crt --confirm-approved-target`.
+It targets only localhost:8444, validates TLS and fixed public/private route
+responses, performs no login or mutation, and emits only fixed paths and
+issue codes. The disposable restricted staging exercise uses it after API
+replacement. A pass does not verify firewall reachability from other hosts,
+actual role revocation, deployed image provenance or approve release.
+The configuration preflight rejects host device/volume inheritance, lifecycle
+hooks, preview overrides and dispatch without a worker origin.
+
+Manual ID-only acknowledgement is retained for legacy unbound outboxes.
+Once HTTPS receiver selection is durable, use the selected relay and exact
+receipt verification; the CLI will not discard its events by ID. Escalate
+receiver outages independently; do not delete selection or retry files.
+
+The scheduler watchdog can publish a separate durable escalation outbox using
+`--escalation-outbox-file /approved/independent-private-directory/outbox.json`.
+It must not share the primary directory or alias selected evidence. An
+unavailable observation opens a fixed critical event; attention alone cannot
+resolve it. Only a healthy observation resolves it. Relay this outbox using
+an independently approved receiver/owner and monitor that delivery separately;
+local durable publication does not prove independent host, ownership or receipt.
+Neither watchdog publication nor escalation delivery acknowledges primary events.
+Missing durable selection invalidates previously bound HTTPS receipts and
+cannot be silently recreated from a receipt. Preserve the original files and
+obtain independent recovery review rather than resetting receiver state.
+
+A definite provider nonexecution retry-after remains a lower bound even when
+the automatic retry budget becomes exhausted. An explicit operator requeue
+cannot waive it. No live provider adapter is registered.
+Use a dedicated escalation outbox: publication rejects unrelated pending or
+active alert codes atomically and rejects aliases involving state, retry,
+receiver, heartbeat or lock files, including selected history inputs.
+
+
+The recovery workspace includes scope-blocked fresh queued inquiries and receipts,
+not just failed retries. It classifies them as blocked, preserves existing
+uncertain-outcome reconciliation and removes unavailable retry controls.
+Inspect saved history and independently verify the store and intake evidence;
+never rebind legacy records simply to release a queue. Synthetic restricted
+runtime verification also explicitly denies business-table deletion and truncation.

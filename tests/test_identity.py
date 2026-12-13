@@ -174,6 +174,10 @@ def test_admin_account_controls_and_audit(identity_db):
     page = admin.get("/operators")
     assert page.status_code == 200 and "test-support" in page.text
     assert "pbkdf2_sha256" not in page.text
+    row = re.search(
+        r'<form method="post" action="/operators/test-support">(.*?)</form>', page.text, re.S
+    ).group(1)
+    version = re.search(r'name="observed_version" value="(\d+)"', row).group(1)
     support = TestClient(main.app, follow_redirects=False)
     login(support, "support")
     assert (
@@ -183,14 +187,37 @@ def test_admin_account_controls_and_audit(identity_db):
         ).status_code
         == 403
     )
+    change = {"action": "role", "role": "reviewer", "csrf_token": token}
+    for accept in ("*/*", "application/json", "text/html"):
+        rejected = admin.post("/operators/test-support", data=change, headers={"Accept": accept})
+        assert rejected.status_code == 409
+        assert support.get("/").status_code == 200
+    with identity_db() as db:
+        account = db.scalar(
+            select(OperatorAccount).where(OperatorAccount.username == "test-support")
+        )
+        assert account.role == "support"
+        assert not db.scalar(
+            select(Audit.id).where(
+                Audit.entity_type == "operator",
+                Audit.entity_id == account.id,
+                Audit.event == "operator_account_role",
+            )
+        )
     assert (
         admin.post(
             "/operators/test-support",
-            data={"action": "role", "role": "reviewer", "csrf_token": token},
+            data={**change, "observed_version": version},
         ).status_code
         == 303
     )
     assert support.get("/").status_code == 401
+    stale = admin.post(
+        "/operators/test-support",
+        data={**change, "role": "auditor", "observed_version": version},
+        headers={"Accept": "application/json"},
+    )
+    assert stale.status_code == 409
     assert (
         admin.post(
             "/operators/test-admin", data={"action": "disable", "csrf_token": token}
@@ -318,3 +345,51 @@ def test_ambiguous_cross_origin_headers_denied(identity_db, headers):
     assert response.status_code == 403
     with identity_db() as db:
         assert db.scalar(select(Case).where(Case.request_key == "ambiguous-origin")) is None
+
+
+@pytest.mark.parametrize("action,role", [("disable", None), ("role", "auditor")])
+def test_trusted_administration_preserves_last_admin_and_sessions(identity_db, action, role):
+    with identity_db() as db:
+        account, token, wait = managed_login(db, "test-admin", PASSWORD, "synthetic-lockout")
+        assert account and token and not wait
+        with pytest.raises(ValueError, match="At least one active administrator"):
+            manage_account(db, "test-admin", action, role=role, preserve_active_admin=True)
+        db.rollback()
+        assert session_account(db, token).role == "admin"
+        manage_account(db, "backup-admin", "create", role="admin", password=PASSWORD)
+        manage_account(db, "test-admin", action, role=role, preserve_active_admin=True)
+        assert session_account(db, token) is None
+        assert db.scalar(
+            select(OperatorAccount).where(OperatorAccount.username == "backup-admin")
+        ).active
+
+
+def test_account_success_feedback_is_committed_contextual_and_one_time(identity_db):
+    admin = TestClient(main.app, follow_redirects=False)
+    token = login(admin, "admin")
+    page = admin.get("/operators", headers={"Accept": "text/html"})
+    row = re.search(
+        r'<form method="post" action="/operators/test-support">(.*?)</form>',
+        page.text,
+        re.S,
+    ).group(1)
+    version = re.search(r'name="observed_version" value="(\d+)"', row).group(1)
+    assert 'aria-label="Revoke sessions for test-support"' in row
+    assert (
+        admin.post(
+            "/operators/test-support",
+            headers={"Accept": "text/html"},
+            data={"action": "revoke", "observed_version": version, "csrf_token": token},
+        ).status_code
+        == 303
+    )
+    saved = admin.get("/operators", headers={"Accept": "text/html"})
+    assert "Account change saved" in saved.text and 'id="account-saved"' in saved.text
+    assert "Account change saved" not in admin.get("/operators").text
+    stale = admin.post(
+        "/operators/test-support",
+        headers={"Accept": "text/html"},
+        data={"action": "revoke", "observed_version": version, "csrf_token": token},
+    )
+    assert stale.status_code == 409 and "Account change not saved" in stale.text
+    assert "Account change saved" not in stale.text

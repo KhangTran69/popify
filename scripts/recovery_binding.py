@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from scripts.archive_custody import private_dir, sync_dir
+from scripts.archive_custody import private_dir, require_same_directory, sync_dir
 from scripts.local_evidence import read_private_bytes
 from scripts.recovery_chain import valid_digest
 
@@ -38,10 +38,10 @@ def read_expected(path):
 
 def require_binding(receipt, expected_file):
     if expected_file is None:
-        if receipt["version"] == 4:
+        if receipt["version"] in (4, 6):
             raise ValueError("Bound receipt requires an independently selected generation")
         return
-    if receipt["version"] != 4 or not hmac.compare_digest(
+    if receipt["version"] not in (4, 6) or not hmac.compare_digest(
         read_expected(expected_file), receipt["generation_binding"]
     ):
         raise ValueError("Recovery evidence does not match the selected generation")
@@ -54,7 +54,7 @@ def public_status(receipt):
 def publish_expected(output, key_file, kind, digest):
     """Write only the opaque expectation; never overwrite existing evidence."""
     output = Path(output)
-    private_dir(output.parent)
+    parent = private_dir(output.parent)
     if output.resolve() == Path(key_file).resolve():
         raise ValueError("Expected generation file must be separate from its key")
     binding = generation_binding(key_file, kind, digest)
@@ -65,6 +65,7 @@ def publish_expected(output, key_file, kind, digest):
             handle.write((binding + "\n").encode("ascii"))
             handle.flush()
             os.fsync(handle.fileno())
+        require_same_directory(output.parent, parent)
         os.link(candidate, output, follow_symlinks=False)
         sync_dir(output.parent)
 

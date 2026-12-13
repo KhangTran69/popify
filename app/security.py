@@ -1,6 +1,7 @@
 """Request boundary protections shared by the operator and integration APIs."""
 
 import asyncio
+import re
 import secrets
 import threading
 from ipaddress import ip_address, ip_network
@@ -9,12 +10,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.config import settings
-from app.metrics import record_admission_rejection
+from app.metrics import record_admission_active, record_admission_rejection
 
 WEBHOOK_BODY_LIMIT = 1_000_000
 FORM_API_BODY_LIMIT = 128 * 1024
 MAX_CONCURRENT_MUTATIONS = 64
 MAX_CONCURRENT_LOGINS = 4
+RESERVED_WORKER_MUTATIONS = 4
+WORKER_CLASSES = ("orders", "support", "approvals")
+MAX_CONCURRENT_WORKER_CLASS = 16
 BODY_TIMEOUT_SECONDS = 15
 
 
@@ -30,6 +34,24 @@ def secure_equal(left: str, right: str) -> bool:
 
 def valid_integration_secret(candidate: str | None, configured: str) -> bool:
     return bool(configured and candidate and secure_equal(candidate, configured))
+
+
+def valid_worker_header(values: list[str] | None) -> bool:
+    return bool(
+        values
+        and len(values) == 1
+        and valid_integration_secret(values[0], settings.n8n_webhook_secret)
+    )
+
+
+def worker_class(path: str) -> str | None:
+    if path == "/api/n8n/process-next" or re.fullmatch(r"/api/n8n/process-delivery/[0-9]+", path):
+        return "orders"
+    if path == "/api/n8n/triage-next":
+        return "support"
+    if path == "/api/n8n/delayed-exceptions":
+        return "approvals"
+    return None
 
 
 def trusted_client_address(request) -> str:
@@ -107,6 +129,17 @@ class RequestBodyLimitMiddleware:
         self.app = app
         self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_MUTATIONS)
         self._login_slots = threading.BoundedSemaphore(MAX_CONCURRENT_LOGINS)
+        self._non_worker_slots = threading.BoundedSemaphore(
+            MAX_CONCURRENT_MUTATIONS - RESERVED_WORKER_MUTATIONS
+        )
+        self._shared_slots = threading.BoundedSemaphore(
+            MAX_CONCURRENT_MUTATIONS - len(WORKER_CLASSES)
+        )
+        self._worker_reserves = {kind: threading.BoundedSemaphore(1) for kind in WORKER_CLASSES}
+        # A single class may borrow shared capacity but cannot monopolize it.
+        self._worker_slots = {
+            kind: threading.BoundedSemaphore(MAX_CONCURRENT_WORKER_CLASS) for kind in WORKER_CLASSES
+        }
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}:
@@ -121,8 +154,20 @@ class RequestBodyLimitMiddleware:
                 "Sign-in service busy; retry later",
                 {"Retry-After": "1"},
             )(scope, receive, send)
+        kind = worker_class(scope["path"]) if scope["method"] == "POST" else None
+        if kind and not valid_worker_header(Request(scope).headers.getlist("x-n8n-secret")):
+            kind = None
+        class_slot = self._worker_slots[kind] if kind else self._non_worker_slots
+        class_acquired = False
+        capacity_slot = None
         try:
-            if not self._slots.acquire(blocking=False):
+            class_acquired = class_slot.acquire(blocking=False)
+            if class_acquired:
+                if self._shared_slots.acquire(blocking=False):
+                    capacity_slot = self._shared_slots
+                elif kind and self._worker_reserves[kind].acquire(blocking=False):
+                    capacity_slot = self._worker_reserves[kind]
+            if capacity_slot is None or not self._slots.acquire(blocking=False):
                 return await admission_response(
                     scope,
                     "mutation_capacity",
@@ -130,11 +175,17 @@ class RequestBodyLimitMiddleware:
                     "Service busy; retry later",
                     {"Retry-After": "1"},
                 )(scope, receive, send)
+            record_admission_active(kind or "ordinary", 1)
             try:
                 return await self._bounded_request(scope, receive, send)
             finally:
+                record_admission_active(kind or "ordinary", -1)
                 self._slots.release()
         finally:
+            if capacity_slot is not None:
+                capacity_slot.release()
+            if class_acquired:
+                class_slot.release()
             if login:
                 self._login_slots.release()
 

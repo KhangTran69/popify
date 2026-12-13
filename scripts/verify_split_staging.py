@@ -8,6 +8,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from scripts.staging_preflight import check as check_preflight
+from scripts.verify_private_boundary import verify as verify_private_boundary
 from scripts.verify_staging import call, client, login
 
 BASE = ["docker", "compose", "-f", "docker-compose.yml", "-f", "deploy/staging.compose.yml"]
@@ -68,6 +70,8 @@ def verify_composed_environment(env, values, runtime_url):
     candidate = json.loads(
         execute([*RESTRICTED, "config", "--format", "json"], "restricted config", env=env)
     )
+    issues = check_preflight(candidate)
+    assert not issues, issues
     old_api = previous["services"]["api"]
     api = candidate["services"]["api"]
     variables = api["environment"]
@@ -139,6 +143,8 @@ def verify_gateway():
         time.sleep(1)
     else:
         raise RuntimeError("Restricted API did not become ready through the HTTPS gateway.")
+    report = verify_private_boundary(str(Path(os.environ["POPIFY_STAGING_TLS_DIR"]) / "tls.crt"))
+    assert report["status"] == "verified", report
     token = login(admin, "ci-staging-admin")
     assert call(admin, "/operators")[0] == 200
     assert call(admin, "/metrics")[0] == 404

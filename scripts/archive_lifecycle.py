@@ -27,9 +27,12 @@ from scripts.archive_custody import (
     publish_manifest,
     read_digest,
     read_manifest,
+    require_same_directory,
+    strict_json,
     sync_dir,
     verify,
 )
+from scripts.local_evidence import read_bounded
 
 FINGERPRINT = re.compile(r"[0-9A-Fa-f]{40}")
 ROTATION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
@@ -102,24 +105,33 @@ def prune_redundant(
         or not DIGEST.fullmatch(expected_sha256)
     ):
         raise ValueError("Invalid redundant-copy prune request")
-    if (
-        require_distinct_device
-        and private_dir(source.parent).st_dev == private_dir(retained.parent).st_dev
-    ):
+    source_directory = private_dir(source.parent)
+    retained_directory = private_dir(retained.parent)
+    if require_distinct_device and source_directory.st_dev == retained_directory.st_dev:
         raise ValueError("Require independently mounted retained copy")
+
     # Physical recovery-set bases must never be pruned as standalone archives.
     # A matching ciphertext alone cannot prove the surviving WAL chain exists.
-    if source.name == "base.gpg" or any(
-        (p.parent / "catalog.json").exists() or (p.parent / "catalog.json").is_symlink()
-        for p in (source, retained)
-    ):
-        raise ValueError("Recovery-set components cannot be individually pruned")
+    def check_directories():
+        require_same_directory(source.parent, source_directory)
+        require_same_directory(retained.parent, retained_directory)
+        if source.name == "base.gpg" or any(
+            (p.parent / "catalog.json").exists() or (p.parent / "catalog.json").is_symlink()
+            for p in (source, retained)
+        ):
+            raise ValueError("Recovery-set components cannot be individually pruned")
+
+    check_directories()
     current = time.time() if now is None else now
     # Lock both stores in a deterministic order. Otherwise two opposing
     # prune requests could each verify the other copy and remove both.
     with ExitStack() as locks:
         for directory in sorted((source.parent.resolve(), retained.parent.resolve())):
             locks.enter_context(custody_lock(directory))
+        check_directories()
+        retained_identity = retained.lstat()
+        retained_receipt = manifest_path(retained)
+        retained_receipt_identity = retained_receipt.lstat()
         survivor = verify(retained, expected_sha256)
         source_receipt = manifest_path(source)
         if (
@@ -129,14 +141,20 @@ def prune_redundant(
             and not source_receipt.is_symlink()
         ):
             return {"status": "already_absent", "applied": False}
+        receipt_identity = source_receipt.lstat()
         if read_manifest(source) != survivor:
             raise ValueError("Redundant copy does not match retained receipt")
-        if current - source_receipt.lstat().st_mtime < minimum_receipt_age_days * 86400:
+        if fingerprint(source_receipt.lstat()) != fingerprint(receipt_identity):
+            raise ValueError("Redundant copy receipt changed")
+        if current - receipt_identity.st_mtime < minimum_receipt_age_days * 86400:
             raise ValueError("Receipt has not reached approved minimum age")
         exists = source.exists() or source.is_symlink()
+        source_identity = source.lstat() if exists else None
         if exists:
             verify(source, expected_sha256)
-            left, right = source.stat(), retained.stat()
+            left, right = source.lstat(), retained.lstat()
+            if fingerprint(left) != fingerprint(source_identity):
+                raise ValueError("Redundant copy changed")
             if (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino):
                 raise ValueError("Retained archive is not an independent copy")
         if not apply:
@@ -144,9 +162,23 @@ def prune_redundant(
         # Revalidate the surviving bytes before unlinking the explicitly named
         # copy. No recursive deletion, glob-based selection or WAL-chain pruning.
         verify(retained, expected_sha256)
-        if exists:
+        check_directories()
+        if fingerprint(retained.lstat()) != fingerprint(retained_identity) or fingerprint(
+            retained_receipt.lstat()
+        ) != fingerprint(retained_receipt_identity):
+            raise ValueError("Retained copy changed")
+        if fingerprint(source_receipt.lstat()) != fingerprint(receipt_identity):
+            raise ValueError("Redundant copy receipt changed")
+        if source_identity is not None:
+            if fingerprint(source.lstat()) != fingerprint(source_identity):
+                raise ValueError("Redundant copy changed")
             source.unlink()
             sync_dir(source.parent)
+        check_directories()
+        if source.exists() or source.is_symlink():
+            raise ValueError("Redundant copy reappeared during cleanup")
+        if fingerprint(source_receipt.lstat()) != fingerprint(receipt_identity):
+            raise ValueError("Redundant copy receipt changed")
         source_receipt.unlink()
         sync_dir(source.parent)
         return {"status": "pruned", "applied": True}
@@ -217,10 +249,7 @@ def stream_reencrypt(
 
 def verify_rotation(entry, old_digest, recipient):
     private_dir(entry)
-    with private_reader(entry / "rotation.json") as (source, info):
-        if info.st_size > 4096:
-            raise ValueError("Invalid rotation receipt")
-        receipt = json.loads(source.read(4097))
+    receipt = read_bounded(entry / "rotation.json", 4096, strict_json, private=True)
     if (
         not isinstance(receipt, dict)
         or set(receipt) != {"version", "original_sha256", "recipient", "rotated_sha256"}
@@ -255,13 +284,19 @@ def rotate(source, expected_sha256, destination, name, old_keyring, new_public_k
     ):
         raise ValueError("Invalid key rotation configuration")
     recipient = recipient.upper()
-    verify(source, expected_sha256)
+    source_directory = private_dir(source.parent)
+    target_directory = private_dir(destination)
     gpg_check(new_public_keyring, "--list-keys", recipient)
     secret = gpg_check(new_public_keyring, "--with-colons", "--list-secret-keys")
     if any(line.startswith((b"sec:", b"ssb:")) for line in secret.splitlines()):
         raise ValueError("New encryption keyring must contain only public keys")
     entry = destination / name
-    with custody_lock(destination):
+    with ExitStack() as locks:
+        for directory in sorted({source.parent.resolve(), destination.resolve()}):
+            locks.enter_context(custody_lock(directory))
+        require_same_directory(source.parent, source_directory)
+        require_same_directory(destination, target_directory)
+        verify(source, expected_sha256)
         if entry.exists() or entry.is_symlink():
             return verify_rotation(entry, expected_sha256, recipient)
         stage = Path(tempfile.mkdtemp(prefix=".rotation-incomplete-", dir=destination))
@@ -284,9 +319,14 @@ def rotate(source, expected_sha256, destination, name, old_keyring, new_public_k
                 output.flush()
                 os.fsync(output.fileno())
             sync_dir(stage)
+            verify(source, expected_sha256)
+            require_same_directory(source.parent, source_directory)
+            require_same_directory(destination, target_directory)
             stage.rename(entry)
             sync_dir(destination)
-            return verify_rotation(entry, expected_sha256, recipient)
+            result = verify_rotation(entry, expected_sha256, recipient)
+            require_same_directory(destination, target_directory)
+            return result
         finally:
             if stage.exists():
                 shutil.rmtree(stage)

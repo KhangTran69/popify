@@ -89,7 +89,19 @@ def run():
             "PASS: recovered database generates distinct durable resolution event and acknowledgement"
         )
         STATE.unlink()
-        for suffix in (".lock", ".poll.lock", ".relay.lock", ".retry.json", ".retry.json.lock"):
+        # Even an unbound relay checks durable receiver/receipt state under locks.
+        # This disposable drill must never publish either bound evidence file.
+        assert not STATE.with_name(STATE.name + ".receiver.json").exists()
+        assert not STATE.with_name(STATE.name + ".delivery.json").exists()
+        for suffix in (
+            ".lock",
+            ".poll.lock",
+            ".relay.lock",
+            ".retry.json",
+            ".retry.json.lock",
+            ".receiver.json.lock",
+            ".delivery.json.lock",
+        ):
             STATE.with_name(STATE.name + suffix).unlink()
         MARKER.unlink()
         ROOT.rmdir()

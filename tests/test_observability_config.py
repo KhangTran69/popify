@@ -26,6 +26,8 @@ ALERT_NAMES = [
     "PopifyDispatchFailures",
     "PopifyHumanReviewTimestampInvalid",
     "PopifyHumanReviewOverdue",
+    "PopifyWebhookTimingInvalid",
+    "PopifyWorkerTimestampInvalid",
 ]
 
 EXPECTED_RULES = {
@@ -112,6 +114,16 @@ EXPECTED_RULES = {
     },
     "PopifyHumanReviewOverdue": {
         "expr": 'popify_human_review_overdue{job="popify-api"} > 0',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyWebhookTimingInvalid": {
+        "expr": 'increase(popify_invalid_webhook_ack_samples_total{job="popify-api"}[10m]) > 0',
+        "for": "1m",
+        "severity": "warning",
+    },
+    "PopifyWorkerTimestampInvalid": {
+        "expr": 'popify_worker_invalid_timestamp_items{job="popify-api"} > 0',
         "for": "1m",
         "severity": "warning",
     },
