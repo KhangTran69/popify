@@ -267,3 +267,30 @@ record; no data migration or automatic repair is performed. The fixed
 critical reconciliation-integrity incident remains available to the
 durable monitor and relay. Actual provider-side proof still requires the
 approved sandbox and independently reviewed evidence.
+
+### Opt-in durable reference alert receiver
+
+The repository now supplies a loopback-only TLS reference receiver for the
+relay contract. In an isolated, disposable environment only, create an
+owner-only receipt directory, use a private synthetic token file and a
+test certificate/key, and run:
+
+```sh
+python -m scripts.alert_receiver --receipt-dir /private/test-receipts \
+  --receiver-token-file /private/test-token \
+  --cert-file /private/test-cert.pem --key-file /private/test-key.pem
+```
+
+The fixed route is `https://127.0.0.1:8443/alerts`. The sender verifies
+TLS and the exact receipt digest. Use the existing relay confirmation,
+CA file and durable receiver binding procedures on disposable outbox data.
+The receiver accepts only canonical identifier-free events, checks the
+idempotency key and credential, and uses immutable no-clobber publication
+with file and directory fsync before acknowledging. Restart/replay
+returns the same digest; conflicting bytes are refused. Storage failure
+returns a retryable failure without acknowledging. This process does not
+send notifications to people, implement a staffed incident response,
+provide independent offsite custody, or claim availability on an actual
+host. No public binding or deployment is authorized. A separately
+approved and independently operated receiver, host controls, capacity,
+retention, recovery and staffed response verification remain required.
