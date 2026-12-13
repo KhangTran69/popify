@@ -359,3 +359,13 @@ controlling. Require independent review and authorized manual exercises,
 including real development-store delivery, provider sandbox reconciliation,
 WCAG 2.2 AA, host-loss RPO/RTO and merchant comparison before the respective
 release decisions.
+
+The corrected #128 revision `28a8aff` passed 807 tests at 91.02% application
+coverage and static checks. Cold-start and PostgreSQL concurrency/PITR
+checks also passed. The browser job reported an intermittent toolbar target
+size assertion on the unchanged stylesheet. The follow-up `f1aa988`
+explicitly waits for the approval destination's load event and measures
+all actual target dimensions, preserving the 24 px threshold and adding
+diagnostic geometry. This addresses a plausible navigation race; it does
+not establish the original failure's cause. Require the new browser result
+and the complete current revision's CI before readiness.
