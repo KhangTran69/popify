@@ -166,8 +166,7 @@ def queue_summary(db):
         or 0
     )
     result["missing_approval_subjects"] = (
-        db.scalar(select(func.count()).select_from(Approval).where(approval_subject_missing()))
-        or 0
+        db.scalar(select(func.count()).select_from(Approval).where(approval_subject_missing())) or 0
     )
     invalid_review_time = or_(Approval.created_at.is_(None), Approval.created_at > now)
     pending_count, oldest_pending, invalid_pending = db.execute(
