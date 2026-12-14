@@ -37,6 +37,20 @@ docker run -d --name "$container" --network none -e POSTGRES_HOST_AUTH_METHOD=tr
   postgres -c wal_level=replica -c archive_mode=on -c archive_timeout=60 \
   -c 'archive_command=python3 -m scripts.wal_archive archive "%p" "%f" /custody/wal "$WAL_RECIPIENT" --confirm-disposable' >/dev/null
 sql() { docker exec -i -u postgres "$container" psql -X -U postgres -d commerceops -v ON_ERROR_STOP=1 "$@"; }
+# Use the actual monitor query and classification against this isolated cluster.
+wal_status_query=$(python3 -c 'from scripts.wal_health import WAL_STATUS_SQL; print(WAL_STATUS_SQL)')
+wal_codes() {
+  local row
+  row=$(sql -Atc "$wal_status_query")
+  python3 -c '
+import sys
+from decimal import Decimal
+from scripts.wal_health import archive_conditions
+enabled, failed, age = sys.argv[1].split("|")
+assert enabled in ("t", "f") and failed in ("t", "f")
+print(",".join(archive_conditions(enabled == "t", failed == "t", Decimal(age) if age else None, 900)))
+' "$row"
+}
 for ((i=0; i<90; i++)); do
   if docker exec "$container" sh -ec 'test "$(cat /proc/1/comm)" = postgres && pg_isready -q -U postgres -d commerceops' 2>/dev/null; then break; fi
   sleep 1
@@ -50,14 +64,17 @@ for ((i=0; i<90; i++)); do
   sleep 1
 done
 [[ "$(sql -Atc 'SELECT failed_count > 0 FROM pg_stat_archiver')" == t ]]
+[[ "$(wal_codes)" == wal_archive_failed,wal_archive_stale ]]
 started=$(date +%s)
 docker exec -u postgres "$container" mkdir -m 700 /custody/wal
 for ((i=0; i<120; i++)); do
   if docker exec -u postgres "$container" test -s "/custody/wal/$segment/receipt.json" &&
-     [[ "$(sql -Atc "SELECT count(*) FROM pg_stat_archiver WHERE last_archived_wal >= '$segment'")" == 1 ]]; then break; fi
+     [[ "$(sql -Atc "SELECT count(*) FROM pg_stat_archiver WHERE last_archived_wal >= '$segment'")" == 1 ]] &&
+     [[ -z "$(wal_codes)" ]]; then break; fi
   sleep 1
 done
 [[ "$(sql -Atc "SELECT count(*) FROM pg_stat_archiver WHERE last_archived_wal >= '$segment'")" == 1 ]]
+[[ -z "$(wal_codes)" ]]
 docker exec -u postgres "$container" test -s "/custody/wal/$segment/segment.gpg"
 # Copy only ciphertext and its private receipt to the independent CI custodian.
 mkdir -m 700 "$work/wal" "$work/wal/$segment"

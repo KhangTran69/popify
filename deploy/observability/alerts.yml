@@ -105,3 +105,31 @@ groups:
           severity: warning
         annotations:
           summary: Optional wake-up dispatch failed; scheduled polling remains the durable path.
+      - alert: PopifyHumanReviewTimestampInvalid
+        expr: 'popify_human_review_invalid_timestamp_items{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Pending human reviews have invalid timestamps; inspect saved evidence.
+      - alert: PopifyHumanReviewOverdue
+        expr: 'popify_human_review_overdue{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Human review exceeded its configured threshold; assign an authorized reviewer.
+      - alert: PopifyWebhookTimingInvalid
+        expr: 'increase(popify_invalid_webhook_ack_samples_total{job="popify-api"}[10m]) > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Invalid webhook acknowledgment timing was excluded; inspect measurement integrity.
+      - alert: PopifyWorkerTimestampInvalid
+        expr: 'popify_worker_invalid_timestamp_items{job="popify-api"} > 0'
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Latest worker observations contain future timestamps; inspect clock integrity.

@@ -1,7 +1,7 @@
 from copy import deepcopy
 from datetime import timedelta
 
-from sqlalchemy import String, cast, exists, func, literal, select
+from sqlalchemy import String, cast, func, literal, select
 from sqlalchemy.orm import aliased
 
 from app import services as services_api
@@ -16,9 +16,10 @@ from app.models import (
     ActionExecution,
     Approval,
     Case,
-    ExecutionReconciliation,
+    Order,
     utcnow,
 )
+from app.reconciliation_guard import confirmed_reconciliation, valid_confirmation
 from app.services.approvals import (
     ACTION_CONTRACTS,
     create_approval,
@@ -28,6 +29,7 @@ from app.services.approvals import (
     replacement_approval_facts,
 )
 from app.services.common import as_utc, audit
+from app.store_scope import case_scope_allowed
 
 
 def subject_execution_keys(subject_type, subject_id, excluding=None):
@@ -40,31 +42,18 @@ def subject_execution_keys(subject_type, subject_id, excluding=None):
 
 
 def prior_terminal_execution(db, approval):
-    latest_reconciliation = aliased(ExecutionReconciliation)
-    successor = aliased(ExecutionReconciliation)
-    confirmed_nonexecution = exists(
-        select(1)
-        .select_from(latest_reconciliation)
-        .where(
-            latest_reconciliation.action_execution_id == ActionExecution.id,
-            latest_reconciliation.outcome == "confirmed_not_executed",
-            ~exists(
-                select(1)
-                .select_from(successor)
-                .where(successor.previous_reconciliation_id == latest_reconciliation.id)
-            ),
-        )
-    )
+    prior = aliased(Approval)
     return db.scalar(
         select(ActionExecution)
+        .join(
+            prior, ActionExecution.idempotency_key == literal("approval:") + cast(prior.id, String)
+        )
         .where(
-            ActionExecution.idempotency_key.in_(
-                subject_execution_keys(
-                    approval.subject_type, approval.subject_id, excluding=approval.id
-                )
-            ),
+            prior.subject_type == approval.subject_type,
+            prior.subject_id == approval.subject_id,
+            prior.id != approval.id,
             ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
-            ~confirmed_nonexecution,
+            ~confirmed_reconciliation(ActionExecution, prior, "reconciled_not_executed"),
         )
         .order_by(ActionExecution.id.desc())
     )
@@ -88,6 +77,8 @@ def refresh_approval(db, approval_id, actor):
             "Only a pending, stale, or confirmed-not-executed approval can be refreshed."
         )
     lock_approval_sources(db, approval)
+    if reconciled_not_executed and not valid_confirmation(db, approval):
+        raise ValueError("The saved non-execution assertion is inconsistent; inspect its history.")
     prior_execution = prior_terminal_execution(db, approval)
     if not reconciled_not_executed:
         prior_execution = prior_execution or db.scalar(
@@ -181,8 +172,14 @@ def queue_approval_retry(db, approval_id, actor):
         raise ValueError(
             "Another approval revision has a terminal or uncertain outcome; inspect it before retrying"
         )
+    lock_approval_sources(db, approval)
+    if approval.subject_type == "case" and not case_scope_allowed(db, approval.subject_id):
+        raise ValueError("Inquiry is outside the selected store or lacks scope evidence")
+    if approval.subject_type == "order" and settings.shopify_store_domain:
+        order = db.get(Order, approval.subject_id)
+        if order is None or order.shop_domain != settings.shopify_store_domain:
+            raise ValueError("Order is outside the selected store")
     if is_resolved_block:
-        lock_approval_sources(db, approval)
         differences = services_api.approval_freshness_differences(db, approval)
         if differences:
             approval.execution_status = "evidence_changed"
@@ -507,10 +504,11 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
     execution.updated_at = utcnow()
     approval.execution_status = execution.state
     approval.failure_detail = execution.detail if execution.state != "succeeded" else None
+    retry_after = max(settings.mock_retry_after_seconds, result.retry_after_seconds or 0)
     approval.next_attempt_at = (
-        utcnow()
-        + timedelta(seconds=retry_delay(execution.attempts, settings.mock_retry_after_seconds))
+        utcnow() + timedelta(seconds=retry_delay(execution.attempts, retry_after))
         if execution.state == "retryable"
+        or (execution.state == "exhausted" and result.retry_after_seconds is not None)
         else None
     )
     audit(
@@ -522,6 +520,11 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
             "attempt": execution.attempts,
             "action": approval.proposed_action,
             "evidence_hash": approval.evidence_hash,
+            **(
+                {"retry_after_seconds": result.retry_after_seconds}
+                if result.retry_after_seconds is not None
+                else {}
+            ),
         },
         correlation_id=approval.supporting_facts.get("correlation_id"),
     )

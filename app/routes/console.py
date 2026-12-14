@@ -40,6 +40,7 @@ from app.preview_scenarios import (
     preview_scenario_contains,
 )
 from app.privacy import valid_text_fields
+from app.reconciliation_guard import valid_confirmation
 from app.record_journey import load_record_journey, record_guidance
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts, recovery_page, recovery_union
 from app.routes.deps import (
@@ -68,9 +69,23 @@ from app.services import (
 )
 from app.services.approvals import verified_linked_order
 from app.services.reconciliation import reconciliation_field_errors
+from app.services.support import prepare_separate_support_key
+from app.store_scope import approval_scope_blocked, case_scope_allowed, case_scope_condition
 from app.templating import templates
 
 router = APIRouter()
+
+
+def delivery_source_conflict():
+    return (
+        select(Audit.id)
+        .where(
+            Audit.entity_type == "delivery",
+            Audit.entity_id == Delivery.id,
+            Audit.event == "source_timestamp_conflict",
+        )
+        .exists()
+    )
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -83,6 +98,7 @@ def dashboard(request: Request, actor=Depends(operator), db: Session = Depends(g
     counts = {
         "orders": count(Order),
         "duplicates": count(Audit, Audit.event == "duplicate_delivery_ignored"),
+        "source_conflicts": count(Delivery, delivery_source_conflict()),
         "exceptions": count(Approval, Approval.kind == "exception", Approval.status == "pending"),
         "approvals": count(Approval, Approval.status == "pending"),
         "success": db.scalar(
@@ -323,7 +339,16 @@ def queue_page(
             Delivery,
             Delivery.status,
             [Delivery.webhook_id, Delivery.error],
-            ["received", "processed", "failed", "exhausted", "recovery", "scheduled", "eligible"],
+            [
+                "received",
+                "processed",
+                "failed",
+                "exhausted",
+                "recovery",
+                "scheduled",
+                "eligible",
+                "source_conflict",
+            ],
         ),
     }
     if section not in configs:
@@ -365,6 +390,8 @@ def queue_page(
             )
         else:
             conditions.append(recovery_view.c.raw_state == status)
+    elif status == "source_conflict" and section == "deliveries":
+        conditions.append(delivery_source_conflict())
     elif status == "recovery" and section in ("cases", "deliveries"):
         conditions.append(
             or_(
@@ -516,6 +543,7 @@ def detail_response(
     reconciliation_page_url = ""
     ambiguous_execution = None
     own_action_execution = None
+    reconciliation_valid = True
     if kind == "approval":
         subject = db.get(Order if entity.subject_type == "order" else Case, entity.subject_id)
         current_order = (
@@ -535,6 +563,7 @@ def detail_response(
             )
         )
         own_action_execution = prior_execution
+        reconciliation_valid = valid_confirmation(db, entity)
         if prior_execution and prior_execution.state == "ambiguous":
             ambiguous_execution = prior_execution
             try:
@@ -580,10 +609,12 @@ def detail_response(
         refresh_blocked_by_execution = bool(
             prior_execution
             and prior_execution.state in ("started", "succeeded", "ambiguous")
-            and not (reconciliation and reconciliation.outcome == "confirmed_not_executed")
+            and not (reconciliation_valid and entity.execution_status == "reconciled_not_executed")
         )
-        refresh_blocked_by_execution = refresh_blocked_by_execution or bool(
-            prior_blocking_execution
+        refresh_blocked_by_execution = (
+            refresh_blocked_by_execution
+            or bool(prior_blocking_execution)
+            or not reconciliation_valid
         )
         approval_history_total = (
             db.scalar(
@@ -659,13 +690,26 @@ def detail_response(
             }
             for revision in revisions
         ]
+    scope_blocked = False
+    if kind == "case":
+        scope_blocked = not case_scope_allowed(db, entity.id)
+    elif kind in ("delivery", "order"):
+        scope_blocked = bool(
+            settings.shopify_store_domain and entity.shop_domain != settings.shopify_store_domain
+        )
+    elif kind == "approval":
+        scope_blocked = bool(
+            db.scalar(select(approval_scope_blocked()).where(Approval.id == entity.id))
+        )
     refresh_supported = bool(
-        kind == "approval"
+        not scope_blocked
+        and kind == "approval"
         and (entity.kind, entity.subject_type, entity.proposed_action) in ACTION_CONTRACTS
         and not refresh_blocked_by_execution
     )
     preview_run_due = bool(
-        kind == "approval"
+        not scope_blocked
+        and kind == "approval"
         and entity.execution_status in ("queued", "retryable")
         and not (own_action_execution and own_action_execution.state == "started")
         and (not entity.next_attempt_at or as_utc(entity.next_attempt_at) <= utcnow())
@@ -683,8 +727,10 @@ def detail_response(
         refresh_blocked=refresh_blocked_by_execution,
         related_total=journey["related_total"],
         action_execution=own_action_execution,
+        reconciliation_valid=reconciliation_valid,
         preview_mode=settings.preview_mode,
         retry_due=preview_run_due,
+        scope_blocked=scope_blocked,
     )
     if reconciliation_form is not None:
         current_revision = reconciliation.revision if reconciliation else 0
@@ -743,12 +789,14 @@ def detail_response(
                 "reconciled_completed"
                 if prior_blocking_approval
                 and prior_blocking_approval.execution_status == "reconciled_completed"
+                and valid_confirmation(db, prior_blocking_approval)
                 else prior_blocking_execution.state
                 if prior_blocking_execution
                 else None
             ),
             "refresh_blocked_by_execution": refresh_blocked_by_execution,
             "reconciliation": reconciliation,
+            "reconciliation_valid": reconciliation_valid,
             "previous_reconciliation": previous_reconciliation,
             "reconciliation_history": reconciliation_history,
             "reconciliation_history_total": reconciliation_history_total,
@@ -758,11 +806,13 @@ def detail_response(
             "ambiguous_execution": ambiguous_execution,
             "own_action_execution": own_action_execution,
             "record_guidance": guidance,
+            "scope_blocked": scope_blocked,
             "decision_error": decision_error,
             "reconciliation_form": reconciliation_form or {"errors": {}, "values": {}},
             "scenario_id": scenario_id,
             "refresh_supported": refresh_supported,
-            "preview_can_demonstrate_blocked": settings.preview_mode
+            "preview_can_demonstrate_blocked": not scope_blocked
+            and settings.preview_mode
             and kind == "approval"
             and entity.status == "pending"
             and (entity.kind, entity.subject_type, entity.proposed_action) not in ACTION_CONTRACTS
@@ -825,6 +875,8 @@ def retry_delivery(
     delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
     if not delivery:
         raise HTTPException(404) from None
+    if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:
+        raise HTTPException(409, "Delivery does not belong to the selected store")
     if delivery.status not in ("failed", "exhausted"):
         raise HTTPException(409, "Delivery is not retryable or already queued")
     delivery.status = "received"
@@ -1082,6 +1134,8 @@ def retry_case(
     case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
     if not case:
         raise HTTPException(404) from None
+    if not case_scope_allowed(db, case.id):
+        raise HTTPException(409, "Inquiry is outside the selected store or lacks scope evidence")
     if case.status not in ("failed", "exhausted"):
         raise HTTPException(409, "Case is not retryable")
     case.status = "queued"
@@ -1099,7 +1153,17 @@ def retry_case(
     return RedirectResponse(f"/cases/{case.id}{suffix}", 303)
 
 
-def support_form_response(request, actor, request_key, *, values=None, errors=None, status=200):
+def support_form_response(
+    request,
+    actor,
+    request_key,
+    *,
+    values=None,
+    errors=None,
+    status=200,
+    conflict_case_id=None,
+    separate_prepared=False,
+):
     return templates.TemplateResponse(
         request,
         "support.html",
@@ -1113,6 +1177,8 @@ def support_form_response(request, actor, request_key, *, values=None, errors=No
             "values": values or {},
             "errors": errors or {},
             "title": "New inquiry",
+            "conflict_case_id": conflict_case_id,
+            "separate_prepared": separate_prepared,
         },
         status_code=status,
     )
@@ -1131,10 +1197,13 @@ def support_submit(
     email: str = Form(""),
     request_key: str = Form(...),
     csrf_token: str = Form(...),
+    intent: str = Form("queue"),
     actor=Depends(support_operator),
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
+    if intent not in ("queue", "prepare_separate"):
+        raise HTTPException(422, "Unsupported inquiry action")
     errors = {}
     values = {}
     for name, value, maximum in (
@@ -1162,13 +1231,31 @@ def support_submit(
             )
         raise HTTPException(422, "Check the inquiry fields")
     try:
+        if intent == "prepare_separate":
+            new_key = prepare_separate_support_key(
+                db, message, order_ref or None, email or None, request_key
+            )
+            return support_form_response(
+                request,
+                actor,
+                new_key,
+                values=values,
+                separate_prepared=True,
+            )
         case = queue_support(
             db, message, order_ref or None, email or None, request_key=request_key, actor=actor
         )
     except SupportRequestKeyConflict:
         db.rollback()
-        detail = "This request key is already associated with different inquiry details."
+        detail = (
+            "There is no conflicting saved inquiry to separate."
+            if intent == "prepare_separate"
+            else "This request key is already associated with different inquiry details."
+        )
         if "text/html" in request.headers.get("accept", ""):
+            existing_id = db.scalar(
+                select(Case.id).where(Case.request_key == request_key, case_scope_condition())
+            )
             return support_form_response(
                 request,
                 actor,
@@ -1176,6 +1263,7 @@ def support_submit(
                 values=values,
                 errors={"request_key": detail},
                 status=409,
+                conflict_case_id=existing_id if intent == "queue" else None,
             )
         raise HTTPException(409, detail) from None
     return RedirectResponse(f"/cases/{case.id}", status_code=303)

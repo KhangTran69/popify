@@ -71,3 +71,180 @@ When reviewing notification delivery, distinguish scheduler heartbeat, observed 
 During approved audit custody reviews, compare against the explicitly selected checkpoint authentication held separately by the custodian. Do not accept an older valid checkpoint as a replacement for the selected baseline or discard previous integrity findings on unavailable evidence. A matching supplied anchor is a prerequisite, not independent custody attestation.
 
 Where the owner requires receiver-specific evidence, configure the private endpoint-binding key on the relay and an independently supplied approved URL/key on the watchdog. Verify the aggregate result without exporting the binding or destination. A matching observation is still not an external availability or escalation attestation.
+
+For a stricter session policy or approved incident revocation, coordinate
+private maintenance access and the recovery owner, preview the aggregate
+session-revocation operation, and apply only after explicit authorization.
+Retain the audit events and login failure budgets. Verify a prior cookie
+is denied and a newly authorized sign-in receives the configured policy.
+This does not cancel an already committed mutation or disable an account.
+
+For a policy-bound watchdog history, select the observation window, outbox,
+age limits and required receiver evidence together. Use a separate private
+32-byte history key and independently held expected binding. The watchdog
+rejects changed policy or source rather than mixing it into the old history;
+reporting also requires the selected expectation. Legacy history remains
+explicitly unbound and cannot be upgraded in place. Retain previous windows.
+A matching policy is not evidence of independent ownership or continuous uptime.
+
+Prepare the selected binding using the exact approved watchdog command
+(with its complete history window, age settings, outbox and any receiver
+binding), plus `--history-policy-key-file KEY --expected-history-policy-file SELECTION`
+and `--publish-history-policy --confirm-approved-history-policy`. This
+publishes only the opaque selection without observing or mutating scheduler
+state, refuses overwrite, and does not establish approval itself. Remove the
+two publishing flags when recording. To summarize, use
+`python -m scripts.watchdog_history HISTORY --expected-policy-file SELECTION`.
+Keep the selected file separately held; this binding checks policy consistency,
+not authenticity of all history observations or independent custody.
+
+Bound HTTPS relay mode now durably selects its receiver before the first
+attempt. A different receiver/key or unbound relay cannot replay that
+outbox, even after interruption or complete drainage. An unresolved legacy
+retry cannot be assigned a new selected receiver; reconcile it with the
+previous authorized destination before migration. Bound delivery receipts
+cannot be overwritten by generic or different-receiver observations.
+The watchdog reports a mismatched/missing expectation as unavailable for a
+selected receiver. Preserve the original outbox and receiver selection;
+use a distinct approved outbox for a new receiver, not manual state deletion.
+No external receiver is contacted by these synthetic regressions.
+
+The bound retry marker also records the receiver binding before any delivery.
+Removing only the selection file cannot make an interrupted bound event
+eligible for an unbound or different receiver. Missing selected state fails
+closed; recover the independently retained selection using the approved
+incident process. This is local continuity protection, not protection
+against arbitrary replacement of every private state file.
+
+Once a PostgreSQL or full-stack recovery health receipt is generation-bound,
+publication without a binding key fails closed instead of overwriting it
+with a generic receipt. A new approved catalog may still publish a new
+bound generation; the monitor must independently select that generation.
+Keep the earlier selection and evidence. No key retirement, restoration,
+or custody acceptance is performed by this safeguard.
+
+
+New private watchdog policy selections include the independently chosen
+window alongside the opaque policy token. Reports verify both against the
+saved history; a changed scope, start, end or interval with an unchanged
+token is refused. Legacy token-only selections remain readable and explicitly
+report policy_window_verified=false. Preserve those files; do not infer
+independent window verification from them. Neither format authenticates
+every observation or establishes independent custody or operational uptime.
+
+For a support request-key conflict, open the saved inquiry to verify its state.
+If the typed content is genuinely a separate request, use **Prepare separate
+inquiry**, review the preserved fields, then explicitly queue it. Repeated
+preparation of the same conflicting content yields the same key while the
+application signing secret is unchanged. Preparation alone records no case or
+approval; the existing inquiry and history remain intact. Do not prepare a new
+request merely to bypass a replay or a pending approval.
+
+For an equal-source-timestamp conflict, the signed receipt is still processed
+under the existing no-overwrite rule. The order and delivery histories now
+record a conflict with only the differing supplied field names. Review the
+saved source facts and the received evidence before relying on either version;
+no automatic correction, provider lookup, retry or new approval is implied.
+A strictly newer signed update still follows the existing ordering policy.
+
+The mock-only provider boundary stores only fixed, state-specific result
+messages. An injected adapter's free-text outcome is never copied into
+execution details, failure messages, operator pages or audit evidence.
+Invalid results remain ambiguous and blocked; the automatic retry budget,
+prepared attempt checkpoint and human reconciliation behavior are unchanged.
+Any future authorized provider sandbox must define a separately reviewed
+structured evidence contract rather than pass raw provider responses into
+these fields. This change does not authorize or register a live adapter.
+
+For key rotation and independent recovery rehearsal, verify the exact selected
+recipient against every encrypted component. Successful decryption by a
+different key is a failed key-usability observation, not evidence of the
+selected generation's recovery readiness. Preserve copies and use the
+existing private alert and escalation path. Actual offsite custody and
+measured host-loss restoration remain distinct acceptance requirements.
+
+Run the read-only restricted staging preflight before any approved staging
+change (see OPERATIONS.md). A verified report is configuration-only. Retain the
+existing live boundary, identity, backup, rollback and independent review checks.
+
+The overview links to the historical source-conflict receipt filter. Review
+these processed receipts without altering their state or inferring an unresolved
+case count; a newer signed event does not erase earlier conflict evidence.
+Actual provider reconciliation remains an authorized external activity.
+
+Optional external classification accepts only fixed generic missing-information
+hints, in addition to the existing fixed greeting and local policy grounding.
+Unexpected provider text fails back to local classification and cannot enter
+new approval evidence via this field. Existing required order-match, item
+and uncertain-classification guidance remains authoritative. This does not
+make outbound customer text anonymous, authorize external AI processing or
+change historical records; the separate privacy and processing approval gate
+still applies.
+
+Before approved private staging handover, run the read-only configuration
+and HTTPS boundary checks, then retain the existing independent host,
+firewall, identity, revocation and rollback observations. For a selected
+HTTPS alert receiver, an ID-only manual acknowledgement cannot replace
+verified receipt delivery; preserve the outbox and assign independent
+escalation ownership when delivery is blocked.
+
+Before independently approved single-store pilot enrollment, run the read-only
+`python -m scripts.single_store_review` on the approved private database.
+Inspect aggregate cross-store and dangling-subject counts; an empty or clean
+report is not tenant-isolation certification. The retention inventory also
+reports aged active work separately from existing approval/reconciliation
+links. No count authorizes business deletion or cross-store data migration.
+Investigate a mismatch without changing the allowlist or deleting history.
+
+### Revision-bound manual acceptance observation capture
+
+Use `python -m scripts.manual_observations describe accessibility` for the
+fixed manual managed-role journeys (keyboard, screen reader, zoom/reflow,
+spacing, contrast, focus, target size and accessible authentication).
+Additional profiles: shopify_dev_store, provider_sandbox, host_loss,
+pilot_enrollment and operational_handover. The final accessibility item
+requires reviewing all remaining applicable WCAG 2.2 A/AA criteria; this
+is not a substitute for that review or certification.
+
+Prepare two separate owner-only directories: one capture directory and one
+independently selected plan/seal directory. Use the full reviewed commit SHA.
+The `plan PROFILE --revision SHA --scope operator_supplied --output PLAN`
+command prepares the plan, not permission to conduct observations. After
+separate approval, use `record CAPTURE --selected-plan PLAN CASE OUTCOME
+--confirm-approved-observation` for each case; OUTCOME is pass, fail or
+not_observed. Use status with the same selected plan; preserve failures and
+unobserved cases instead of rewriting them. Use seal with --output SEAL
+only after every planned case has a recorded outcome, then verify with
+--selected-seal SEAL. Both independently selected files remain private.
+
+The verifier checks exact plan/state bytes, completeness and fixed outcomes;
+it does not establish the truth of observations, review of remaining WCAG
+criteria, consent, external sandbox success, actual measured recovery or
+staffing. Attach actual evidence to the independently owned private review
+record, not Git or CI. No provider requests, credentials, personal names or
+customer data are accepted by this capture tool. Synthetic plans must never
+be substituted for actual operator observations.
+
+When an explicit Shopify store is selected, background intake and delayed
+order scanning do not claim old records from another store. Direct worker
+processing and manual requeue refuse such receipts; already reviewed delayed
+orders become stale rather than invoking an adapter. Existing records and
+attempts remain intact. A fixed aggregate critical alert identifies scope
+conflict; clearing the selected store does not resolve a known incident.
+This is single-store processing protection, not tenant isolation or authority
+to change the allowlist. Separately approved sandbox adapters may return a
+bounded integer retry-after hint only for definite retryable nonexecution;
+invalid or contradictory metadata remains ambiguous. The application retains
+the existing attempt budget and records the deadline and safe hint. No live
+adapter is registered or authorized.
+
+New support intake records a single versioned store-scope digest in the
+same transaction as the case, using append-only audit evidence. Queue replay,
+separate-draft preparation, direct and scheduled triage, manual requeue and
+approval freshness reject mismatched or inconsistent scope. Existing cases
+without a binding are not silently assigned to an explicitly selected store;
+legacy unconfigured mock development behavior is retained. Inspect aggregate
+blocked-case counts before any authorized store configuration change. Do not
+rewrite historical audit evidence or use another store selection to clear
+blocked work. Historical review and uncertain-outcome reconciliation remain
+available to authorized operators; this is not shared-tenant authorization.

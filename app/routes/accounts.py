@@ -166,10 +166,11 @@ def operators_page(
     actor=Depends(admin_operator),
     db: Session = Depends(get_db),
 ):
-    return render_operators(request, page, actor, db)
+    changed = request.session.pop("operator_change_saved", False) is True
+    return render_operators(request, page, actor, db, changed=changed)
 
 
-def render_operators(request, page, actor, db, *, error=None):
+def render_operators(request, page, actor, db, *, error=None, changed=False):
     if not settings.managed_identity or settings.preview_mode:
         raise HTTPException(404)
     size = 30
@@ -210,6 +211,7 @@ def render_operators(request, page, actor, db, *, error=None):
             "has_next": len(rows) > size,
             "roles": ROLES,
             "error": error,
+            "changed": changed,
         },
         status_code=409 if error else 200,
     )
@@ -238,10 +240,11 @@ def operator_update(
             "Use sign out for your own session; another administrator must change your account.",
         )
     browser = "text/html" in request.headers.get("accept", "")
-    if browser and observed_version is None:
-        return render_operators(
-            request, page, actor, db, error="Open the current account list before making changes."
-        )
+    if observed_version is None:
+        message = "Open the current account list before making changes."
+        if browser:
+            return render_operators(request, page, actor, db, error=message)
+        raise HTTPException(409, message)
     try:
         manage_account(
             db,
@@ -262,6 +265,10 @@ def operator_update(
         if browser:
             return render_operators(request, page, actor, db, error=str(exc))
         raise HTTPException(409, str(exc)) from None
+    if browser:
+        # Only a committed change sets this generic notice; no target
+        # username or account details are put in the readable signed cookie.
+        request.session["operator_change_saved"] = True
     return RedirectResponse(
         "/operators" if page == 1 else f"/operators?page={page}", status_code=303
     )

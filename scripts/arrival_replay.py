@@ -5,13 +5,15 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 
-def simultaneous_pair(send):
+def simultaneous_pair(send, *, record_start=None):
     """Send the same request twice; report individual network timings and responses."""
     barrier = Barrier(2, timeout=5)
 
     def request():
         barrier.wait()
         start = time.monotonic()
+        if record_start is not None:
+            record_start(start)
         response = send()
         return response, (time.monotonic() - start) * 1000
 

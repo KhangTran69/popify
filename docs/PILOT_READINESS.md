@@ -69,3 +69,126 @@ Automated preview and managed staging browser checks now reject every detected v
 The offline calculator also accepts a `sessions` variant, illustrated by `tests/fixtures/pilot-sessions-synthetic.json`. Run `python -m scripts.pilot_value tests/fixtures/pilot-sessions-synthetic.json --require-session-evidence`. Each fixed work category has baseline and observed cohorts with positive integer measurement_revision and error_rubric_revision fields and a cases list. Each case has ordered nonoverlapping relative integer millisecond intervals (start_ms, end_ms, kind active or waiting) and one error assessment (true, false or null). Null intervals denote missing time; waiting-only observations are missing, not zero time. Unattended gaps and waiting are excluded; only active intervals are summed. No identifiers, absolute timestamps, raw messages or free-text evidence fields are accepted. All cases remain in the denominator. Existing matched work-mix, completeness, private-file and reporting-minimum controls apply to the derived aggregate, and different declared protocol/rubric revisions suppress comparisons. Raw intervals and individual durations are never exported by the report. Agree actual measurement procedures, case selection/uniqueness, independent error rubric and privacy scope before any authorized collection. Revision equality is not proof of observer accuracy or comparability. No default improvement target or gate approval is introduced.
 
 The mixed outage fixture supplements normal and overload traffic exercises with actual HTTP receipt durability under stopped workers, an API restart and subsequent scheduled drain. Report outage-inclusive elapsed times separately; this is not representative production availability or capacity evidence.
+
+The value calculator compares exact medians from the decoded numeric observations; session observations retain exact millisecond arithmetic internally. The supplied improvement target is evaluated before conversion to the displayed numeric percentage. An exactly matching target passes; a smaller improvement does not gain a rounding tolerance. This preserves the distinction between the descriptive calculation and a merchant-approved goal; no default target, scope approval or raw observation export is introduced.
+
+### Capture preregistered active-handling observations locally
+
+After an independently approved observation protocol, the new offline capture command can preregister the same count of observations per fixed work category in both phases. It has no network or application connection. Use a dedicated existing owner-only directory outside the repository; never put identifiers, messages, references or merchant data into the terminal commands or Git. Start with a synthetic dry run:
+
+```sh
+mkdir -m 700 /path/to/private-capture
+python -m scripts.pilot_capture /path/to/private-capture init --scope synthetic \
+  --stratum order_review=2 --stratum damaged_item=2 \
+  --measurement-revision 1 --error-rubric-revision 1
+python -m scripts.pilot_capture /path/to/private-capture record order_review baseline
+python -m scripts.pilot_capture /path/to/private-capture status
+```
+
+Run record only when the observer starts the actual case; the timer starts in active mode after a durable recording marker. Enter waiting for externally blocked time, pause for unobserved gaps, active to resume, and finish-ok, finish-error or finish-unassessed according to the previously agreed rubric. Only relative monotonic milliseconds are stored. Every planned case must be completed or explicitly marked missing using the missing command with its fixed category and phase; optional --error ok/error/unassessed records an independent error assessment even if timing is missing. An interrupted recording is never restarted as a new timed observation: mark the original slot missing first. No unfinished slot can be silently dropped or retimed. Once all slots are finalized, use export, then python -m scripts.pilot_value /path/to/private-capture/evidence.json --require-session-evidence. Initialization and export refuse overwriting existing files; private state changes are locked and durably published.
+
+For an approved operator-supplied exercise use --scope operator_supplied, the approved --minimum-reportable-cases and --confirm-approved-protocol; a supplied target remains optional. The confirmation flag does not establish actual consent, privacy approval, representativeness, uniqueness, observation accuracy or business acceptance. Only the aggregate calculator report is suitable for review under its existing disclosure controls; retain raw timing evidence privately according to the separately approved retention policy. This capture method is intentionally sequential and balanced by category, and does not claim to support simultaneous observers or unmatched work mixes.
+
+
+### Independently selected preregistration and export evidence
+
+For a separately approved observer protocol, initialize a new private capture with
+the existing options and `--bind-plan`. Before recording any cases, run
+`python -m scripts.pilot_capture CAPTURE_DIR plan`. The no-clobber private
+`plan.json` contains the fixed cohort counts, protocol revisions, scope, reporting
+minimum, any approved target and a random capture generation. Have the independent
+reviewer check the plan against the approved protocol and retain the selected
+copy in approved separate custody before collection. Never put this private plan
+or its generation identifier in Git or logs.
+
+For bound captures, supply `--expected-plan-file REVIEW_PLAN` to every
+`record`, `missing` and `export` command. A missing or different plan fails
+before changing a case, including after an interrupted observation. The observer
+cannot silently switch the denominator, rubric, target or capture generation.
+After collection, the reviewer may run
+`python -m scripts.pilot_capture CAPTURE_DIR seal --expected-plan-file REVIEW_PLAN --output REVIEW_DIR/export-seal.json`
+to bind the exact finalized exported bytes in a separate private directory.
+Retain both selected files using the approved independent custody procedure.
+Evaluate with
+`python -m scripts.pilot_value CAPTURE_DIR/evidence.json --require-session-evidence --expected-plan-file REVIEW_PLAN --expected-export-digest-file REVIEW_DIR/export-seal.json`.
+The calculator reports matching status without printing the generation or digest.
+A changed plan or export returns an error before releasing a report; incomplete
+or privacy-suppressed observations retain the existing comparison rules. Legacy
+unbound inputs remain available for descriptive analysis and are not equivalent
+to this verification.
+
+Matching files establish only consistency with the supplied plan and selected
+export. Separate directory paths alone do not establish independent custody,
+observer accuracy, prior approval, disjoint actual cases or merchant participation.
+The external reviewer must establish those facts and review any discrepancy;
+no local command evaluates a release or commercial decision.
+
+Private operator evidence, recovery-generation selection and alert receiver
+binding inputs now share bounded descriptor reads that reject final-file links,
+private parent aliases, additional hardlinks and name or directory substitution
+during parsing. This is a local consistency check in trusted directories, not
+proof of independent ownership or remote immutability.
+
+
+### Arrival fidelity of representative synthetic exercises
+
+Scheduled-workload results distinguish executor task starts from actual HTTP
+invocations. For simultaneous replay, the earliest of the two actual HTTP
+invocations is attributed to the logical arrival; both response latencies retain
+their existing checks. Task-start observations remain available to diagnose
+harness overhead. The custom-plan option
+`--max-arrival-start-delay-seconds SECONDS` checks the largest actual request
+start delay against a separately agreed fidelity bound before the command can
+succeed. The check uses the unrounded measured delay; displayed values may be
+rounded. No new default is imposed on the fixed CI profiles and none of the
+original queue, acknowledgment, drain or mock-action gates change. A supplied
+bound does not establish that a fixture represents real merchant traffic.
+
+
+For a finalized operator-evidence evaluation, include
+`--require-finalized-operator-evidence` with both independently selected plan
+and export digest files. This mode rejects synthetic scope and unbound or
+unsealed input before releasing a report, and returns nonzero for incomplete
+or noncomparable observations. A valid report still does not establish
+merchant participation, independent ownership, accuracy, approved target or
+release authorization. Privacy suppression remains controlling, including
+suppressed error cells; obtain any necessary error review through the
+approved private process. Legacy descriptive analysis remains available.
+
+The observer now checks the selected plan and durable recording marker again
+after the interactive timing session, before saving its completed case.
+A changed plan or capture cannot silently finalize that observation; inspect
+the private state, preserve the original recording marker and mark the
+interrupted case missing using the originally selected plan. The seal checks
+the validated export against the exact canonical finalized capture, avoiding
+type-coercing equality. Do not repair or re-time a missing observation to
+obtain a complete report.
+
+When a stale support form conflicts with an already saved request, review the
+saved case before deliberately preparing a separate draft. Preparation preserves
+valid entered fields and assigns a replay-stable opaque key, but queues nothing.
+Only a subsequent explicit queue submission can create the new inquiry. Include
+this conflict/correction journey in the agreed error rubric and active handling
+observation protocol; do not infer an actual handling-time improvement from CI.
+
+### Selected measurement protocol
+
+For a new bound capture, the approved measurement method and error rubric may
+be selected as one exact, owner-only UTF-8 document (maximum 65,536 bytes).
+Keep the document in a separate approved private directory, with no customer
+or participant identifiers. Initialize with `--bind-plan --protocol-file`
+and the selected file path. Supply `--expected-protocol-file` on plan publication,
+recording, missing observations, export, sealing and evaluation. The capture
+and preregistration bind the exact bytes; changing even a document with the
+same numeric revisions blocks the operation, including finalization of a
+running observation. Resolve an interrupted observation as missing using the
+original approved protocol; never retime it.
+
+For strict finalized evaluation add `--require-selected-protocol` to
+`--require-finalized-operator-evidence` and supply all three independently
+selected files (plan, export digest and protocol). Legacy descriptive captures
+remain readable through the existing modes but cannot satisfy the new selected
+protocol mode. The report discloses only whether the protocol matched, never
+its text or digest. This comparison does not establish independent custody,
+participant uniqueness, actual consent, error assessment quality or an
+approved M9/M12 decision. Actual protocol and scope approval are still required.

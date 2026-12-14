@@ -5,7 +5,9 @@ from math import ceil
 from sqlalchemy import String, case, cast, exists, func, literal, or_, select, union_all
 from sqlalchemy.orm import aliased
 
-from app.models import ActionExecution, Approval, Case, Delivery, ExecutionReconciliation, utcnow
+from app.models import ActionExecution, Approval, Case, Delivery, utcnow
+from app.reconciliation_guard import confirmed_reconciliation, inconsistent_confirmation
+from app.store_scope import approval_scope_blocked, case_scope_condition, stored_order_scope_blocked
 
 RECOVERY_CATEGORIES = (
     "pending",
@@ -27,7 +29,7 @@ RECOVERY_PRIORITY = {
 }
 
 
-def _approval_category(now, prior_terminal, inconsistent, started):
+def _approval_category(now, prior_terminal, inconsistent, started, scope_blocked):
     return case(
         (inconsistent, "blocked"),
         (started, "uncertain"),
@@ -39,6 +41,7 @@ def _approval_category(now, prior_terminal, inconsistent, started):
             "blocked",
         ),
         (prior_terminal, "blocked"),
+        (scope_blocked, "blocked"),
         (Approval.status == "pending", "pending"),
         (Approval.execution_status == "exhausted", "exhausted"),
         (Approval.execution_status == "evidence_changed", "stale"),
@@ -47,8 +50,9 @@ def _approval_category(now, prior_terminal, inconsistent, started):
     )
 
 
-def _work_category(model, now):
+def _work_category(model, now, scope_blocked):
     return case(
+        (scope_blocked, "blocked"),
         (model.status == "exhausted", "exhausted"),
         (model.next_attempt_at > now, "waiting"),
         else_="eligible",
@@ -62,6 +66,7 @@ def recovery_union(now=None):
     started = own_execution.state == "started"
     inconsistent = or_(
         (Approval.status == "rejected") & own_execution.id.is_not(None),
+        inconsistent_confirmation(own_execution, Approval),
         (Approval.execution_status == "succeeded")
         & or_(
             Approval.status != "approved",
@@ -69,37 +74,27 @@ def recovery_union(now=None):
             own_execution.state != "succeeded",
         ),
     )
-    latest_reconciliation = aliased(ExecutionReconciliation)
-    successor_reconciliation = aliased(ExecutionReconciliation)
-    prior_execution_keys = select(literal("approval:") + cast(prior_revision.id, String)).where(
-        prior_revision.subject_type == Approval.subject_type,
-        prior_revision.subject_id == Approval.subject_id,
-        prior_revision.id != Approval.id,
-    )
-    latest_confirms_nonexecution = exists(
-        select(1)
-        .select_from(latest_reconciliation)
-        .where(
-            latest_reconciliation.action_execution_id == ActionExecution.id,
-            latest_reconciliation.outcome == "confirmed_not_executed",
-            ~exists(
-                select(1)
-                .select_from(successor_reconciliation)
-                .where(
-                    successor_reconciliation.previous_reconciliation_id == latest_reconciliation.id
-                )
-            ),
-        )
-    )
     has_prior_terminal = exists(
         select(1)
         .select_from(ActionExecution)
-        .where(
-            ActionExecution.idempotency_key.in_(prior_execution_keys),
-            ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
-            ~latest_confirms_nonexecution,
+        .join(
+            prior_revision,
+            ActionExecution.idempotency_key
+            == literal("approval:") + cast(prior_revision.id, String),
         )
+        .where(
+            prior_revision.subject_type == Approval.subject_type,
+            prior_revision.subject_id == Approval.subject_id,
+            prior_revision.id != Approval.id,
+            ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
+            ~confirmed_reconciliation(ActionExecution, prior_revision, "reconciled_not_executed"),
+        )
+        .correlate(Approval)
     )
+    approval_blocked = approval_scope_blocked()
+    case_blocked = ~case_scope_condition()
+    delivery_blocked = stored_order_scope_blocked(Delivery)
+    scope_reason = literal("Selected-store scope is unverified or mismatched; preserve the record.")
     approvals = (
         select(
             literal("approval").label("source"),
@@ -133,6 +128,7 @@ def recovery_union(now=None):
                         "A related execution prevents this revision from acting; inspect its record."
                     ),
                 ),
+                (approval_blocked, scope_reason),
                 else_=func.coalesce(
                     Approval.failure_detail, literal("Human decision or action recovery required")
                 ),
@@ -141,9 +137,12 @@ def recovery_union(now=None):
             Approval.attempts.label("attempts"),
             Approval.next_attempt_at.label("next_attempt_at"),
             Approval.created_at.label("occurred_at"),
-            _approval_category(now, has_prior_terminal, inconsistent, started).label("category"),
+            _approval_category(
+                now, has_prior_terminal, inconsistent, started, approval_blocked
+            ).label("category"),
             has_prior_terminal.label("prior_terminal"),
             inconsistent.label("inconsistent"),
+            approval_blocked.label("scope_blocked"),
         )
         .outerjoin(
             own_execution,
@@ -182,40 +181,46 @@ def recovery_union(now=None):
         literal("case").label("source"),
         Case.id.label("record_id"),
         (literal("Support case #") + cast(Case.id, String)).label("label"),
-        func.coalesce(Case.failure_detail, literal("Support triage needs another attempt")).label(
-            "reason"
-        ),
+        case(
+            (case_blocked, scope_reason),
+            else_=func.coalesce(
+                Case.failure_detail, literal("Support triage needs another attempt")
+            ),
+        ).label("reason"),
         Case.status.label("raw_state"),
         Case.attempts.label("attempts"),
         Case.next_attempt_at.label("next_attempt_at"),
         Case.created_at.label("occurred_at"),
-        _work_category(Case, now).label("category"),
+        _work_category(Case, now, case_blocked).label("category"),
         literal(False).label("prior_terminal"),
         literal(False).label("inconsistent"),
+        case_blocked.label("scope_blocked"),
     ).where(
         or_(
             Case.status.in_(["failed", "exhausted"]),
-            (Case.status == "queued") & (Case.attempts > 0),
+            (Case.status == "queued") & or_(Case.attempts > 0, case_blocked),
         )
     )
     deliveries = select(
         literal("delivery").label("source"),
         Delivery.id.label("record_id"),
         (literal("Delivery · ") + Delivery.webhook_id).label("label"),
-        func.coalesce(Delivery.error, literal("Order intake needs another attempt")).label(
-            "reason"
-        ),
+        case(
+            (delivery_blocked, scope_reason),
+            else_=func.coalesce(Delivery.error, literal("Order intake needs another attempt")),
+        ).label("reason"),
         Delivery.status.label("raw_state"),
         Delivery.attempts.label("attempts"),
         Delivery.next_attempt_at.label("next_attempt_at"),
         Delivery.received_at.label("occurred_at"),
-        _work_category(Delivery, now).label("category"),
+        _work_category(Delivery, now, delivery_blocked).label("category"),
         literal(False).label("prior_terminal"),
         literal(False).label("inconsistent"),
+        delivery_blocked.label("scope_blocked"),
     ).where(
         or_(
             Delivery.status.in_(["failed", "exhausted"]),
-            (Delivery.status == "received") & (Delivery.attempts > 0),
+            (Delivery.status == "received") & or_(Delivery.attempts > 0, delivery_blocked),
         )
     )
     return union_all(approvals, cases, deliveries).subquery()
@@ -295,6 +300,8 @@ def recovery_item(row):
             "blocked": (
                 "Investigate conflicting persisted outcome records"
                 if row["inconsistent"]
+                else "Review selected-store evidence with the maintainer; do not retry"
+                if row["scope_blocked"]
                 else "Correct the action contract before reprocessing"
                 if row["raw_state"] == "invalid_action"
                 else "Create a fresh pending approval from current facts"

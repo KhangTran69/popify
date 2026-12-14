@@ -368,3 +368,140 @@ def test_router_unknown_and_method_errors_use_html_for_operator_only(boundary_cl
     assert wrong_method.status_code == 405
     assert wrong_method.headers["allow"] == "POST"
     assert wrong_method.json() == {"detail": "Method Not Allowed"}
+
+
+def test_intake_saturation_preserves_authenticated_worker_admission(monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(settings, "n8n_webhook_secret", "synthetic-worker-secret")
+    responses = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def send(message):
+        responses.append(message)
+
+    async def downstream(scope, receive, send):
+        assert (await receive())["body"] == b"{}"
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    middleware = RequestBodyLimitMiddleware(downstream)
+    scope = {"type": "http", "method": "POST", "path": "/api/n8n/process-next", "headers": []}
+    valid = (b"x-n8n-secret", b"synthetic-worker-secret")
+    ordinary = security.MAX_CONCURRENT_MUTATIONS - security.RESERVED_WORKER_MUTATIONS
+    for _ in range(ordinary):
+        assert middleware._non_worker_slots.acquire(blocking=False)
+        assert middleware._slots.acquire(blocking=False)
+    try:
+        for headers in ([], [valid, valid], [(b"x-n8n-secret", b"wrong")]):
+            responses.clear()
+            asyncio.run(middleware({**scope, "headers": headers}, receive, send))
+            assert responses[0]["status"] == 503
+        responses.clear()
+        asyncio.run(middleware({**scope, "headers": [valid]}, receive, send))
+        assert responses[0]["status"] == 204
+        responses.clear()
+        asyncio.run(
+            middleware({**scope, "path": "/api/support", "headers": [valid]}, receive, send)
+        )
+        assert responses[0]["status"] == 503
+        for _ in range(security.RESERVED_WORKER_MUTATIONS):
+            assert middleware._slots.acquire(blocking=False)
+        try:
+            responses.clear()
+            asyncio.run(middleware({**scope, "headers": [valid]}, receive, send))
+            assert responses[0]["status"] == 503
+        finally:
+            for _ in range(security.RESERVED_WORKER_MUTATIONS):
+                middleware._slots.release()
+    finally:
+        for _ in range(ordinary):
+            middleware._slots.release()
+            middleware._non_worker_slots.release()
+    responses.clear()
+    asyncio.run(middleware({**scope, "path": "/api/support"}, receive, send))
+    assert responses[0]["status"] == 204
+
+
+def test_concurrent_admission_reserves_each_worker_class_and_recovers(monkeypatch):
+    from app import security
+
+    monkeypatch.setattr(settings, "n8n_webhook_secret", "synthetic-worker-secret")
+    paths = {
+        "orders": "/api/n8n/process-next",
+        "support": "/api/n8n/triage-next",
+        "approvals": "/api/n8n/delayed-exceptions",
+    }
+    valid = (b"x-n8n-secret", b"synthetic-worker-secret")
+
+    async def scenario():
+        entered = asyncio.Queue()
+        release = asyncio.Event()
+
+        async def downstream(scope, receive, send):
+            assert (await receive())["body"] == b"{}"
+            await entered.put(scope["path"])
+            await release.wait()
+            await send({"type": "http.response.start", "status": 204, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+
+        middleware = RequestBodyLimitMiddleware(downstream)
+
+        async def request(path, headers=()):
+            messages = []
+
+            async def receive():
+                return {"type": "http.request", "body": b"{}", "more_body": False}
+
+            async def send(message):
+                messages.append(message)
+
+            scope = {"type": "http", "method": "POST", "path": path, "headers": list(headers)}
+            await middleware(scope, receive, send)
+            return messages[0]["status"]
+
+        intake = [
+            asyncio.create_task(request("/webhooks/shopify/orders"))
+            for _ in range(security.MAX_CONCURRENT_MUTATIONS - security.RESERVED_WORKER_MUTATIONS)
+        ]
+        tasks = list(intake)
+        try:
+            for _ in intake:
+                assert await entered.get() == "/webhooks/shopify/orders"
+            for _ in range(2):
+                tasks.append(asyncio.create_task(request(paths["orders"], [valid])))
+                assert await entered.get() == paths["orders"]
+            assert await request(paths["orders"], [valid]) == 503
+            assert await request("/api/n8n/unknown", [valid]) == 503
+            assert await request(paths["support"], [valid, valid]) == 503
+            for kind in ("support", "approvals"):
+                tasks.append(asyncio.create_task(request(paths[kind], [valid])))
+                assert await entered.get() == paths[kind]
+            assert len(tasks) == security.MAX_CONCURRENT_MUTATIONS
+            from app.metrics import render
+
+            metrics = render()
+            assert 'popify_mutation_admission_active{kind="ordinary"} 60' in metrics
+            assert 'popify_mutation_admission_active{kind="orders"} 2' in metrics
+            assert 'popify_mutation_admission_active{kind="support"} 1' in metrics
+            assert 'popify_mutation_admission_active{kind="approvals"} 1' in metrics
+            assert await request(paths["approvals"], [valid]) == 503
+            tasks[-1].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tasks[-1]
+            replacement = asyncio.create_task(request(paths["approvals"], [valid]))
+            tasks[-1] = replacement
+            assert await entered.get() == paths["approvals"]
+            release.set()
+            assert await asyncio.gather(*tasks) == [204] * security.MAX_CONCURRENT_MUTATIONS
+            assert await request("/api/support") == 204
+            assert await request(paths["orders"], [valid]) == 204
+            for kind in ("ordinary", *security.WORKER_CLASSES):
+                assert f'popify_mutation_admission_active{{kind="{kind}"}} 0' in render()
+        finally:
+            release.set()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))

@@ -249,9 +249,56 @@ options = {"maximum_rehearsal_age": 3600, "require_distinct_device": False,
 healthy = publish(root / "health.json", primary, secondary, digest, evidence, **options)
 assert (healthy["integrity"], healthy["redundancy"], healthy["rehearsal"]) == ("verified", "verified", "passed")
 assert healthy["rehearsal_scope"] == "synthetic"
+# A second name for mutable status cannot become an independent recovery claim.
+import os
+from scripts.recovery_health import read_status
+health = root / "health.json"
+alias = root / "health-alias.json"
+os.link(health, alias)
+assert read_status(health, healthy["checked_at_epoch"], 60) is None
+try:
+    publish(health, primary, secondary, digest, evidence, **options)
+except ValueError:
+    pass
+else:
+    raise AssertionError("Aliased recovery health was overwritten")
+assert health.samefile(alias)
+alias.unlink()
+assert read_status(health, healthy["checked_at_epoch"], 60)["integrity"] == "verified"
+print("PASS: actual recovery receipt rejected while multiply linked; preserved original")
+from scripts.recovery_binding import publish_expected
+key = root / "synthetic-binding-key"
+key.write_bytes(b"x" * 32)
+key.chmod(0o600)
+expected = root / "expected-generation"
+wrong = root / "different-generation"
+publish_expected(expected, key, "postgres", digest)
+publish_expected(wrong, key, "stack", digest)
+assert read_status(health, healthy["checked_at_epoch"], 3600, expected_binding_file=expected) is None
+bound = publish(health, primary, secondary, digest, evidence, binding_key_file=key, **options)
+assert bound["version"] == 6
+assert read_status(health, bound["checked_at_epoch"], 3600, expected_binding_file=wrong) is None
+assert read_status(health, bound["checked_at_epoch"], 3600, expected_binding_file=expected)["integrity"] == "verified"
+assert read_status(health, bound["checked_at_epoch"], 3600) is None
+expiry = bound["rehearsal_valid_until_epoch"]
+assert read_status(health, expiry, 3600, expected_binding_file=expected)["rehearsal"] == "passed"
+expired = read_status(health, expiry + 1, 3601, expected_binding_file=expected)
+assert expired["rehearsal"] == "unavailable" and expired["integrity"] == "verified"
+print("PASS: actual catalog-bound rehearsal expires independently of receipt freshness")
+print("PASS: actual recovery generation bound to independently selected expectation")
 secondary.rename(secondary.with_name("temporarily-unavailable"))
-degraded = publish(root / "health.json", primary, secondary, digest, evidence, **options)
+before = health.read_bytes()
+try:
+    publish(health, primary, secondary, digest, evidence, **options)
+except ValueError as exc:
+    assert "cannot be downgraded" in str(exc)
+else:
+    raise AssertionError("Bound recovery receipt was downgraded")
+assert health.read_bytes() == before
+degraded = publish(health, primary, secondary, digest, evidence, binding_key_file=key, **options)
 assert (degraded["integrity"], degraded["redundancy"], degraded["rehearsal"]) == ("verified", "failed", "passed")
+assert read_status(health, degraded["checked_at_epoch"], 60, expected_binding_file=expected)["redundancy"] == "failed"
+assert read_status(health, degraded["checked_at_epoch"], 60) is None
 print("PASS: actual recovery-set health verified against successful rehearsal; lost redundant copy detected")
 PY
 

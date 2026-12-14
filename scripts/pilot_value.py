@@ -8,9 +8,11 @@ import argparse
 import json
 import math
 import sys
+from fractions import Fraction
 from pathlib import Path
 
-from scripts.local_evidence import read_scoped_json
+from scripts.local_evidence import read_bounded, read_scoped_json
+from scripts.pilot_provenance import valid_binding, verify_export, verify_plan, verify_protocol
 
 MAX_INPUT_BYTES = 1_000_000
 COHORT_KEYS = {
@@ -22,7 +24,7 @@ COHORT_KEYS = {
 
 
 def number(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float, Fraction)):
         raise ValueError("Measurements and targets must be numbers.")
     try:
         result = float(value)
@@ -51,6 +53,16 @@ def median(values):
     return lower + (upper - lower) / 2
 
 
+def exact_measurements(values):
+    """Keep decoded decimal values and derived millisecond fractions exact."""
+    measured = []
+    for item in values:
+        if number(item) <= 0:
+            raise ValueError("Active handling durations must be positive.")
+        measured.append(Fraction(str(item)))
+    return measured
+
+
 def summarize_cohort(value):
     if not isinstance(value, dict) or set(value) != COHORT_KEYS:
         raise ValueError("Cohorts must contain only the four documented aggregate fields.")
@@ -65,14 +77,13 @@ def summarize_cohort(value):
         or assessed > total
     ):
         raise ValueError("Cohort counts and measurement coverage are inconsistent.")
-    measured = [number(item) for item in durations]
-    if any(item <= 0 for item in measured):
-        raise ValueError("Active handling durations must be positive.")
+    measured = exact_measurements(durations)
+    exact_middle = median(measured)
     return {
         "total_cases": total,
         "cases_with_measured_time": len(measured),
         "cases_missing_time": total - len(measured),
-        "median_active_handling_seconds": median(measured),
+        "median_active_handling_seconds": float(exact_middle) if exact_middle is not None else None,
         "cases_assessed_for_errors": assessed,
         "cases_missing_error_assessment": total - assessed,
         "cases_with_errors": errors,
@@ -258,7 +269,7 @@ def session_cohort(value):
                 active += end - start
             previous_end = end
         if active:
-            durations.append(active / 1000)
+            durations.append(Fraction(active, 1000))
     return {
         "total_cases": len(cases),
         "active_handling_seconds": durations,
@@ -275,11 +286,19 @@ def summarize_sessions(value):
         <= {
             "scope",
             "sessions",
+            "capture_binding",
+            "protocol_digest",
             "target_percent",
             "minimum_reportable_cases",
         }
     ):
         raise ValueError("Invalid session evidence fields.")
+    if "capture_binding" in value and not valid_binding(value["capture_binding"]):
+        raise ValueError("Invalid capture generation")
+    if "protocol_digest" in value and (
+        "capture_binding" not in value or not valid_binding(value["protocol_digest"])
+    ):
+        raise ValueError("Invalid measurement protocol binding")
     sessions = value["sessions"]
     if not isinstance(sessions, dict) or not sessions or not set(sessions) <= WORK_STRATA:
         raise ValueError("Require fixed, identifier-free work categories.")
@@ -295,7 +314,11 @@ def summarize_sessions(value):
             strata[category][phase] = derived
     report = summarize_stratified(
         {
-            **{key: item for key, item in value.items() if key != "sessions"},
+            **{
+                key: item
+                for key, item in value.items()
+                if key not in ("sessions", "capture_binding", "protocol_digest")
+            },
             "strata": strata,
         }
     )
@@ -349,9 +372,16 @@ def summarize(value):
     suppressed = baseline.get("privacy_suppressed") or observed.get("privacy_suppressed")
     reduction = error_change = meets_target = None
     if complete and not suppressed:
-        baseline_median = baseline["median_active_handling_seconds"]
-        observed_median = observed["median_active_handling_seconds"]
-        reduction = 100 * (1 - observed_median / baseline_median)
+        # Compare exact input medians, rather than their rounded report values.
+        baseline_median = median(exact_measurements(value["baseline"]["active_handling_seconds"]))
+        observed_median = median(exact_measurements(value["observed"]["active_handling_seconds"]))
+        exact_reduction = 100 * (baseline_median - observed_median) / baseline_median
+        try:
+            reduction = float(exact_reduction)
+        except OverflowError:
+            raise ValueError(
+                "The relative comparison is outside the finite measurement range."
+            ) from None
         if not math.isfinite(reduction):
             raise ValueError("The relative comparison is outside the finite measurement range.")
         if (
@@ -360,7 +390,7 @@ def summarize(value):
         ):
             error_change = observed["error_rate_percent"] - baseline["error_rate_percent"]
         if target is not None:
-            meets_target = reduction >= target
+            meets_target = exact_reduction >= Fraction(str(value["target_percent"]))
     return {
         "scope": value["scope"],
         "baseline": baseline,
@@ -410,9 +440,37 @@ def main(argv=None):
     parser.add_argument("input", type=Path, help="Local anonymized aggregate JSON file")
     parser.add_argument("--require-comparable-mix", action="store_true")
     parser.add_argument("--require-session-evidence", action="store_true")
+    parser.add_argument("--expected-plan-file", type=Path)
+    parser.add_argument("--expected-export-digest-file", type=Path)
+    parser.add_argument("--require-finalized-operator-evidence", action="store_true")
+    parser.add_argument("--expected-protocol-file", type=Path)
+    parser.add_argument("--require-selected-protocol", action="store_true")
     args = parser.parse_args(argv)
     try:
-        evidence = read_scoped_json(args.input, MAX_INPUT_BYTES, parse_evidence)
+        if args.require_finalized_operator_evidence and not (
+            args.expected_plan_file and args.expected_export_digest_file
+        ):
+            raise ValueError(
+                "Finalized operator evidence requires both independently selected files"
+            )
+        if args.require_selected_protocol and not (
+            args.require_finalized_operator_evidence and args.expected_protocol_file
+        ):
+            raise ValueError("Selected protocol acceptance requires finalized operator evidence")
+        if args.expected_protocol_file and not args.expected_plan_file:
+            raise ValueError("A selected protocol requires the independently selected plan")
+        if args.expected_export_digest_file and not args.expected_plan_file:
+            raise ValueError("An export digest requires its selected plan")
+
+        def parse_bound(raw):
+            if args.expected_export_digest_file:
+                verify_export(raw, args.expected_export_digest_file, parse_evidence)
+            return parse_evidence(raw)
+
+        if args.expected_plan_file:
+            evidence = read_bounded(args.input, MAX_INPUT_BYTES, parse_bound, private=True)
+        else:
+            evidence = read_scoped_json(args.input, MAX_INPUT_BYTES, parse_evidence)
         if args.require_comparable_mix and (
             not isinstance(evidence, dict) or not {"strata", "sessions"}.intersection(evidence)
         ):
@@ -421,7 +479,28 @@ def main(argv=None):
             not isinstance(evidence, dict) or "sessions" not in evidence
         ):
             raise ValueError("Relative interval observations are required")
+        if args.require_finalized_operator_evidence and (
+            not isinstance(evidence, dict)
+            or evidence.get("scope") != "operator_supplied"
+            or "sessions" not in evidence
+            or "capture_binding" not in evidence
+        ):
+            raise ValueError("Finalized operator session evidence is required")
         report = summarize(evidence)
+        if ("protocol_digest" in evidence or args.expected_protocol_file) and verify_protocol(
+            evidence, args.expected_protocol_file
+        ):
+            report["protocol_binding_status"] = "matched"
+        if args.require_selected_protocol and report.get("protocol_binding_status") != "matched":
+            raise ValueError("Selected protocol evidence is required")
+        if "capture_binding" in evidence and not args.expected_plan_file:
+            raise ValueError("Bound session evidence requires its independently selected plan")
+        if args.expected_plan_file:
+            verify_plan(evidence, args.expected_plan_file, parse_evidence)
+            report["plan_binding_status"] = "matched"
+            report["export_binding_status"] = (
+                "matched" if args.expected_export_digest_file else "not_checked"
+            )
         encoded = json.dumps(report, allow_nan=False, indent=2, sort_keys=True)
     except OSError:
         print("Could not read the evidence file.", file=sys.stderr)
@@ -434,12 +513,16 @@ def main(argv=None):
         )
         return 2
     print(encoded)
-    requires_comparable = args.require_comparable_mix or args.require_session_evidence
+    requires_comparable = (
+        args.require_comparable_mix or args.require_session_evidence or args.expected_plan_file
+    )
     comparable = (
         report.get("work_mix_status") == "matched"
         and report.get("measurement_protocol_status", "matched") == "matched"
     )
     if requires_comparable and not comparable:
+        return 2
+    if args.require_finalized_operator_evidence and report["comparison"]["status"] != "complete":
         return 2
     return 0
 

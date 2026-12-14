@@ -16,6 +16,7 @@ from app.models import (
     Order,
     utcnow,
 )
+from app.reconciliation_guard import confirmed_reconciliation
 from app.record_journey import subject_audit_scope
 from app.services import (
     audit,
@@ -406,7 +407,7 @@ def confirmed_nonexecution_provenance(db, approval):
             Approval.subject_type == approval.subject_type,
             Approval.subject_id == approval.subject_id,
             Approval.id < approval.id,
-            ActionExecution.state == "ambiguous",
+            confirmed_reconciliation(ActionExecution, Approval, "reconciled_not_executed"),
             ExecutionReconciliation.outcome == "confirmed_not_executed",
         )
         .order_by(Approval.id.desc())

@@ -3,11 +3,14 @@
 from math import ceil
 from typing import Any, cast
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import String, case, func, literal, or_, select
+from sqlalchemy import cast as sql_cast
 
 from app.config import settings
-from app.models import ActionExecution, Approval, Audit, Case, Delivery, utcnow
+from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
+from app.reconciliation_guard import inconsistent_confirmation
 from app.services import as_utc
+from app.store_scope import case_scope_condition
 
 QUEUE_AGE_SECONDS = 120
 WORKER_STALE_SECONDS = 180
@@ -57,6 +60,10 @@ def workflow_activity(db):
                 "success": success,
                 "failure": failure,
                 "recent": recent,
+                "success_timestamp_valid": bool(success and as_utc(success.created_at) <= now),
+                "invalid_timestamps": sum(
+                    as_utc(row.created_at) > now for row in (success, failure, poll) if row
+                ),
             }
         )
     return result
@@ -145,13 +152,30 @@ def queue_summary(db):
         )
         or 0
     )
-    pending_count, oldest_pending = db.execute(
-        select(func.count(), func.min(Approval.created_at)).where(
-            Approval.status == "pending", Approval.replacement_approval_id.is_(None)
+    result["inconsistent_reconciliations"] = (
+        db.scalar(
+            select(func.count())
+            .select_from(Approval)
+            .outerjoin(
+                ActionExecution,
+                ActionExecution.idempotency_key
+                == literal("approval:") + sql_cast(Approval.id, String),
+            )
+            .where(inconsistent_confirmation(ActionExecution, Approval))
         )
+        or 0
+    )
+    invalid_review_time = or_(Approval.created_at.is_(None), Approval.created_at > now)
+    pending_count, oldest_pending, invalid_pending = db.execute(
+        select(
+            func.count(),
+            func.min(Approval.created_at).filter(~invalid_review_time),
+            func.count().filter(invalid_review_time),
+        ).where(Approval.status == "pending", Approval.replacement_approval_id.is_(None))
     ).one()
     result["pending_review"] = {
         "count": pending_count,
+        "invalid_timestamps": invalid_pending,
         "oldest_seconds": max(0, int((now - as_utc(oldest_pending)).total_seconds()))
         if oldest_pending
         else None,
@@ -168,6 +192,28 @@ def operational_snapshot(db, *, preview=False):
     def alert(code, severity, message, action):
         alerts.append({"code": code, "severity": severity, "message": message, "action": action})
 
+    support_scope_conflict = (
+        db.scalar(select(Case.id).where(~case_scope_condition()).limit(1)) is not None
+    )
+    if settings.shopify_store_domain:
+        outside_scope = any(
+            db.scalar(
+                select(model.id).where(model.shop_domain != settings.shopify_store_domain).limit(1)
+            )
+            is not None
+            for model in (Order, Delivery)
+        )
+    else:
+        outside_scope = False
+        # Removing the configured allowlist is not evidence that a known mismatch resolved.
+        preserve_codes.append("selected_store_scope_conflict")
+    if outside_scope or support_scope_conflict:
+        alert(
+            "selected_store_scope_conflict",
+            "critical",
+            "Saved order, receipt or inquiry has conflicting or missing selected-store evidence.",
+            "Preserve the original records; review the selected store and data scope before processing.",
+        )
     for item in workflow_activity(db):
         last = item["last"]
         state = (
@@ -202,6 +248,11 @@ def operational_snapshot(db, *, preview=False):
                 "last_failure_reason": last_failure_reason,
             }
         )
+        if state in ("stale", "disabled"):
+            # An absent or invalid current poll cannot prove a known failure resolved.
+            preserve_codes.append(f"worker_{item['number']}_failed")
+        if state == "disabled":
+            preserve_codes.append(f"worker_{item['number']}_stale")
         if state in ("stale", "failed"):
             alert(
                 f"worker_{item['number']}_{state}",
@@ -237,6 +288,14 @@ def operational_snapshot(db, *, preview=False):
                 f"{name.title()} has exhausted work.",
                 "Review recorded failures in Recovery before manually retrying.",
             )
+    if queues["pending_review"]["invalid_timestamps"]:
+        alert(
+            "human_review_invalid_timestamps",
+            "warning",
+            "Pending human decisions have missing or future timestamps.",
+            "Inspect saved review evidence and clocks; do not bypass review.",
+        )
+        preserve_codes.append("human_review_overdue")
     if (
         queues["pending_review"]["oldest_seconds"] is not None
         and queues["pending_review"]["oldest_seconds"] >= settings.human_review_alert_seconds
@@ -253,6 +312,13 @@ def operational_snapshot(db, *, preview=False):
             "critical",
             "A persisted execution has no recorded terminal outcome.",
             "Inspect the original attempt and reconciliation evidence; never redispatch an unknown outcome.",
+        )
+    if queues["inconsistent_reconciliations"]:
+        alert(
+            "reconciliation_integrity_failed",
+            "critical",
+            "Saved reconciliation evidence is missing or inconsistent.",
+            "Preserve the original execution, assertions and audit; escalate to a maintainer.",
         )
     if queues["uncertain_actions"]:
         alert(

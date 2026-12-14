@@ -337,9 +337,9 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
         )
         assert result["delivered"] == 1 and len(requests) == 2
         assert inspect(path, "https", 1005, 60) == {
-            "status": "observed",
+            "status": "unobserved",
             "kind": "https",
-            "age_seconds": 0,
+            "age_seconds": None,
         }
         assert inspect(path, "local", 1005, 60)["status"] == "unobserved"
         assert event["event_id"] not in evidence_path(path).read_text()
@@ -517,3 +517,161 @@ def test_local_receipt_replays_after_interrupted_link_publication(tmp_path):
     assert relay_pending(path, sink, limit=1) == 1
     assert receipt.read_bytes() == temporary.read_bytes() == before
     assert update_outbox(path) == events[1:]
+
+
+@pytest.mark.parametrize("retry_enabled", [False, True])
+def test_receipt_cannot_acknowledge_changed_event_content(tmp_path, retry_enabled):
+    from scripts.check_operations import atomic_write, locked_state
+    from scripts.relay_alerts import relay_with_retry
+
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+    sink = LocalReceiptSink(receipts)
+
+    def accepted_then_changed(event):
+        sink(event)
+        with locked_state(path) as (target, data):
+            data["pending"][0]["action"] = "Different saved action"
+            atomic_write(target, data)
+
+    with pytest.raises(ValueError, match="changed before acknowledgement"):
+        if retry_enabled:
+            relay_with_retry(path, accepted_then_changed, now=lambda: 1000)
+        else:
+            relay_pending(path, accepted_then_changed)
+    saved = update_outbox(path)
+    assert saved[0] == {**events[0], "action": "Different saved action"}
+    assert saved[1:] == events[1:]
+    receipt = receipts / (events[0]["event_id"] + ".json")
+    assert json.loads(receipt.read_text()) == events[0]
+    if retry_enabled:
+        with pytest.raises(ValueError, match="no longer matches durable retry"):
+            relay_with_retry(path, lambda event: pytest.fail("must not resend"), now=lambda: 1005)
+    assert update_outbox(path) == saved
+
+
+def test_legacy_retry_state_can_resume_and_upgrade_without_changing_event(tmp_path):
+    from scripts.check_operations import atomic_write
+    from scripts.relay_alerts import TemporaryDeliveryError, event_digest, relay_with_retry
+
+    path = tmp_path / "outbox.json"
+    event = sample_outbox(path)[0]
+    retry_path = path.with_name(path.name + ".retry.json")
+    atomic_write(
+        retry_path,
+        {
+            "version": 1,
+            "event_id": event["event_id"],
+            "attempts": 1,
+            "next_attempt_epoch": 1005,
+            "reason": "temporary",
+        },
+    )
+
+    def unavailable(_event):
+        raise TemporaryDeliveryError("synthetic")
+
+    assert relay_with_retry(path, unavailable, now=lambda: 1005)["attempts"] == 2
+    retry = json.loads(retry_path.read_text())
+    assert retry["version"] == 2 and retry["event_sha256"] == event_digest(event)
+    assert update_outbox(path)[0] == event
+
+
+def test_bound_outbox_rejects_receiver_switch_and_downgrade_after_interruption(
+    tmp_path, monkeypatch
+):
+    from scripts import relay_alerts as relay
+
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+    key = b"k" * 32
+    original = relay.HTTPSReceiptSink("https://receiver.example.test/alerts", "synthetic-token-123")
+    different = relay.HTTPSReceiptSink("https://other.example.test/alerts", "synthetic-token-123")
+    sent = []
+
+    def deliver(sink, event):
+        sent.append((sink.host, event["event_id"]))
+        if len(sent) == 1:
+            raise RuntimeError("Synthetic interruption after acceptance")
+
+    monkeypatch.setattr(relay.HTTPSReceiptSink, "__call__", deliver)
+    options = {"record_delivery_evidence": True, "delivery_binding_key": key}
+    with pytest.raises(RuntimeError, match="interruption"):
+        relay.relay_with_retry(path, original, now=lambda: 1000, **options)
+    for sink, configuration in ((different, options), (original, {})):
+        with pytest.raises(ValueError, match="durable selection"):
+            relay.relay_with_retry(path, sink, now=lambda: 1005, **configuration)
+    with pytest.raises(ValueError, match="durable selection"):
+        relay.relay_pending(path, lambda event: pytest.fail("Must not send"))
+    from scripts.delivery_evidence import selection_path
+
+    selection = selection_path(path)
+    saved_selection = selection.read_bytes()
+    selection.unlink()
+    with pytest.raises(ValueError, match="retry evidence"):
+        relay.relay_with_retry(path, original, now=lambda: 1005)
+    with pytest.raises(ValueError, match="retry evidence"):
+        relay.relay_pending(path, lambda event: pytest.fail("Must not send"))
+    # A missing selection cannot be silently repaired even with the same key.
+    with pytest.raises(ValueError, match="unresolved legacy delivery"):
+        relay.relay_with_retry(path, original, now=lambda: 1005, **options)
+    selection.write_bytes(saved_selection)
+    selection.chmod(0o600)
+    assert sent == [(original.host, events[0]["event_id"])]
+    assert update_outbox(path) == events
+    assert relay.relay_with_retry(path, original, now=lambda: 1005, **options)["delivered"] == 2
+    assert sent[1:] == [(original.host, event["event_id"]) for event in events]
+    with pytest.raises(ValueError, match="bound receipt"):
+        relay.relay_with_retry(path, different, now=lambda: 1006, **options)
+
+
+def test_cannot_assign_unresolved_legacy_retry_to_selected_receiver(tmp_path):
+    from scripts import relay_alerts as relay
+
+    path = tmp_path / "outbox.json"
+    events = sample_outbox(path)
+
+    def unavailable(event):
+        raise relay.TemporaryDeliveryError("Synthetic legacy failure")
+
+    assert (
+        relay.relay_with_retry(path, unavailable, now=lambda: 1000)["status"] == "temporary_failure"
+    )
+    sink = relay.HTTPSReceiptSink("https://receiver.example.test/alerts", "synthetic-token-123")
+    with pytest.raises(ValueError, match="unresolved legacy delivery"):
+        relay.relay_with_retry(
+            path,
+            sink,
+            now=lambda: 1005,
+            record_delivery_evidence=True,
+            delivery_binding_key=b"k" * 32,
+        )
+    assert update_outbox(path) == events
+
+
+def test_manual_ack_cannot_bypass_selected_receiver(tmp_path, capsys):
+    from scripts.check_operations import main
+    from scripts.delivery_evidence import enforce_selection
+
+    outbox = tmp_path / "outbox.json"
+    event = update_outbox(
+        outbox,
+        {
+            "status": "attention",
+            "alerts": [
+                {
+                    "code": "orders_overdue",
+                    "severity": "warning",
+                    "message": "Synthetic queue delay.",
+                    "action": "Inspect the queue.",
+                }
+            ],
+        },
+    )[0]
+    enforce_selection(outbox, "a" * 64, initialize=True)
+    before = outbox.read_bytes()
+    assert main(["--outbox-file", str(outbox), "--ack-event", event["event_id"]]) == 2
+    assert outbox.read_bytes() == before
+    assert json.loads(capsys.readouterr().out)["status"] == "unavailable"

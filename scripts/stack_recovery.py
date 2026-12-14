@@ -29,6 +29,7 @@ from scripts.recovery_chain import (
     write_private,
 )
 from scripts.recovery_health import check_key_usability
+from scripts.recovery_recipient import decrypt_for_recipient
 
 LIMIT = 8192
 
@@ -145,24 +146,7 @@ def verify_stack_keys(root, digest, keyring, *, budget_seconds=900):
     for name in ("n8n", "configuration"):
         with private_reader(root / name / "rotated.gpg") as (source, identity):
             verify_ciphertext_stream(source, identity, before[name], deadline=deadline)
-            subprocess.run(
-                [
-                    "gpg",
-                    "--homedir",
-                    str(keyring),
-                    "--batch",
-                    "--no-tty",
-                    "--pinentry-mode",
-                    "error",
-                    "--no-auto-key-retrieve",
-                    "--decrypt",
-                ],
-                stdin=source,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=True,
-                timeout=remaining(),
-            )
+            decrypt_for_recipient(source, keyring, before["recipient"], timeout=remaining())
             if fingerprint(os.fstat(source.fileno())) != fingerprint(identity):
                 raise ValueError("Full-stack ciphertext changed during key verification")
     if verify_stack(root, digest) != before:

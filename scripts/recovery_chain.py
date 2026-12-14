@@ -29,6 +29,7 @@ from scripts.archive_custody import (
     verify,
 )
 from scripts.archive_lifecycle import custody_lock
+from scripts.local_evidence import read_bounded
 from scripts.wal_archive import inspect_entry, restore
 
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -88,7 +89,19 @@ def unique_json(raw):
     return json.loads(raw, object_pairs_hook=pairs, parse_constant=invalid)
 
 
-def load_private(path, limit, *, expected_sha256=None):
+def load_private(path, limit, *, expected_sha256=None, single_link=False):
+    def parse(raw):
+        if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise ValueError("Recovery metadata differs from independent digest")
+        try:
+            return validate_json_depth(unique_json(raw))
+        except RecursionError:
+            raise ValueError("Recovery metadata nesting exceeds parser limit") from None
+
+    if single_link:
+        # Mutable health/witness inputs must still name the parsed file after
+        # validation; the descriptor alone does not establish current custody.
+        return read_bounded(path, limit, parse, private=True)
     with private_reader(path) as (source, before):
         if before.st_size > limit:
             raise ValueError("Recovery metadata exceeds size bound")
@@ -97,12 +110,7 @@ def load_private(path, limit, *, expected_sha256=None):
             before
         ):
             raise ValueError("Recovery metadata changed")
-    if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
-        raise ValueError("Recovery metadata differs from independent digest")
-    try:
-        return validate_json_depth(unique_json(raw))
-    except RecursionError:
-        raise ValueError("Recovery metadata nesting exceeds parser limit") from None
+    return parse(raw)
 
 
 def lsn_value(value):

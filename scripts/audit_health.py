@@ -40,7 +40,7 @@ def publish(path, check, *, now=None, require_anchor=False):
     private_dir(path.parent)
     with custody_lock(path.parent):
         previous = (
-            validate_receipt(load_private(path, LIMIT))
+            validate_receipt(load_private(path, LIMIT, single_link=True))
             if path.exists() or path.is_symlink()
             else None
         )
@@ -68,7 +68,7 @@ def read_status(path, now, maximum_age):
     try:
         path = Path(path)
         private_dir(path.parent)
-        receipt = validate_receipt(load_private(path, LIMIT))
+        receipt = validate_receipt(load_private(path, LIMIT, single_link=True))
         age = now - receipt["checked_at_epoch"]
         if not 0 <= age <= maximum_age:
             raise ValueError("Audit health receipt is stale")

@@ -6,6 +6,7 @@ No external receiver is contacted unless explicitly configured and confirmed.
 
 import argparse
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -29,7 +30,13 @@ from scripts.check_operations import (
     strict_json_loads,
     update_outbox,
 )
-from scripts.delivery_evidence import https_endpoint, read_binding_key, receiver_binding
+from scripts.delivery_evidence import (
+    enforce_selection,
+    https_endpoint,
+    read_binding_key,
+    receiver_binding,
+    valid_binding,
+)
 from scripts.delivery_evidence import record as record_delivery
 
 
@@ -59,9 +66,13 @@ REMOTE_SEVERITIES = {
         for state in ("overdue", "exhausted", "invalid_timestamps")
     },
     "human_review_overdue": "warning",
+    "human_review_invalid_timestamps": "warning",
     "started_execution_unresolved": "critical",
     "uncertain_actions": "critical",
+    "reconciliation_integrity_failed": "critical",
     "database_unavailable": "critical",
+    "selected_store_scope_conflict": "critical",
+    "scheduler_watchdog_unavailable": "critical",
     "runtime_grants_unverified": "critical",
     "wal_archive_unavailable": "critical",
     "wal_archive_failed": "critical",
@@ -281,16 +292,47 @@ class LocalReceiptSink:
                 os.unlink(temp)
 
 
+def current_head_matches(pending, event):
+    if not pending or pending[0]["event_id"] != event["event_id"]:
+        return False
+    if pending[0] != event:
+        raise ValueError("Pending alert content changed before delivery")
+    return True
+
+
+def event_digest(event):
+    return hashlib.sha256(event_bytes(event)).hexdigest()
+
+
+def retry_matches_event(retry, event):
+    return retry.get("event_sha256") in (None, event_digest(event))
+
+
+def require_retry_receiver(retry, event, binding):
+    if (
+        retry.get("event_id") == event["event_id"]
+        and retry.get("version") == 3
+        and (binding is None or not hmac.compare_digest(retry["receiver_binding"], binding))
+    ):
+        raise ValueError("Receiver differs from durable selection in retry evidence")
+
+
 def relay_pending(outbox, sink, *, limit=100):
     if not 1 <= limit <= 500:
         raise ValueError("Invalid relay limit")
     path = Path(outbox)
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        enforce_selection(path, None)
         events = update_outbox(path)
+        if events:
+            with locked_state(path.with_name(path.name + ".retry.json")) as (_, previous):
+                require_retry_receiver(retry_record(previous), events[0], None)
         delivered = 0
         for event in events[:limit]:
-            sink(event)
-            update_outbox(path, acknowledge=event["event_id"])
+            if not current_head_matches(update_outbox(path), event):
+                break
+            sink(event.copy())
+            update_outbox(path, acknowledge=event["event_id"], expected_event=event)
             delivered += 1
         return delivered
 
@@ -305,11 +347,16 @@ def retry_record(previous):
         and previous["version"] == 1
     ):
         return {}
+    fields = {"version", "event_id", "attempts", "next_attempt_epoch", "reason"}
+    if isinstance(previous, dict) and previous.get("version") in (2, 3):
+        fields.add("event_sha256")
+    if isinstance(previous, dict) and previous.get("version") == 3:
+        fields.add("receiver_binding")
     if (
         not isinstance(previous, dict)
-        or set(previous) != {"version", "event_id", "attempts", "next_attempt_epoch", "reason"}
+        or set(previous) != fields
         or type(previous["version"]) is not int
-        or previous["version"] != 1
+        or previous["version"] not in (1, 2, 3)
         or not isinstance(previous["event_id"], str)
         or not re.fullmatch(r"[0-9a-f]{32}", previous["event_id"])
         or type(previous["attempts"]) is not int
@@ -319,7 +366,22 @@ def retry_record(previous):
         or previous["reason"] not in ("in_flight", "temporary", "blocked")
     ):
         raise ValueError("Invalid relay retry state")
+    if previous["version"] in (2, 3) and (
+        not isinstance(previous["event_sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", previous["event_sha256"])
+    ):
+        raise ValueError("Invalid relay retry digest")
+    if previous["version"] == 3 and not valid_binding(previous["receiver_binding"]):
+        raise ValueError("Invalid relay retry receiver binding")
     return previous
+
+
+def write_retry(path, value):
+    """Serialize retry publication with independent watchdog readers."""
+    retry_record(value)
+    with locked_state(path) as (target, previous):
+        retry_record(previous)
+        atomic_write(target, value)
 
 
 def relay_with_retry(
@@ -365,16 +427,26 @@ def relay_with_retry(
         delivered = 0
         status = "clear"
         events = update_outbox(path)
+        if events:
+            require_retry_receiver(retry, events[0], binding)
+        enforce_selection(
+            path,
+            binding,
+            initialize=True,
+            unresolved_retry=bool(events and retry.get("event_id") == events[0]["event_id"]),
+        )
         for event in events[:limit]:
             current = int(clock())
             # A manual receipt acknowledgement can advance the head while
             # the relay is waiting. Re-read before attempting a queued event.
             live = update_outbox(path)
-            if not live or live[0]["event_id"] != event["event_id"]:
+            if not current_head_matches(live, event):
                 status = "pending" if live else "clear"
                 break
             if retry.get("event_id") != event["event_id"]:
                 retry = {}
+            elif not retry_matches_event(retry, event):
+                raise ValueError("Pending alert no longer matches durable retry evidence")
             if retry.get("reason") == "blocked" and not retry_blocked:
                 status = "blocked"
                 break
@@ -384,30 +456,33 @@ def relay_with_retry(
                 # years. Persist a bounded replacement before exiting.
                 if deadline - current > 300:
                     retry["next_attempt_epoch"] = current + 300
-                    atomic_write(retry_path, retry)
+                    write_retry(retry_path, retry)
                 status = "deferred"
                 break
             attempts = min(retry.get("attempts", 0) + 1, 1000000)
             delay = min(300, 5 * 2 ** min(attempts - 1, 6))
             retry = {
-                "version": 1,
+                "version": 2,
                 "event_id": event["event_id"],
+                "event_sha256": event_digest(event),
                 "attempts": attempts,
                 "next_attempt_epoch": current + delay,
                 "reason": "in_flight",
             }
-            atomic_write(retry_path, retry)
+            if binding is not None:
+                retry.update(version=3, receiver_binding=binding)
+            write_retry(retry_path, retry)
             try:
-                sink(event)
+                sink(event.copy())
             except (TemporaryDeliveryError, OSError):
                 retry["reason"] = "temporary"
                 retry["next_attempt_epoch"] = int(clock()) + delay
-                atomic_write(retry_path, retry)
+                write_retry(retry_path, retry)
                 status = "temporary_failure"
                 break
             except (BlockedDeliveryError, ValueError):
                 retry["reason"] = "blocked"
-                atomic_write(retry_path, retry)
+                write_retry(retry_path, retry)
                 status = "blocked"
                 break
             if kind is not None:
@@ -417,16 +492,16 @@ def relay_with_retry(
                     record_delivery(path, kind, int(clock()))
                 else:
                     record_delivery(path, kind, int(clock()), binding=binding)
-            update_outbox(path, acknowledge=event["event_id"])
+            update_outbox(path, acknowledge=event["event_id"], expected_event=event)
             delivered += 1
             retry = {}
-            atomic_write(retry_path, {"version": 1})
+            write_retry(retry_path, {"version": 1})
         remaining = update_outbox(path)
         # A manual acknowledgement may have advanced the head. Never report
         # obsolete retry metadata for the new event.
         if not remaining or retry.get("event_id") != remaining[0]["event_id"]:
             if retry:
-                atomic_write(retry_path, {"version": 1})
+                write_retry(retry_path, {"version": 1})
             retry = {}
             status = "pending" if remaining else "clear"
         elif status == "clear":

@@ -245,3 +245,134 @@ def test_invalid_pending_timestamps_do_not_mask_valid_waits_or_resolve_alerts():
         _, events = alert_transitions(state, corrected, 201, 900)
         assert {"code": "actions_overdue", "transition": "resolved"} in events
     engine.dispose()
+
+
+def test_review_timing_integrity_preserves_overdue_incident_and_exposes_aggregate(monkeypatch):
+    from app.config import settings
+    from app.observability import render_metrics
+    from scripts.check_operations import alert_transitions
+    from scripts.relay_alerts import remote_event_bytes
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    now = utcnow()
+    monkeypatch.setattr(settings, "human_review_alert_seconds", 60)
+    with Session(engine) as db:
+        future = Approval(
+            kind="support",
+            subject_type="case",
+            subject_id=1,
+            proposed_action="send_reply",
+            status="pending",
+            created_at=now + timedelta(hours=1),
+        )
+        overdue = Approval(
+            kind="support",
+            subject_type="case",
+            subject_id=2,
+            proposed_action="send_reply",
+            status="pending",
+            created_at=now - timedelta(seconds=90),
+        )
+        db.add_all([future, overdue])
+        db.commit()
+        snapshot = operational_snapshot(db)
+        review = snapshot["queues"]["pending_review"]
+        assert review["count"] == 2 and review["invalid_timestamps"] == 1
+        assert review["oldest_seconds"] >= 90
+        state, events = alert_transitions({}, snapshot, 100, 900)
+        assert "human_review_overdue" in state
+        for event in events:
+            remote_event_bytes({**event, "event_id": "a" * 32, "observed_at_epoch": 100})
+        metrics = render_metrics(db)
+        assert "popify_human_review_invalid_timestamp_items 1.0" in metrics
+        assert "popify_human_review_overdue 1.0" in metrics
+        overdue.status = "rejected"
+        db.commit()
+        snapshot = operational_snapshot(db)
+        assert snapshot["queues"]["pending_review"]["oldest_seconds"] is None
+        state, events = alert_transitions(state, snapshot, 101, 900)
+        assert "human_review_overdue" in state
+        assert not any(e["code"] == "human_review_overdue" for e in events)
+        future.created_at = now
+        db.commit()
+        snapshot = operational_snapshot(db)
+        _, events = alert_transitions(state, snapshot, 102, 900)
+        assert {"code": "human_review_overdue", "transition": "resolved"} in events
+        assert {"code": "human_review_invalid_timestamps", "transition": "resolved"} in events
+        assert "popify_human_review_invalid_timestamp_items 0.0" in render_metrics(db)
+    engine.dispose()
+
+
+def test_stale_worker_cannot_resolve_previous_failure_without_fresh_poll(tmp_path, monkeypatch):
+    from app import operations
+    from scripts import check_operations
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    now = utcnow()
+    monkeypatch.setattr(operations, "utcnow", lambda: now)
+    monkeypatch.setattr(check_operations.time, "time", lambda: now.timestamp())
+    outbox = tmp_path / "outbox"
+
+    with Session(engine) as db:
+        db.add(
+            Audit(
+                entity_type="workflow",
+                entity_id=1,
+                event="work_failed",
+                correlation_id="synthetic",
+                created_at=now,
+            )
+        )
+        db.commit()
+        opened = check_operations.update_outbox(outbox, operational_snapshot(db))
+        assert any(event["code"] == "worker_1_failed" for event in opened)
+        for event in opened:
+            check_operations.update_outbox(outbox, acknowledge=event["event_id"])
+
+        now += timedelta(seconds=operations.WORKER_STALE_SECONDS + 1)
+        stale = operational_snapshot(db)
+        events = check_operations.update_outbox(outbox, stale)
+        assert stale["workers"][0]["state"] == "stale"
+        assert "worker_1_failed" in stale["unconfirmed_alert_codes"]
+        assert not any(
+            event["code"] == "worker_1_failed" and event["transition"] == "resolved"
+            for event in events
+        )
+        assert any(event["code"] == "worker_1_stale" for event in events)
+        for event in events:
+            check_operations.update_outbox(outbox, acknowledge=event["event_id"])
+
+        db.add(
+            Audit(
+                entity_type="workflow",
+                entity_id=1,
+                event="poll_completed",
+                correlation_id="synthetic",
+                created_at=now + timedelta(hours=1),
+            )
+        )
+        db.commit()
+        invalid = operational_snapshot(db)
+        assert invalid["workers"][0]["state"] == "stale"
+        assert not check_operations.update_outbox(outbox, invalid)
+
+        db.add(
+            Audit(
+                entity_type="workflow",
+                entity_id=1,
+                event="poll_completed",
+                correlation_id="synthetic",
+                created_at=now,
+            )
+        )
+        db.commit()
+        recovered = operational_snapshot(db)
+        assert recovered["workers"][0]["state"] == "healthy"
+        events = check_operations.update_outbox(outbox, recovered)
+        assert {event["code"] for event in events if event["transition"] == "resolved"} == {
+            "worker_1_failed",
+            "worker_1_stale",
+        }
+    engine.dispose()

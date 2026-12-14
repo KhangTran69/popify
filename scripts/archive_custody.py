@@ -92,7 +92,23 @@ def fingerprint(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def require_same_file_name(path, before, parent):
+    """Verify the named file and directory still identify the observed descriptor."""
+    try:
+        current = path.lstat()
+        current_parent = path.parent.stat()
+    except FileNotFoundError:
+        raise ValueError("Archive name or directory changed while reading") from None
+    if fingerprint(current) != fingerprint(before) or (
+        current_parent.st_dev,
+        current_parent.st_ino,
+    ) != (parent.st_dev, parent.st_ino):
+        raise ValueError("Archive name or directory changed while reading")
+
+
 def read_digest(path, output=None, *, maximum_bytes=None):
+    path = Path(path)
+    parent = path.parent.stat()
     digest, size = hashlib.sha256(), 0
     with private_reader(path) as (source, before):
         if maximum_bytes is not None and before.st_size > maximum_bytes:
@@ -106,6 +122,7 @@ def read_digest(path, output=None, *, maximum_bytes=None):
                 output.write(data)
         if size != before.st_size or fingerprint(os.fstat(source.fileno())) != fingerprint(before):
             raise ValueError("Archive changed while reading")
+        require_same_file_name(path, before, parent)
     return {"bytes": size, "sha256": digest.hexdigest()}
 
 
@@ -152,12 +169,15 @@ def manifest_path(archive):
 
 
 def read_manifest(archive):
-    with private_reader(manifest_path(archive)) as (source, before):
+    path = manifest_path(archive)
+    parent = path.parent.stat()
+    with private_reader(path) as (source, before):
         if before.st_size > MAX_MANIFEST_BYTES:
             raise ValueError("Invalid archive manifest size")
         data = strict_json(source.read(MAX_MANIFEST_BYTES + 1))
         if fingerprint(os.fstat(source.fileno())) != fingerprint(before):
             raise ValueError("Manifest changed while reading")
+        require_same_file_name(path, before, parent)
     if (
         not isinstance(data, dict)
         or set(data) != {"version", "archive", "bytes", "sha256"}
@@ -175,6 +195,10 @@ def read_manifest(archive):
 
 def verify(archive, expected_sha256=None):
     archive = archive_path(archive)
+    parent = private_dir(archive.parent)
+    receipt_path = manifest_path(archive)
+    receipt_identity = receipt_path.lstat()
+    archive_identity = archive.lstat()
     manifest = read_manifest(archive)
     if expected_sha256 is not None and (
         not DIGEST.fullmatch(expected_sha256) or manifest["sha256"] != expected_sha256
@@ -182,6 +206,9 @@ def verify(archive, expected_sha256=None):
         raise ValueError("Archive differs from independently recorded digest")
     if read_digest(archive) != {"bytes": manifest["bytes"], "sha256": manifest["sha256"]}:
         raise ValueError("Archive integrity mismatch")
+    require_same_file_name(receipt_path, receipt_identity, parent)
+    require_same_file_name(archive, archive_identity, parent)
+    require_same_directory(archive.parent, parent)
     return manifest
 
 

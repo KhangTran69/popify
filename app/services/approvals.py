@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import settings
 from app.models import Approval, Case, Order, utcnow
 from app.services.common import as_utc, audit
+from app.store_scope import case_scope_allowed
 
 
 class ApprovalEvidenceStale(ValueError):
@@ -136,7 +137,7 @@ def current_approval_facts(db, approval):
     facts = approval.supporting_facts or {}
     if approval.subject_type == "case":
         case = db.get(Case, approval.subject_id)
-        if not case:
+        if not case or not case_scope_allowed(db, case.id):
             return None
         order = verified_linked_order(db, case)
         category = case.category
@@ -168,7 +169,9 @@ def current_approval_facts(db, approval):
         }
     if approval.subject_type == "order" and approval.proposed_action == "review_delayed_order":
         order = db.get(Order, approval.subject_id)
-        if not order:
+        if not order or (
+            settings.shopify_store_domain and order.shop_domain != settings.shopify_store_domain
+        ):
             return None
         return {
             "order_number": order.order_number,

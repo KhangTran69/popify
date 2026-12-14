@@ -23,6 +23,7 @@ _lock = threading.Lock()
 _last_notice: dict[str, float] = {}
 _pending: dict[str, tuple[float, object]] = {}
 _in_flight: set[str] = set()
+_trailing: set[str] = set()
 
 for _kind in PATHS:
     for _outcome in ("succeeded", "failed"):
@@ -34,6 +35,7 @@ def reset() -> None:
         _last_notice.clear()
         _pending.clear()
         _in_flight.clear()
+        _trailing.clear()
 
 
 def notify(background: BackgroundTasks, kind: str) -> bool:
@@ -46,7 +48,12 @@ def notify(background: BackgroundTasks, kind: str) -> bool:
     with _lock:
         last = _last_notice.get(kind)
         pending = _pending.get(kind)
-        if kind in _in_flight or (last is not None and now - last < MIN_INTERVAL_SECONDS):
+        if kind in _in_flight:
+            # A durable enqueue during a notice may not be seen by its worker.
+            # Retain one bounded trailing hint, not one task per arrival.
+            _trailing.add(kind)
+            return False
+        if last is not None and now - last < MIN_INTERVAL_SECONDS:
             return False
         if pending is not None and now - pending[0] < PENDING_LEASE_SECONDS:
             return False
@@ -64,10 +71,24 @@ async def _deliver(kind: str, token: object) -> None:
             return
         del _pending[kind]
         _in_flight.add(kind)
+        _last_notice[kind] = time.monotonic()
     try:
         await _post(kind)
+        with _lock:
+            trailing = kind in _trailing
+            _trailing.discard(kind)
+            delay = max(0.0, MIN_INTERVAL_SECONDS - (time.monotonic() - _last_notice[kind]))
+        if trailing:
+            if delay:
+                await asyncio.sleep(delay)
+            with _lock:
+                _last_notice[kind] = time.monotonic()
+            await _post(kind)
+        # Arrivals during the one follow-up rely on the durable scheduler.
+        # A continuous burst cannot extend one response task indefinitely.
     finally:
         with _lock:
+            _trailing.discard(kind)
             _in_flight.discard(kind)
 
 
