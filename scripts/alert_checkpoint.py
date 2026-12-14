@@ -27,7 +27,6 @@ from scripts.check_operations import (
 from scripts.delivery_evidence import (
     expected_receiver_binding,
     restore_hold_path,
-    selection_path,
     validate_restore_hold,
     validate_selection,
 )
@@ -68,7 +67,10 @@ def validate_checkpoint(value):
         raise ValueError("Checkpoint retry does not match receiver selection")
     if delivery and delivery["version"] == 2 and delivery["receiver_binding"] != selection:
         raise ValueError("Checkpoint delivery does not match receiver selection")
-    if outbox["pending"] and retry.get("event_id") == outbox["pending"][0]["event_id"]:
+    pending_ids = [event["event_id"] for event in outbox["pending"]]
+    if retry.get("event_id") in pending_ids[1:]:
+        raise ValueError("Checkpoint retry refers to a non-head pending event")
+    if pending_ids and retry.get("event_id") == pending_ids[0]:
         if not retry_matches_event(retry, outbox["pending"][0]):
             raise ValueError("Checkpoint retry does not match pending event")
         if selection is not None and retry.get("version") != 3:
@@ -78,19 +80,21 @@ def validate_checkpoint(value):
 
 def capture(outbox):
     path = Path(outbox)
-    with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
-        with locked_state(path) as (_, data):
-            if data is None:
-                raise ValueError("No durable alert state to checkpoint")
-            value = {"version": 1, "captured_at_epoch": int(time.time()), "outbox": data}
-            for name in COMPANIONS:
-                with locked_state(path.with_name(path.name + f".{name}.json")) as (_, item):
-                    value[name] = item
-            validate_checkpoint(value)
-            raw = (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode()
-            if len(raw) > MAX_CHECKPOINT:
-                raise ValueError("Alert checkpoint exceeds size limit")
-            return raw
+    with (
+        exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0),
+        locked_state(path) as (_, data),
+    ):
+        if data is None:
+            raise ValueError("No durable alert state to checkpoint")
+        value = {"version": 1, "captured_at_epoch": int(time.time()), "outbox": data}
+        for name in COMPANIONS:
+            with locked_state(path.with_name(path.name + f".{name}.json")) as (_, item):
+                value[name] = item
+        validate_checkpoint(value)
+        raw = (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode()
+        if len(raw) > MAX_CHECKPOINT:
+            raise ValueError("Alert checkpoint exceeds size limit")
+        return raw
 
 
 def publish_checkpoint(outbox, destination):
@@ -168,31 +172,39 @@ def authorize_resume(outbox, checkpoint_digest, binding, *, confirm_custody=Fals
         raise ValueError("Receiver custody must be explicitly confirmed")
     path = Path(outbox)
     epoch = int(time.time()) if now is None else now
-    with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
-        with locked_state(restore_hold_path(path)) as (target, previous):
-            hold = validate_restore_hold(previous)
-            if (
-                not isinstance(checkpoint_digest, str)
-                or not hmac.compare_digest(hold["checkpoint_sha256"], checkpoint_digest)
-                or hold["receiver_binding"] != binding
+    with (
+        exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0),
+        locked_state(restore_hold_path(path)) as (target, previous),
+    ):
+        hold = validate_restore_hold(previous)
+        if (
+            not isinstance(checkpoint_digest, str)
+            or not hmac.compare_digest(hold["checkpoint_sha256"], checkpoint_digest)
+            or hold["receiver_binding"] != binding
+        ):
+            raise ValueError("Restore checkpoint or receiver selection differs")
+        with locked_state(path) as (_, outbox_state):
+            value = {"version": 1, "captured_at_epoch": epoch, "outbox": outbox_state}
+            for name in COMPANIONS:
+                with locked_state(path.with_name(path.name + f".{name}.json")) as (_, item):
+                    value[name] = item
+            validate_checkpoint(value)
+            selected = value["receiver"]
+            actual = validate_selection(selected) if selected is not None else None
+            if actual != binding:
+                raise ValueError("Restored receiver selection changed")
+            state = retry_record(value["retry"])
+            delivery = value["delivery"]
+            if binding is None and (
+                (delivery is not None and delivery["kind"] != "local")
+                or any(
+                    event["event_id"] == state.get("event_id") for event in outbox_state["pending"]
+                )
             ):
-                raise ValueError("Restore checkpoint or receiver selection differs")
-            with locked_state(selection_path(path)) as (_, selected):
-                actual = validate_selection(selected) if selected is not None else None
-                if actual != binding:
-                    raise ValueError("Restored receiver selection changed")
-            with locked_state(path) as (_, outbox_state):
-                validate_outbox(outbox_state)
-                with locked_state(path.with_name(path.name + ".retry.json")) as (_, retry):
-                    state = retry_record(retry)
-                    if binding is None and any(
-                        event["event_id"] == state.get("event_id")
-                        for event in outbox_state["pending"]
-                    ):
-                        raise ValueError("Unbound interrupted delivery requires investigation")
-            if hold["released_at_epoch"] is None:
-                hold["released_at_epoch"] = epoch
-                atomic_write(target, validate_restore_hold(hold))
+                raise ValueError("Unbound interrupted or HTTPS delivery requires investigation")
+        if hold["released_at_epoch"] is None:
+            hold["released_at_epoch"] = epoch
+            atomic_write(target, validate_restore_hold(hold))
     return {"status": "resume_authorized", "external_acceptance": False}
 
 

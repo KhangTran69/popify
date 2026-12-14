@@ -93,6 +93,7 @@ def run():
         # This disposable drill must never publish either bound evidence file.
         assert not STATE.with_name(STATE.name + ".receiver.json").exists()
         assert not STATE.with_name(STATE.name + ".delivery.json").exists()
+        assert not STATE.with_name(STATE.name + ".restore.json").exists()
         for suffix in (
             ".lock",
             ".poll.lock",
@@ -101,6 +102,7 @@ def run():
             ".retry.json.lock",
             ".receiver.json.lock",
             ".delivery.json.lock",
+            ".restore.json.lock",
         ):
             STATE.with_name(STATE.name + suffix).unlink()
         MARKER.unlink()

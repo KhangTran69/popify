@@ -44,7 +44,7 @@ def setup_review(tmp_path):
             "order_review",
             phase,
             read_command=lambda _: "finish-ok",
-            clock=lambda: next(ticks),
+            clock=lambda ticks=ticks: next(ticks),
             expected_plan=plan,
             expected_protocol=protocol,
         )

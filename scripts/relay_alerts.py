@@ -35,6 +35,7 @@ from scripts.delivery_evidence import (
     https_endpoint,
     read_binding_key,
     receiver_binding,
+    require_restored_handoff_released,
     valid_binding,
 )
 from scripts.delivery_evidence import record as record_delivery
@@ -254,10 +255,10 @@ class LocalReceiptSink:
     def require_directory(self, fd):
         named = private_directory(self.directory)
         actual = os.fstat(fd)
-        if (
-            (named.st_dev, named.st_ino) != self.directory_identity
-            or (actual.st_dev, actual.st_ino) != self.directory_identity
-        ):
+        if (named.st_dev, named.st_ino) != self.directory_identity or (
+            actual.st_dev,
+            actual.st_ino,
+        ) != self.directory_identity:
             raise OSError("Receipt storage directory changed")
 
     def __call__(self, event):
@@ -356,6 +357,8 @@ def relay_pending(outbox, sink, *, limit=100):
         raise ValueError("Invalid relay limit")
     path = Path(outbox)
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        if require_restored_handoff_released(path, None) is not None:
+            raise ValueError("Restored handoff requires the receipt-verifying retry relay")
         enforce_selection(path, None)
         events = update_outbox(path)
         if events:
@@ -456,6 +459,13 @@ def relay_with_retry(
     path = Path(outbox)
     retry_path = path.with_name(path.name + ".retry.json")
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        hold = require_restored_handoff_released(path, binding)
+        if hold is not None and (
+            kind not in ("local", "https")
+            or (binding is None and kind != "local")
+            or (binding is not None and kind != "https")
+        ):
+            raise ValueError("Restored handoff requires matching verified receipt delivery")
         with locked_state(retry_path) as (_, previous):
             retry = retry_record(previous)
         delivered = 0

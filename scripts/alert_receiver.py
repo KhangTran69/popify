@@ -78,9 +78,7 @@ def single_header(request, name):
 
 
 def make_app(directory, token):
-    if not isinstance(token, str) or not re.fullmatch(
-        r"[A-Za-z0-9._~+/-]{16,512}={0,2}", token
-    ):
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]{16,512}={0,2}", token):
         raise ValueError("Invalid receiver credential")
     sink = LocalReceiptSink(directory)
     expected = ("Bearer " + token).encode("ascii")

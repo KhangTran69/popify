@@ -362,3 +362,38 @@ artifact is modified. A matched result is consistency evidence only:
 verify actual independence, consent, slot mapping and representative case
 assignment separately. No real merchant collection is authorized by this
 procedure.
+
+### December 14 reconciliation
+
+Main advanced to `ae0bba9` by merging #127; its tree is identical to
+validated #127 (`608cf52c20f195ad33890ba598ccd9142b5dbf06`).
+The consolidated candidate retains current main ancestry and preserves
+all dependent contributions without rewriting histories.
+
+- #133 `20fc15b`, [49083460450](https://github.com/KhangTran69/popify/actions/runs/49083460450):
+  17/17 jobs plus autofix, 823 tests, 91.14% coverage.
+- #134 `a95c020`, [49084611258](https://github.com/KhangTran69/popify/actions/runs/49084611258):
+  17/17 plus autofix, 825 tests, 91.15% coverage.
+- #135 `84429eb`, [49084639329](https://github.com/KhangTran69/popify/actions/runs/49084639329):
+  17/17 plus autofix, 826 tests, 91.14% coverage.
+
+#125–135 have 187/187 successful jobs at their recorded heads and are
+prepared for independent review (the actual merge of #127 is separate).
+#136 `3d7a6e4` had 831 passing tests at 91.14%, 16/17 jobs with
+receiver formatting failure. #137 `bf1c740` had 833 passing tests at
+91.14%, 15/17 jobs; #138 `e50ca9b` had 15/17 jobs. The two latter
+Compose runs passed database unavailability and recovery assertions but
+failed final cleanup because the restore-marker read introduced
+`.restore.json.lock` in the disposable directory. The explicit cleanup
+now removes that exact lock, asserts no restore state was published,
+and still requires the directory to be empty. Corrected reported lint
+including the pilot test closure. New revisions require CI.
+
+Restored outboxes now require receipt-verifying retry delivery, reject
+direct relay and ID-only acknowledgement, reject non-head pending retry
+metadata, and refuse to authorize unbound HTTPS evidence as local custody.
+Resume revalidates all checkpoint companions under the relay lock.
+The original 13 entries, seven decision gates, coverage, latency,
+recovery and accessibility thresholds remain unchanged. Independent
+receiver custody, authorized offsite recovery, external integration
+and actual merchant participation remain external acceptance dependencies.
