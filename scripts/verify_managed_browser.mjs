@@ -82,6 +82,13 @@ try {
   }
   assert(await accounts.evaluate(el => el.scrollLeft > 0), "Keyboard must scroll the account table");
   const auditor = await signIn("auditor");
+  await auditor.page.getByRole("link",{name:"Review source conflicts"}).focus();
+  await Promise.all([auditor.page.waitForNavigation(),auditor.page.keyboard.press("Enter")]);
+  assert.equal(await auditor.page.getByLabel("Status").inputValue(),"source_conflict");
+  assert.equal(await auditor.page.getByText("Recorded source conflicts",{exact:true}).count(),1);
+  await scan(auditor.page,"managed-source-conflict-history");
+  await checkReflow(auditor.page,"managed-source-conflict-history",report,scan);
+  await checkTextSpacing(auditor.page,"managed-source-conflict-history",report);
   await auditor.page.goto(base + "/operations");
   assert.equal(await auditor.page.getByRole("link",{name:"Operator accounts"}).count(),0);
   assert.equal(await auditor.page.getByRole("link",{name:"New inquiry"}).count(),0);

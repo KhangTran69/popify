@@ -654,3 +654,18 @@ key is not proof that the selected recovery key works. No plaintext, key
 fingerprints or raw GnuPG status is published. Keep the original and rotated
 recovery sets intact; investigate a mismatch on the approved custodian before
 considering retirement. The change does not authorize a restore or key change.
+
+### Read-only restricted staging configuration preflight
+
+Before a separately authorized deployment, render the three existing Compose
+files with the intended private configuration and pipe the JSON directly into
+`python -m scripts.staging_preflight` (use shell pipefail). Do not save or upload
+the rendered configuration: it contains credentials. The preflight checks the
+fixed loopback-only restricted profile, service/network membership, API process
+isolation, owner/runtime credential separation, worker settings and expected
+mounts. Non-loopback operator bind or custom topology requires a separately
+reviewed verification procedure rather than relaxing this check. It never starts
+containers, contacts a database, approves a deployment or proves TLS, image,
+mount-source contents, effective permissions or actual firewall isolation. The
+existing disposable restricted staging exercise invokes the same verifier on
+actual rendered Compose JSON before provisioning the runtime role.

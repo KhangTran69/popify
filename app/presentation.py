@@ -47,6 +47,7 @@ QUEUE_STATES = {
         "recovery",
         "scheduled",
         "eligible",
+        "source_conflict",
     },
     "recovery": {"pending", "waiting", "eligible", "exhausted", "stale", "uncertain", "blocked"},
 }
