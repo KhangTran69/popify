@@ -88,7 +88,8 @@ def restore_hold_path(outbox):
 def validate_restore_hold(data):
     if (
         not isinstance(data, dict)
-        or set(data) != {
+        or set(data)
+        != {
             "version",
             "checkpoint_sha256",
             "receiver_binding",
