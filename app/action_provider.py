@@ -80,6 +80,12 @@ def normalize_adapter_result(adapter, request):
             "ambiguous",
             "Adapter returned an invalid result. Confirm state before resolving; automatic retry is blocked.",
         )
+    # A provider contract may report a known transient failure. The local
+    # scheduler still owns its automatic retry budget, including after an
+    # explicitly authorized manual attempt.
     if result.state == "retryable" and request.attempt >= settings.max_action_attempts:
-        return ActionResult("exhausted", result.detail.strip()[:240])
+        return ActionResult(
+            "exhausted",
+            "Automatic retry budget exhausted; an authorized operator must review the outcome.",
+        )
     return ActionResult(result.state, result.detail.strip()[:240])

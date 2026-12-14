@@ -1,6 +1,7 @@
 """Queue selection and bounded independent-transaction worker invocations."""
 
 import time
+from contextlib import contextmanager
 from datetime import timedelta
 
 from sqlalchemy import exists, or_, select
@@ -65,30 +66,34 @@ def heartbeat(db, number, result, completed=False, failed=False):
     return result
 
 
+@contextmanager
+def worker_poll(db, number):
+    """Record a known lock timeout without masking the original worker failure."""
+    try:
+        yield
+    except OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) == "55P03":
+            try:
+                db.rollback()
+                bound_worker_lock_wait(db)
+                heartbeat(
+                    db,
+                    number,
+                    {"status": "unavailable", "reason": "database_lock_timeout"},
+                    failed=True,
+                )
+            except SQLAlchemyError:
+                db.rollback()
+        raise
+
+
 def run_batch(db, number, process_next, batch_size, success_status):
     """Bound each poll; every item commits separately; never pre-lock a batch."""
+    with worker_poll(db, number):
+        return _run_batch(db, number, process_next, batch_size, success_status)
 
-    def next_item():
-        try:
-            return process_next(db)
-        except OperationalError as exc:
-            # A lock timeout has a known SQLSTATE and a responsive server.
-            # Record a sanitized failed poll when possible, without masking the
-            # original 503 or spending a business-record attempt.
-            if getattr(exc.orig, "sqlstate", None) == "55P03":
-                try:
-                    db.rollback()
-                    bound_worker_lock_wait(db)
-                    heartbeat(
-                        db,
-                        number,
-                        {"status": "unavailable", "reason": "database_lock_timeout"},
-                        failed=True,
-                    )
-                except SQLAlchemyError:
-                    db.rollback()
-            raise
 
+def _run_batch(db, number, process_next, batch_size, success_status):
     def record(result):
         status = result["status"]
         return heartbeat(
@@ -100,13 +105,13 @@ def run_batch(db, number, process_next, batch_size, success_status):
         )
 
     if batch_size == 1:
-        return record(next_item())
+        return record(process_next(db))
     deadline = time.monotonic() + 7
     counts = dict.fromkeys((success_status, "failed", "exhausted", "duplicate", "deferred"), 0)
     for _ in range(batch_size):
         if time.monotonic() >= deadline:
             break
-        result = next_item()
+        result = process_next(db)
         status = result["status"]
         if status == "idle":
             break

@@ -1073,3 +1073,38 @@ def test_started_checkpoint_recovery_guidance_blocks_retry():
     assert response.status_code == 200
     assert "Execution outcome not recorded" in response.text
     assert "Retrying is blocked" in response.text
+
+
+def test_provider_retry_budget_and_manual_retry_remain_locally_enforced(monkeypatch):
+    monkeypatch.setattr(settings, "max_action_attempts", 2)
+
+    class TransientAdapter:
+        def __init__(self):
+            self.requests = []
+
+        def execute(self, request):
+            self.requests.append(request)
+            return ActionResult("retryable", "Known synthetic transient failure")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "exception", "order", 123, "review_delayed_order", {"order_number": "#123"}
+        )
+        decide_approval(db, approval.id, "approved", "operator")
+        adapter = TransientAdapter()
+        execute_approved(db, approval, adapter=adapter)
+        assert approval.execution_status == "retryable"
+        approval.next_attempt_at = utcnow() - timedelta(seconds=1)
+        execute_approved(db, approval, adapter=adapter)
+        assert approval.execution_status == "exhausted"
+        assert approval.next_attempt_at is None
+        execute_approved(db, approval, adapter=adapter)
+        assert len(adapter.requests) == 2
+        queue_approval_retry(db, approval.id, "operator")
+        execute_approved(db, approval, adapter=adapter)
+        assert len(adapter.requests) == 3
+        assert approval.execution_status == "exhausted"
+        assert approval.next_attempt_at is None
+        assert {request.idempotency_key for request in adapter.requests} == {
+            f"approval:{approval.id}"
+        }

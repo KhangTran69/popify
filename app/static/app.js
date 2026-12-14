@@ -1,42 +1,49 @@
-// Keep native submitter semantics and focus while suppressing a repeated submission.
+// Preserve the clicked decision's name/value while preventing accidental double submission.
 document.addEventListener('submit', event => {
   const form = event.target;
-  if (!(form instanceof HTMLFormElement) || form.method.toLowerCase() !== 'post' || !form.checkValidity()) return;
+  if (form.method.toLowerCase() !== 'post' || !form.checkValidity()) return;
   if (form.dataset.submitting) { event.preventDefault(); return; }
   form.dataset.submitting = 'true';
-  form.setAttribute('aria-busy', 'true');
-  for (const button of form.querySelectorAll('button:not([type]), button[type="submit"], input[type="submit"]')) {
-    button.setAttribute('aria-disabled', 'true');
+  const button = event.submitter;
+  if (button && button.name) {
+    const value = document.createElement('input');
+    value.type = 'hidden'; value.name = button.name; value.value = button.value;
+    form.appendChild(value);
   }
-  const status = document.getElementById('submission-status');
-  if (status) status.textContent = 'Submitting your request. Please wait for the saved result.';
+  form.querySelectorAll('button').forEach(b => b.disabled = true);
+  if (button) { button.textContent = 'Working…'; button.setAttribute('aria-busy', 'true'); }
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
 // A failed sign-in must have a discoverable focus target even after a full page load.
 document.querySelector('[data-focus-on-load]')?.focus();
 
-// Guided runs retain optional automatic refresh, but never force it on readers.
+// Timed reloads interrupt virtual-cursor reading even without DOM focus.
+// Keep manual refresh as the default; remember opt-in only for this run.
 const runPage = document.querySelector('[data-auto-refresh="true"]');
 const refreshToggle = runPage?.querySelector('[data-refresh-toggle]');
 if (refreshToggle) {
-  const checkbox = refreshToggle.querySelector('input');
-  const preferenceKey = 'popify.guidedRefreshPath';
+  const key = 'popify:auto-refresh:' + location.pathname;
+  let enabled = false;
+  try { enabled = sessionStorage.getItem(key) === 'true'; } catch { /* manual default */ }
+  const update = () => {
+    refreshToggle.setAttribute('aria-pressed', String(enabled));
+    refreshToggle.querySelector('[data-refresh-state]').textContent = enabled ? 'On' : 'Off';
+  };
   refreshToggle.hidden = false;
-  try { checkbox.checked = sessionStorage.getItem(preferenceKey) === location.pathname; } catch {}
-  checkbox.addEventListener('change', () => {
-    try {
-      if (checkbox.checked) sessionStorage.setItem(preferenceKey, location.pathname);
-      else sessionStorage.removeItem(preferenceKey);
-    } catch {}
+  update();
+  refreshToggle.addEventListener('click', () => {
+    enabled = !enabled;
+    try { sessionStorage.setItem(key, String(enabled)); } catch { /* current page only */ }
+    update();
   });
   window.setInterval(() => {
+    if (!enabled) return;
     const active = document.activeElement;
-    const interacting = active && active !== document.body && active !== document.documentElement;
+    const editing = active && (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(active.tagName) || active.isContentEditable);
     const submitting = document.querySelector('form[data-submitting="true"]');
-    const selection = window.getSelection();
-    if (checkbox.checked && !interacting && !submitting && (!selection || selection.isCollapsed)
-        && document.visibilityState === 'visible') location.reload();
+    const readingSelection = window.getSelection()?.isCollapsed === false;
+    if (!editing && !submitting && !readingSelection && document.visibilityState === 'visible') location.reload();
   }, 5000);
 }
 

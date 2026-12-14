@@ -8,7 +8,9 @@ import argparse
 import json
 import os
 import subprocess
+import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from scripts.archive_custody import fingerprint, private_dir, private_reader, sync_dir
@@ -122,12 +124,11 @@ def assess(
     else:
         status["integrity"] = "verified"
         try:
+            first = private_dir(primary)
+            second = private_dir(secondary)
             if (
-                primary.resolve() == secondary.resolve()
-                or (
-                    require_distinct_device
-                    and private_dir(primary).st_dev == private_dir(secondary).st_dev
-                )
+                (first.st_dev, first.st_ino) == (second.st_dev, second.st_ino)
+                or (require_distinct_device and first.st_dev == second.st_dev)
                 or verify_set(secondary, digest) != catalog
             ):
                 raise ValueError("Recovery copy is not independently verified")
@@ -189,13 +190,19 @@ def publish(
     keyring=None,
     key_check_budget=900,
 ):
-    path = Path(path)
+    path, primary, secondary = Path(path), Path(primary), Path(secondary)
     private_dir(path.parent)
-    # Separate private health directory. One check at a time, including slow
-    # verification; monitor reads the last atomic receipt without this lock.
-    with custody_lock(path.parent):
-        if path.exists() or path.is_symlink():
+    # Use the same ordered custody locks as full-stack health and lifecycle
+    # changes so verification cannot race cooperative rotation or quarantine.
+    parents = {path.parent.resolve(), primary.parent.resolve(), secondary.parent.resolve()}
+    with ExitStack() as locks:
+        for directory in sorted(parents):
+            locks.enter_context(custody_lock(directory))
+        previous = (
             validate_receipt(load_private(path, RECEIPT_LIMIT))
+            if path.exists() or path.is_symlink()
+            else None
+        )
         result = assess(
             primary,
             secondary,
@@ -207,10 +214,10 @@ def publish(
             keyring=keyring,
             key_check_budget=key_check_budget,
         )
+        if previous is not None and result["checked_at_epoch"] < previous["checked_at_epoch"]:
+            raise ValueError("Recovery health clock rollback")
         # Use a uniquely named private directory so crash remnants cannot
         # overwrite a prior receipt or be interpreted as a health result.
-        import tempfile
-
         with tempfile.TemporaryDirectory(prefix=".health-", dir=path.parent) as temporary:
             candidate = Path(temporary) / "receipt.json"
             write_private(candidate, validate_receipt(result))
