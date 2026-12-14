@@ -294,3 +294,51 @@ provide independent offsite custody, or claim availability on an actual
 host. No public binding or deployment is authorized. A separately
 approved and independently operated receiver, host controls, capacity,
 retention, recovery and staffed response verification remain required.
+
+### Alert handoff state during isolated host-loss recovery
+
+Database/n8n recovery alone does not reconstruct an in-flight alert ID,
+backoff deadline or selected receiver. The optional checkpoint procedure
+captures the durable outbox and receiver/retry/delivery companions under
+the relay and outbox locks. Use only private staging and record the digest
+independently; encrypt the checkpoint through approved backup custody
+before moving it off host. The checkpoint contains local alert text and
+must not be published or placed in shared storage. Keep the recovery
+key and approved receiver token/binding key separately. Do not restore
+over an active outbox.
+
+```sh
+python -m scripts.alert_checkpoint capture /private/state/outbox.json \
+  /private/staging/alert-checkpoint.json --confirm-private-staging
+python -m scripts.alert_checkpoint restore /private/verified/alert-checkpoint.json \
+  /private/new-isolated-state --expected-sha256 INDEPENDENT_DIGEST --confirm-isolated
+```
+
+The isolated output contains the original IDs, ordering, retry state and
+receiver selection. Do not reconnect the relay until the selected
+receiver and its durable receipt custody are independently reconciled.
+Missing or conflicting bindings are not permission to choose a new
+receiver; never generate substitute IDs for unresolved delivery. The
+restore deliberately omits old heartbeat and health observations. Fresh
+monitor and relay checks, an approved receiver, and the separately
+authorized host-loss exercise are required before operational acceptance.
+
+Restored alert state is held by a durable restore marker. Normal relays,
+manual acknowledgement and watchdog delivery evidence fail closed while
+held. After independent custody reconciliation, an authorized operator may
+run the checkpoint tool's `authorize-resume` subcommand with the original
+independently recorded checkpoint digest, the separately selected receiver
+URL and binding-key files, and explicit receiver-custody confirmation.
+For verified local-only custody, the separate local confirmation is
+available; unresolved unbound attempts remain blocked. The command does not
+contact a receiver, establish external acceptance or resume a scheduler.
+A fresh successful matching receipt is required for observed delivery.
+
+After release, a restored handoff must use the retry-aware relay with
+recorded matching receipt evidence. The legacy direct relay and ID-only
+manual acknowledgement cannot drain a restored outbox. A local-only
+release cannot authorize an unbound HTTPS receiver. A checkpoint with
+retry evidence for a later pending event, rather than the head, is
+inconsistent and requires investigation. Unbound historical HTTPS delivery
+does not qualify as local custody. These constraints preserve the original
+retry deadline and do not affect un-restored legacy outboxes.

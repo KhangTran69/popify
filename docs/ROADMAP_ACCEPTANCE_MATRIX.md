@@ -484,3 +484,54 @@ body replay/routing phase 36.700 ms, delivery lookup 5.132 ms, commit
 do not identify the historical 4.53-second cause. Keep the original
 threshold and require the remaining workload results; no speculative
 tuning or artificial warming is introduced.
+
+### Alert handoff host-loss checkpoint
+
+Capture validates the outbox and associated retry, selected receiver and
+delivery evidence under shared locks. Restore verifies the independently
+recorded digest and publishes a new isolated private state directory,
+preserving immutable event identity, retry deadline and selected receiver.
+Synthetic regression simulates an interrupted receipt, receiver mismatch,
+restoration and replay to the same durable receipt. It does not restore
+old health observations, deploy a receiver, or establish independent
+offsite custody. The actual coordinated recovery point, approved encrypted
+archive and key custody, verified receiver survival and staffed response
+remain required. No original RPO/RTO or acceptance threshold changes.
+
+### December 13 verified acceptance checkpoint
+
+- #129 `9f93861`: [49081003114](https://github.com/KhangTran69/popify/actions/runs/49081003114),
+  17/17 CommerceOps jobs plus autofix; 810 tests, 91.04% application coverage.
+- #130 `9be0cad`: [49081863511](https://github.com/KhangTran69/popify/actions/runs/49081863511),
+  17/17 jobs plus autofix; 813 tests, 91.05% coverage.
+- #131 `668d2a7`: [49081874235](https://github.com/KhangTran69/popify/actions/runs/49081874235),
+  17/17 jobs plus autofix; 816 tests, 91.11% coverage.
+
+#125–131 are prepared for independent review; review and merge authorization
+remain separate. The successful 119/119 jobs are exact-head evidence, not a
+claim that subsequent revisions have passed. #132 `14f72a4` passed the
+54.088 ms cold-start check, but six regression fixtures retained obsolete
+seven-phase timing assumptions. The #133 predecessor inherited those six
+failures (812 tests passed, 91.12% coverage); its PostgreSQL cached-record
+concurrency exercise passed. Corrected #132 `a8fb3e3` reconciles the fixture
+labels, chronology and duration, and validates all refined phase maxima
+without relabeling historical seven-phase reports. The fix is integrated
+through #133–137. Require exact-revision validation of every newer candidate.
+
+The durable reference receiver and alert handoff checkpoint candidates add
+reusable isolated receiver/recovery functionality, not an independently
+staffed notification service or a verified operational host-loss exercise.
+The original 13 acceptance requirements, seven decision gates, thresholds
+and human authorization boundaries remain unchanged. No gate approval,
+live integration, actual offsite custody or merchant acceptance is inferred.
+
+Restored alert state is held by a durable restore marker. Normal relays,
+manual acknowledgement and watchdog delivery evidence fail closed while
+held. After independent custody reconciliation, an authorized operator may
+run the checkpoint tool's `authorize-resume` subcommand with the original
+independently recorded checkpoint digest, the separately selected receiver
+URL and binding-key files, and explicit receiver-custody confirmation.
+For verified local-only custody, the separate local confirmation is
+available; unresolved unbound attempts remain blocked. The command does not
+contact a receiver, establish external acceptance or resume a scheduler.
+A fresh successful matching receipt is required for observed delivery.

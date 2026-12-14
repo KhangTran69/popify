@@ -164,3 +164,30 @@ Approval and isolated-preview audit histories additionally require persisted sub
 PRs #125–127 retain their successful 51/51 CommerceOps jobs. PR #128's first run (49079741975) completed with 15/17 successful jobs; two obsolete missing-source fixtures and formatting caused the failures. Revision `28a8aff` passed 807 tests at 91.02% application coverage, but its browser target-size assertion failed; the subsequent revision waits for the loaded destination and records actual target geometry without changing the 24 CSS pixel threshold. Readiness requires all required checks on the current revision, not evidence borrowed from an earlier commit.
 
 The next candidates add durable critical monitoring for missing approval subjects, store-scope revalidation after receipt-processing rollback, realistic minimized signed cold-start receipts, and checks binding reconciliation assertions to consistent saved execution action and evidence metadata. Contradictory records must remain blocked; historical assertions and legacy absent metadata retain their established semantics. The historic 4531.949 ms acknowledgment remains an unresolved causal investigation: the server logged 4530 ms for the initial receipt and 4 ms for the next new receipt. Passing later cold-start and overload exercises are non-recurrence evidence, not verified causal resolution. All original thresholds, release requirements, decision gates and authorization boundaries remain unchanged. Live Shopify/provider validation, independent review, manual accessibility assessment, offsite recovery and merchant acceptance still require the corresponding approved environments, responsible humans and evidence.
+
+### December 13 verified acceptance checkpoint
+
+- #129 `9f93861`: [49081003114](https://github.com/KhangTran69/popify/actions/runs/49081003114),
+  17/17 CommerceOps jobs plus autofix; 810 tests, 91.04% application coverage.
+- #130 `9be0cad`: [49081863511](https://github.com/KhangTran69/popify/actions/runs/49081863511),
+  17/17 jobs plus autofix; 813 tests, 91.05% coverage.
+- #131 `668d2a7`: [49081874235](https://github.com/KhangTran69/popify/actions/runs/49081874235),
+  17/17 jobs plus autofix; 816 tests, 91.11% coverage.
+
+#125–131 are prepared for independent review; review and merge authorization
+remain separate. The successful 119/119 jobs are exact-head evidence, not a
+claim that subsequent revisions have passed. #132 `14f72a4` passed the
+54.088 ms cold-start check, but six regression fixtures retained obsolete
+seven-phase timing assumptions. The #133 predecessor inherited those six
+failures (812 tests passed, 91.12% coverage); its PostgreSQL cached-record
+concurrency exercise passed. Corrected #132 `a8fb3e3` reconciles the fixture
+labels, chronology and duration, and validates all refined phase maxima
+without relabeling historical seven-phase reports. The fix is integrated
+through #133–137. Require exact-revision validation of every newer candidate.
+
+The durable reference receiver and alert handoff checkpoint candidates add
+reusable isolated receiver/recovery functionality, not an independently
+staffed notification service or a verified operational host-loss exercise.
+The original 13 acceptance requirements, seven decision gates, thresholds
+and human authorization boundaries remain unchanged. No gate approval,
+live integration, actual offsite custody or merchant acceptance is inferred.

@@ -22,6 +22,7 @@ from scripts.check_operations import (
 from scripts.delivery_evidence import (
     evidence_path,
     expected_receiver_binding,
+    restore_hold_path,
     selected_receiver_status,
     selection_path,
 )
@@ -155,6 +156,7 @@ def outbox_paths(outbox):
         path,
         evidence_path(path),
         selection_path(path),
+        restore_hold_path(path),
         path.with_name(path.name + ".retry.json"),
         path.with_name(path.name + ".relay.lock"),
         path.with_name(path.name + ".poll.lock"),
