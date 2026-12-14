@@ -464,3 +464,23 @@ receiver custody and staffed response, offsite restore and merchant
 acceptance dependencies in the original thirteen entries remain open.
 The 85% coverage, 500 ms acknowledgment, 120 s normal queue, 24 h RPO,
 4 h RTO and WCAG 2.2 AA requirements and seven decision gates are unchanged.
+
+### Durable reference receiver and phase-level evidence
+
+The optional loopback reference receiver implements the sender's strict
+privacy-bounded, immutable receipt contract. It validates authentication,
+framing and the exact canonical event, persists before acknowledgement,
+refuses conflicting replays and reports storage failures as retryable.
+Regression coverage includes concurrent replay, process-level receiver
+recreation, authentication and privacy rejection, and the existing real
+loopback TLS interrupted-acknowledgment exercise. No actual external
+receiver or staffed escalation is established.
+
+#132 at `14f72a4` completed its six-round cold-start job
+([49081911000](https://github.com/KhangTran69/popify/actions/runs/49081911000)):
+54.088 ms acknowledgment p95, all observations complete. Largest observed
+body replay/routing phase 36.700 ms, delivery lookup 5.132 ms, commit
+2.710 ms, checkout/lock policy 0.938 ms. These passing phase observations
+do not identify the historical 4.53-second cause. Keep the original
+threshold and require the remaining workload results; no speculative
+tuning or artificial warming is introduced.
