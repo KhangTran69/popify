@@ -6,9 +6,9 @@ import pytest
 from scripts.alert_checkpoint import authorize_resume, publish_checkpoint, restore
 from scripts.alert_receiver import ReceiptRejected, accept_receipt
 from scripts.check_operations import update_outbox
+from scripts.delivery_evidence import receiver_binding
 from scripts.receiver_checkpoint import capture, publish
 from scripts.receiver_checkpoint import restore as restore_receiver
-from scripts.delivery_evidence import receiver_binding
 from scripts.relay_alerts import (
     HTTPSReceiptSink,
     LocalReceiptSink,
