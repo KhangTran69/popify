@@ -70,6 +70,7 @@ from app.services import (
 from app.services.approvals import verified_linked_order
 from app.services.reconciliation import reconciliation_field_errors
 from app.services.support import prepare_separate_support_key
+from app.store_scope import case_scope_allowed, case_scope_condition
 from app.templating import templates
 
 router = APIRouter()
@@ -1117,6 +1118,8 @@ def retry_case(
     case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
     if not case:
         raise HTTPException(404) from None
+    if not case_scope_allowed(db, case.id):
+        raise HTTPException(409, "Inquiry is outside the selected store or lacks scope evidence")
     if case.status not in ("failed", "exhausted"):
         raise HTTPException(409, "Case is not retryable")
     case.status = "queued"
@@ -1234,7 +1237,9 @@ def support_submit(
             else "This request key is already associated with different inquiry details."
         )
         if "text/html" in request.headers.get("accept", ""):
-            existing_id = db.scalar(select(Case.id).where(Case.request_key == request_key))
+            existing_id = db.scalar(
+                select(Case.id).where(Case.request_key == request_key, case_scope_condition())
+            )
             return support_form_response(
                 request,
                 actor,

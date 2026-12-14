@@ -15,6 +15,7 @@ from scripts.check_operations import (
     exclusive_file_lock,
     handoff_summary,
     locked_state,
+    update_outbox,
     validate_heartbeat,
     validate_outbox,
 )
@@ -145,6 +146,58 @@ def inspect(
     }
 
 
+ESCALATION_CODE = "scheduler_watchdog_unavailable"
+
+
+def outbox_paths(outbox):
+    path = Path(outbox)
+    paths = [
+        path,
+        evidence_path(path),
+        selection_path(path),
+        path.with_name(path.name + ".retry.json"),
+        path.with_name(path.name + ".relay.lock"),
+        path.with_name(path.name + ".poll.lock"),
+        path.with_name(path.name + ".monitor.heartbeat.json"),
+        path.with_name(path.name + ".relay.heartbeat.json"),
+    ]
+    return {item.resolve() for item in paths} | {
+        item.with_name(item.name + ".lock").resolve() for item in paths
+    }
+
+
+def publish_escalation(primary, escalation, result, *, repeat_seconds=900, protected=()):
+    """Publish a separate durable alert; never modify or acknowledge the primary."""
+    primary, escalation = Path(primary), Path(escalation)
+    if primary.parent.resolve() == escalation.parent.resolve():
+        raise ValueError("Escalation requires a separate private directory")
+    protected_names = outbox_paths(primary)
+    for path in protected:
+        path = Path(path)
+        protected_names.update((path.resolve(), path.with_name(path.name + ".lock").resolve()))
+    if outbox_paths(escalation) & protected_names:
+        raise ValueError("Escalation must not alias selected evidence")
+    if not 60 <= repeat_seconds <= 86400:
+        raise ValueError("Invalid escalation reminder interval")
+    status = result["status"]
+    if status not in ("healthy", "attention", "unavailable"):
+        raise ValueError("Invalid watchdog status")
+    snapshot = {"status": status, "alerts": []}
+    if status == "unavailable":
+        snapshot["alerts"].append(
+            {
+                "code": ESCALATION_CODE,
+                "severity": "critical",
+                "message": "Primary scheduler, delivery or recovery observation is unavailable.",
+                "action": "Use the independent incident owner; preserve the primary alert evidence.",
+            }
+        )
+    elif status == "attention":
+        snapshot["preserve_codes"] = [ESCALATION_CODE]
+    pending = update_outbox(escalation, snapshot, repeat_seconds, allowed_codes={ESCALATION_CODE})
+    return {"pending_count": len(pending), "status": snapshot["status"]}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--outbox-file", required=True)
@@ -155,6 +208,8 @@ def main(argv=None):
     parser.add_argument("--max-delivery-age-seconds", type=int)
     parser.add_argument("--expected-delivery-url-file")
     parser.add_argument("--delivery-binding-key-file")
+    parser.add_argument("--escalation-outbox-file")
+    parser.add_argument("--escalation-repeat-seconds", type=int, default=900)
     parser.add_argument("--history-file")
     parser.add_argument("--history-policy-key-file")
     parser.add_argument("--expected-history-policy-file")
@@ -189,24 +244,15 @@ def main(argv=None):
         parser.error(
             "Publishing a selected policy requires explicit approval and both private files"
         )
+    if args.publish_history_policy and args.escalation_outbox_file:
+        parser.error("Policy publication cannot publish operational escalation")
     try:
         now = int(time.time())
         receiver = expected_receiver_binding(*binding_files) if all(binding_files) else None
         history_binding = None
         if args.history_file:
             outbox = Path(args.outbox_file)
-            protected = [
-                outbox,
-                evidence_path(outbox),
-                selection_path(outbox),
-                outbox.with_name(outbox.name + ".retry.json"),
-                outbox.with_name(outbox.name + ".relay.lock"),
-                outbox.with_name(outbox.name + ".poll.lock"),
-                outbox.with_name(outbox.name + ".monitor.heartbeat.json"),
-                outbox.with_name(outbox.name + ".relay.heartbeat.json"),
-            ]
-            protected += [path.with_name(path.name + ".lock") for path in protected]
-            protected_names = {path.resolve() for path in protected}
+            protected_names = outbox_paths(outbox)
             inputs = [Path(path).resolve() for path in (*binding_files, *policy_files) if path]
             history = Path(args.history_file)
             history_names = {history.resolve(), history.with_name(history.name + ".lock").resolve()}
@@ -262,6 +308,17 @@ def main(argv=None):
             max_delivery_age=args.max_delivery_age_seconds,
             delivery_binding=receiver,
         )
+        if args.escalation_outbox_file:
+            protected = [
+                path for path in (*binding_files, *policy_files, args.history_file) if path
+            ]
+            result["escalation"] = publish_escalation(
+                args.outbox_file,
+                args.escalation_outbox_file,
+                result,
+                repeat_seconds=args.escalation_repeat_seconds,
+                protected=protected,
+            )
         if args.history_file:
             record(args.history_file, window, now, result["status"], binding=history_binding)
     except (OSError, ValueError):

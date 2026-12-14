@@ -237,3 +237,14 @@ bounded integer retry-after hint only for definite retryable nonexecution;
 invalid or contradictory metadata remains ambiguous. The application retains
 the existing attempt budget and records the deadline and safe hint. No live
 adapter is registered or authorized.
+
+New support intake records a single versioned store-scope digest in the
+same transaction as the case, using append-only audit evidence. Queue replay,
+separate-draft preparation, direct and scheduled triage, manual requeue and
+approval freshness reject mismatched or inconsistent scope. Existing cases
+without a binding are not silently assigned to an explicitly selected store;
+legacy unconfigured mock development behavior is retained. Inspect aggregate
+blocked-case counts before any authorized store configuration change. Do not
+rewrite historical audit evidence or use another store selection to clear
+blocked work. Historical review and uncertain-outcome reconciliation remain
+available to authorized operators; this is not shared-tenant authorization.

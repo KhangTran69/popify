@@ -290,3 +290,19 @@ result contract supports a bounded structured retry-after lower bound only
 for definite retryable nonexecution. Invalid metadata remains ambiguous and
 cannot trigger automatic retry. These are single-store/mock preparation;
 shared tenant isolation and actual sandbox acceptance remain external.
+
+Support inquiries now retain immutable intake scope through queue replay,
+triage, manual recovery and approval freshness. Legacy unbound cases in an
+explicitly selected store, or duplicate/conflicting bindings, require review
+rather than silently acquiring another store's facts. Direct triage also
+checks current locked state and retry deadline. Operational and retention
+review expose only aggregate blocked-case counts. This requires full
+regression and representative workload verification; actual tenant isolation
+and legacy-data disposition still require separately approved decisions.
+
+Operational continuation: missing selected receiver evidence is fail-closed
+rather than repaired from an old bound receipt. A separate durable watchdog
+escalation outbox retains its critical incident through partial recovery;
+actual independent receiver ownership and delivery remain external. Provider
+retry-after survives automatic exhaustion and remains binding on manual
+requeue. These safeguards require their own exact-revision validation.

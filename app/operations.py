@@ -10,6 +10,7 @@ from app.config import settings
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.reconciliation_guard import inconsistent_confirmation
 from app.services import as_utc
+from app.store_scope import case_scope_condition
 
 QUEUE_AGE_SECONDS = 120
 WORKER_STALE_SECONDS = 180
@@ -191,6 +192,9 @@ def operational_snapshot(db, *, preview=False):
     def alert(code, severity, message, action):
         alerts.append({"code": code, "severity": severity, "message": message, "action": action})
 
+    support_scope_conflict = (
+        db.scalar(select(Case.id).where(~case_scope_condition()).limit(1)) is not None
+    )
     if settings.shopify_store_domain:
         outside_scope = any(
             db.scalar(
@@ -199,16 +203,17 @@ def operational_snapshot(db, *, preview=False):
             is not None
             for model in (Order, Delivery)
         )
-        if outside_scope:
-            alert(
-                "selected_store_scope_conflict",
-                "critical",
-                "Saved order or receipt is outside the configured store.",
-                "Preserve the original records; review the selected store and data scope before processing.",
-            )
     else:
+        outside_scope = False
         # Removing the configured allowlist is not evidence that a known mismatch resolved.
         preserve_codes.append("selected_store_scope_conflict")
+    if outside_scope or support_scope_conflict:
+        alert(
+            "selected_store_scope_conflict",
+            "critical",
+            "Saved order, receipt or inquiry has conflicting or missing selected-store evidence.",
+            "Preserve the original records; review the selected store and data scope before processing.",
+        )
     for item in workflow_activity(db):
         last = item["last"]
         state = (
