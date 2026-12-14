@@ -535,3 +535,95 @@ For verified local-only custody, the separate local confirmation is
 available; unresolved unbound attempts remain blocked. The command does not
 contact a receiver, establish external acceptance or resume a scheduler.
 A fresh successful matching receipt is required for observed delivery.
+
+### Independent pilot error assessment preparation
+
+The offline rubric reviewer receives only the selected preregistered plan
+and exact export seal, not active times, original error labels, customer
+identifiers or free text. It records one binary assessment per fixed
+category/cohort slot, prevents overwrite and omission, and seals the
+completed private review to a separately selected digest. The evaluator's
+optional independent-review mode checks the unchanged source export,
+selected protocol, plan and review digest, reporting matched, incomplete,
+disagreement or privacy-suppressed without replacing observations. This
+provides a reproducible independent assessment prerequisite, not proof of
+reviewer independence, participation, feedback or a gate decision. The
+original comparison and reporting minimum are unchanged; actual approved
+protocol, reviewer custody and merchant participation remain necessary.
+
+### December 13 validation and operational continuation
+
+#132 at `a8fb3e3` completed 17/17 CommerceOps jobs and autofix
+([49083433131](https://github.com/KhangTran69/popify/actions/runs/49083433131)):
+822 tests, 91.14% application coverage. It is prepared for independent review.
+#125–132 now have 136/136 successful jobs at their recorded heads.
+Six fresh-process receipts measured 62.659 ms acknowledgment p95; maximum
+body replay/routing 43.857 ms, lookup 6.290 ms and commit 3.818 ms.
+Overload measured 10.005 ms acknowledgment, 83.561 s order and 40.953 s
+support p95; sustained measured 8.302 ms/48.437 s/49.138 s;
+sustained dispatch measured 7.107 ms/0.077 s/1.937 s.
+All three profiles drained. The historical 4.53-second failure remains
+causally unresolved; no speculative tuning or threshold change.
+
+#133 at `20fc15b` passed 823 tests at 91.14% coverage, static, cold-start
+and PostgreSQL checks; its full run [49083460450](https://github.com/KhangTran69/popify/actions/runs/49083460450)
+still requires terminal success. Earlier #134 `71ed52f` and #135
+`fcd841a` PostgreSQL runs 49082837621 and 49082901034 explicitly passed
+the concurrent contradictory-outcome guard and the latter's managed
+reviewer session expiry after a business lock. Those revisions failed
+the inherited six timing-fixture tests; #135 also failed formatting.
+The timing corrections and reported formatting are integrated into newer
+heads. Require exact-revision CI, not inherited readiness.
+
+The reference receiver now anchors receipt publication to a directory
+descriptor and pins its configured storage identity for the running sink.
+Storage substitution or failed file/directory durability cannot acknowledge
+the event; retry retains the original bytes and immutable receipt.
+The isolated alert restore now holds delivery until separate custody
+authorization, rejects mismatched digest/receiver selections and suppresses
+historical receipt observations until a fresh matching receipt. The offline
+pilot rubric reviewer records and seals timing-blind slot assessments;
+its optional required evaluation rejects disagreements or unavailable
+evidence without overwriting the source. All these additions need their
+own validation. Neither reviewer identity, merchant participation, actual
+receiver custody, approved host loss, nor gate approval is inferred.
+
+The original 13 entries, seven gates, 85% coverage, 500 ms acknowledgment,
+120 s normal queue wait, 24 h RPO, 4 h RTO and WCAG 2.2 AA remain unchanged.
+No merge, deployment, live provider, credential or protected environment
+access is authorized by this work.
+
+### December 14 reconciliation
+
+Main advanced to `ae0bba9` by merging #127; its tree is identical to
+validated #127 (`608cf52c20f195ad33890ba598ccd9142b5dbf06`).
+The consolidated candidate retains current main ancestry and preserves
+all dependent contributions without rewriting histories.
+
+- #133 `20fc15b`, [49083460450](https://github.com/KhangTran69/popify/actions/runs/49083460450):
+  17/17 jobs plus autofix, 823 tests, 91.14% coverage.
+- #134 `a95c020`, [49084611258](https://github.com/KhangTran69/popify/actions/runs/49084611258):
+  17/17 plus autofix, 825 tests, 91.15% coverage.
+- #135 `84429eb`, [49084639329](https://github.com/KhangTran69/popify/actions/runs/49084639329):
+  17/17 plus autofix, 826 tests, 91.14% coverage.
+
+#125–135 have 187/187 successful jobs at their recorded heads and are
+prepared for independent review (the actual merge of #127 is separate).
+#136 `3d7a6e4` had 831 passing tests at 91.14%, 16/17 jobs with
+receiver formatting failure. #137 `bf1c740` had 833 passing tests at
+91.14%, 15/17 jobs; #138 `e50ca9b` had 15/17 jobs. The two latter
+Compose runs passed database unavailability and recovery assertions but
+failed final cleanup because the restore-marker read introduced
+`.restore.json.lock` in the disposable directory. The explicit cleanup
+now removes that exact lock, asserts no restore state was published,
+and still requires the directory to be empty. Corrected reported lint
+including the pilot test closure. New revisions require CI.
+
+Restored outboxes now require receipt-verifying retry delivery, reject
+direct relay and ID-only acknowledgement, reject non-head pending retry
+metadata, and refuse to authorize unbound HTTPS evidence as local custody.
+Resume revalidates all checkpoint companions under the relay lock.
+The original 13 entries, seven decision gates, coverage, latency,
+recovery and accessibility thresholds remain unchanged. Independent
+receiver custody, authorized offsite recovery, external integration
+and actual merchant participation remain external acceptance dependencies.

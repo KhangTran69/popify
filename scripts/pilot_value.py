@@ -445,8 +445,27 @@ def main(argv=None):
     parser.add_argument("--require-finalized-operator-evidence", action="store_true")
     parser.add_argument("--expected-protocol-file", type=Path)
     parser.add_argument("--require-selected-protocol", action="store_true")
+    parser.add_argument("--independent-error-review-file", type=Path)
+    parser.add_argument("--expected-error-review-digest-file", type=Path)
+    parser.add_argument("--require-independent-error-review", action="store_true")
     args = parser.parse_args(argv)
+    source_raw = None
     try:
+        review_requested = (
+            args.independent_error_review_file
+            or args.expected_error_review_digest_file
+            or args.require_independent_error_review
+        )
+        if review_requested and not (
+            args.independent_error_review_file
+            and args.expected_error_review_digest_file
+            and args.expected_plan_file
+            and args.expected_export_digest_file
+            and args.expected_protocol_file
+        ):
+            raise ValueError(
+                "Independent review requires separately selected source and review files"
+            )
         if args.require_finalized_operator_evidence and not (
             args.expected_plan_file and args.expected_export_digest_file
         ):
@@ -463,6 +482,8 @@ def main(argv=None):
             raise ValueError("An export digest requires its selected plan")
 
         def parse_bound(raw):
+            nonlocal source_raw
+            source_raw = raw
             if args.expected_export_digest_file:
                 verify_export(raw, args.expected_export_digest_file, parse_evidence)
             return parse_evidence(raw)
@@ -501,6 +522,16 @@ def main(argv=None):
             report["export_binding_status"] = (
                 "matched" if args.expected_export_digest_file else "not_checked"
             )
+        if review_requested:
+            from scripts.pilot_error_review import compare_review
+
+            report["independent_error_review"] = compare_review(
+                evidence,
+                source_raw,
+                args.independent_error_review_file,
+                args.expected_error_review_digest_file,
+                report,
+            )
         encoded = json.dumps(report, allow_nan=False, indent=2, sort_keys=True)
     except OSError:
         print("Could not read the evidence file.", file=sys.stderr)
@@ -523,6 +554,10 @@ def main(argv=None):
     if requires_comparable and not comparable:
         return 2
     if args.require_finalized_operator_evidence and report["comparison"]["status"] != "complete":
+        return 2
+    if args.require_independent_error_review and (
+        report["independent_error_review"]["status"] != "matched"
+    ):
         return 2
     return 0
 
