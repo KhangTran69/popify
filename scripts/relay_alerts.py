@@ -254,10 +254,10 @@ class LocalReceiptSink:
     def require_directory(self, fd):
         named = private_directory(self.directory)
         actual = os.fstat(fd)
-        if (
-            (named.st_dev, named.st_ino) != self.directory_identity
-            or (actual.st_dev, actual.st_ino) != self.directory_identity
-        ):
+        if (named.st_dev, named.st_ino) != self.directory_identity or (
+            actual.st_dev,
+            actual.st_ino,
+        ) != self.directory_identity:
             raise OSError("Receipt storage directory changed")
 
     def __call__(self, event):

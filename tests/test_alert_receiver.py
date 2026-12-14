@@ -62,13 +62,15 @@ def test_receiver_http_authentication_framing_and_privacy(tmp_path):
     with TestClient(make_app(directory, TOKEN), follow_redirects=False) as client:
         assert client.post("/alerts", content=raw).status_code == 401
         assert (
-            client.post("/alerts", content=raw, headers={**headers, "Authorization": "bad"})
-            .status_code
+            client.post(
+                "/alerts", content=raw, headers={**headers, "Authorization": "bad"}
+            ).status_code
             == 401
         )
         assert (
-            client.post("/alerts", content=raw, headers={**headers, "Idempotency-Key": "b" * 32})
-            .status_code
+            client.post(
+                "/alerts", content=raw, headers={**headers, "Idempotency-Key": "b" * 32}
+            ).status_code
             == 400
         )
         for data in (
