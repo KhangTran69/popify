@@ -124,6 +124,7 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
         "inconsistent_reconciliations",
         "missing_approval_subjects",
         "missing_execution_records",
+        "contradictory_execution_records",
     ):
         snapshot.append(("popify_recovery_attention_items", float(queues[kind]), {"kind": kind}))
     for item in workflow_activity(db):

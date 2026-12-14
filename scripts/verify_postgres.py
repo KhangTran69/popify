@@ -1140,6 +1140,76 @@ def run():
             assert db.get(Approval, durable_id).execution_status == "succeeded"
         print("PASS: concurrent scheduled actions observed durable preparation and invoked once")
 
+        contradictory_id = ambiguous_case("concurrent-contradictory-terminal")
+        with sessions() as db:
+            original = db.get(Approval, contradictory_id)
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{contradictory_id}"
+                )
+            )
+            action.state = "retryable"
+            original.execution_status = "queued"
+            original.next_attempt_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            alternate_id = alternate.id
+
+        denied_invocations = []
+
+        class DeniedAdapter:
+            def execute(self, request):
+                denied_invocations.append(request.idempotency_key)
+                return ActionResult("succeeded", "Unexpected synthetic outcome")
+
+        def attempt_contradictory(approval_id):
+            with sessions() as db:
+                execute_approved(
+                    db, db.get(Approval, approval_id), adapter=DeniedAdapter(), durable=True
+                )
+                db.commit()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [contradictory_id, alternate_id] * 2))
+        assert not denied_invocations, denied_invocations
+        with sessions() as db:
+            original = db.get(Approval, contradictory_id)
+            alternate = db.get(Approval, alternate_id)
+            assert original.execution_status == "evidence_changed"
+            assert alternate.execution_status == "blocked_prior_outcome"
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{contradictory_id}"
+                )
+            )
+            assert action.state == "retryable" and action.attempts == 1
+            assert alternate.attempts == 0
+            assert (
+                db.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{alternate_id}"
+                    )
+                )
+                is None
+            )
+            for operation in (queue_approval_retry, refresh_approval):
+                try:
+                    operation(db, alternate_id, "test-operator")
+                except ValueError:
+                    db.rollback()
+                else:
+                    raise AssertionError("Contradictory execution allowed recovery")
+        print("PASS: concurrent workers preserved contradictory terminal evidence without replay")
+
         def reconciliation_request(approval_id, outcome, explanation, reference):
             with sessions() as db:
                 try:

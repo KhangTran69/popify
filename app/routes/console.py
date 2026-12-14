@@ -33,7 +33,7 @@ from app.models import (
     utcnow,
 )
 from app.operations import workflow_activity
-from app.outcome import own_missing_execution, prior_missing_execution
+from app.outcome import own_execution_conflict, own_missing_execution, prior_missing_execution
 from app.presentation import record_navigation, retry_guidance
 from app.preview_scenarios import (
     execute_preview_approval,
@@ -535,6 +535,7 @@ def detail_response(
     prior_blocking_approval = None
     prior_blocking_execution = None
     missing_own_execution = False
+    conflicting_own_execution = False
     refresh_blocked_by_execution = False
     reconciliation = None
     previous_reconciliation = None
@@ -599,6 +600,7 @@ def detail_response(
                     ExecutionReconciliation, reconciliation.previous_reconciliation_id
                 )
         missing_own_execution = own_missing_execution(db, entity)
+        conflicting_own_execution = own_execution_conflict(db, entity)
         prior_blocking_execution = prior_terminal_execution(db, entity)
         if prior_blocking_execution:
             blocker_key = prior_blocking_execution.idempotency_key
@@ -620,6 +622,7 @@ def detail_response(
             refresh_blocked_by_execution
             or bool(prior_blocking_execution or prior_blocking_approval)
             or missing_own_execution
+            or conflicting_own_execution
             or not reconciliation_valid
         )
         approval_history_total = (
@@ -729,7 +732,7 @@ def detail_response(
         detail_query=detail_query,
         blocking_approval=prior_blocking_approval,
         blocking_execution=prior_blocking_execution if kind == "approval" else None,
-        missing_own_execution=missing_own_execution,
+        missing_own_execution=missing_own_execution or conflicting_own_execution,
         refresh_supported=refresh_supported,
         refresh_blocked=refresh_blocked_by_execution,
         related_total=journey["related_total"],
@@ -793,6 +796,7 @@ def detail_response(
             "prior_blocking_approval": prior_blocking_approval,
             "prior_outcome_pending": bool(prior_blocking_execution or prior_blocking_approval),
             "missing_own_execution": missing_own_execution,
+            "conflicting_own_execution": conflicting_own_execution,
             "prior_blocking_state": (
                 "reconciled_completed"
                 if prior_blocking_approval

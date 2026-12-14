@@ -1,7 +1,7 @@
 from copy import deepcopy
 from datetime import timedelta
 
-from sqlalchemy import String, cast, func, literal, select
+from sqlalchemy import String, and_, cast, func, literal, or_, select
 from sqlalchemy.orm import aliased
 
 from app import services as services_api
@@ -19,7 +19,12 @@ from app.models import (
     Order,
     utcnow,
 )
-from app.outcome import own_missing_execution, prior_missing_execution
+from app.outcome import (
+    own_execution_conflict,
+    own_missing_execution,
+    prior_missing_execution,
+    terminal_execution_conflict,
+)
 from app.reconciliation_guard import confirmed_reconciliation, valid_confirmation
 from app.services.approvals import (
     ACTION_CONTRACTS,
@@ -53,8 +58,13 @@ def prior_terminal_execution(db, approval):
             prior.subject_type == approval.subject_type,
             prior.subject_id == approval.subject_id,
             prior.id != approval.id,
-            ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
-            ~confirmed_reconciliation(ActionExecution, prior, "reconciled_not_executed"),
+            or_(
+                terminal_execution_conflict(ActionExecution, prior),
+                and_(
+                    ActionExecution.state.in_(["started", "succeeded", "ambiguous"]),
+                    ~confirmed_reconciliation(ActionExecution, prior, "reconciled_not_executed"),
+                ),
+            ),
         )
         .order_by(ActionExecution.id.desc())
     )
@@ -82,9 +92,17 @@ def refresh_approval(db, approval_id, actor):
         raise ValueError("The saved non-execution assertion is inconsistent; inspect its history.")
     if own_missing_execution(db, approval) or prior_missing_execution(db, approval):
         raise ValueError("An execution record is missing; inspect its outcome before replacement.")
-    prior_execution = prior_terminal_execution(db, approval)
+    if own_execution_conflict(db, approval):
+        raise ValueError(
+            "Execution records disagree; inspect the saved outcome before replacement."
+        )
+    if prior_terminal_execution(db, approval):
+        raise ValueError(
+            "A prior execution may have acted; inspect its outcome before replacement."
+        )
+    prior_execution = None
     if not reconciled_not_executed:
-        prior_execution = prior_execution or db.scalar(
+        prior_execution = db.scalar(
             select(ActionExecution).where(
                 ActionExecution.idempotency_key == f"approval:{approval.id}"
             )
@@ -165,8 +183,13 @@ def queue_approval_retry(db, approval_id, actor):
     ):
         raise ValueError("Action is not retryable; ambiguous outcomes require reconciliation")
     current_execution = db.scalar(
-        select(ActionExecution).where(ActionExecution.idempotency_key == f"approval:{approval.id}")
+        select(ActionExecution)
+        .where(ActionExecution.idempotency_key == f"approval:{approval.id}")
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
+    if own_execution_conflict(db, approval):
+        raise ValueError("Execution records disagree; inspect the saved outcome before retrying.")
     if current_execution and current_execution.state in ("started", "succeeded", "ambiguous"):
         raise ValueError(
             "The recorded execution may have completed; inspect its outcome before retrying"
@@ -313,6 +336,22 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
                 "approval",
                 approval.id,
                 "action_execution_missing_record_blocked",
+                correlation_id=approval.supporting_facts.get("correlation_id"),
+            )
+            db.flush()
+        return
+    if execution and own_execution_conflict(db, approval):
+        if approval.execution_status in ("queued", "retryable"):
+            approval.execution_status = "evidence_changed"
+            approval.failure_detail = (
+                "Execution records disagree. Preserve the original outcome evidence."
+            )
+            approval.next_attempt_at = None
+            audit(
+                db,
+                "approval",
+                approval.id,
+                "action_execution_conflicting_record_blocked",
                 correlation_id=approval.supporting_facts.get("correlation_id"),
             )
             db.flush()
@@ -536,6 +575,7 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
             or services_api.approval_freshness_differences(db, approval)
             or prior_terminal_execution(db, approval)
             or prior_missing_execution(db, approval)
+            or own_execution_conflict(db, approval)
         ):
             quarantine_started(db, approval, execution, "prepared_attempt_no_longer_eligible")
             return

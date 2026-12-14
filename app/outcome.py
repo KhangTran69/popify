@@ -1,6 +1,6 @@
 """Interpret terminal approval claims using their persisted execution record."""
 
-from sqlalchemy import String, cast, literal, select
+from sqlalchemy import String, cast, literal, or_, select
 
 from app.models import ActionExecution, Approval, Audit
 
@@ -61,6 +61,46 @@ def prior_missing_execution(db, approval):
         )
         .order_by(Approval.id.desc())
         .limit(1)
+    )
+
+
+def terminal_execution_conflict(execution, approval):
+    """Terminal claims and append-only outcome events cannot be downgraded to retryable."""
+
+    def recorded(state):
+        return (
+            select(Audit.id)
+            .where(
+                Audit.entity_type == "approval",
+                Audit.entity_id == approval.id,
+                Audit.event == "action_execution_" + state,
+            )
+            .correlate(approval)
+            .exists()
+        )
+
+    return execution.id.is_not(None) & or_(
+        (approval.execution_status == "succeeded") & (execution.state != "succeeded"),
+        approval.execution_status.in_(
+            ("ambiguous", "disputed", "reconciled_completed", "reconciled_not_executed")
+        )
+        & (execution.state != "ambiguous"),
+        recorded("succeeded") & (execution.state != "succeeded"),
+        recorded("ambiguous") & (execution.state != "ambiguous"),
+    )
+
+
+def own_execution_conflict(db, approval):
+    return bool(
+        db.scalar(
+            select(terminal_execution_conflict(ActionExecution, Approval))
+            .select_from(Approval)
+            .outerjoin(
+                ActionExecution,
+                ActionExecution.idempotency_key == literal("approval:") + cast(Approval.id, String),
+            )
+            .where(Approval.id == approval.id)
+        )
     )
 
 

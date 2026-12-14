@@ -8,7 +8,7 @@ from sqlalchemy import cast as sql_cast
 
 from app.config import settings
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
-from app.outcome import missing_execution_claim
+from app.outcome import missing_execution_claim, terminal_execution_conflict
 from app.reconciliation_guard import inconsistent_confirmation
 from app.services import as_utc
 from app.store_scope import approval_subject_missing, case_scope_condition
@@ -179,6 +179,19 @@ def queue_summary(db):
         )
         or 0
     )
+    result["contradictory_execution_records"] = (
+        db.scalar(
+            select(func.count())
+            .select_from(Approval)
+            .join(
+                ActionExecution,
+                ActionExecution.idempotency_key
+                == literal("approval:") + sql_cast(Approval.id, String),
+            )
+            .where(terminal_execution_conflict(ActionExecution, Approval))
+        )
+        or 0
+    )
     result["missing_approval_subjects"] = (
         db.scalar(select(func.count()).select_from(Approval).where(approval_subject_missing())) or 0
     )
@@ -337,12 +350,12 @@ def operational_snapshot(db, *, preview=False):
             "A persisted execution has no recorded terminal outcome.",
             "Inspect the original attempt and reconciliation evidence; never redispatch an unknown outcome.",
         )
-    if queues["missing_execution_records"]:
+    if queues["missing_execution_records"] or queues["contradictory_execution_records"]:
         alert(
             "execution_record_integrity_failed",
             "critical",
-            "Saved approval or attempt evidence lacks its execution record.",
-            "Preserve the audit and decisions; investigate the missing record before any replay.",
+            "Saved approval or attempt evidence has a missing or contradictory execution record.",
+            "Preserve the audit and decisions; investigate the record before any replay.",
         )
     if queues["inconsistent_reconciliations"]:
         alert(

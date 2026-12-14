@@ -413,3 +413,15 @@ a stale session must neither process it twice nor overwrite its order
 with an older timestamp, and must not claim a receipt whose store no
 longer matches the selection. No source-row repair or real configuration
 change is authorized. Require exact-revision tests and workload evidence.
+
+### Contradictory terminal evidence
+
+A surviving execution row is insufficient if its state contradicts a
+terminal approval claim or an append-only success/ambiguous audit event.
+The worker, replacement, retry, reconciliation, recovery view and durable
+monitor now detect this contradiction. A queued record is blocked without
+another attempt, and historical evidence is retained. The missing-record
+incident code also covers contradictory records, with separate aggregate
+counts. Existing valid nonexecution reconciliation still permits a
+separately reviewed action. No historical data is repaired or live
+provider operation authorized. Require exact-revision verification.
