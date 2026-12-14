@@ -4,7 +4,7 @@
   <div class="headline"><div><div class="eyebrow">ADMINISTRATION / IDENTITY</div><h1>Operator accounts</h1>
     <p class="sub">Review access and revoke sessions. New accounts and password resets are provisioned through the trusted deployment terminal.</p></div></div>
   <section class="panel">
-    <div class="table-scroll"><table><caption class="field-help">Managed single-store operators</caption>
+    <div class="table-scroll" role="region" aria-label="Managed operator accounts" tabindex="0"><table><caption class="field-help">Managed single-store operators</caption>
       <thead><tr><th scope="col">Operator</th><th scope="col">Role</th><th scope="col">Access</th><th scope="col">Active sessions</th><th scope="col">Actions</th></tr></thead>
       <tbody>{% for row in operators %}<tr>
         <td>{{ row.username }}{% if row.username == actor %} (you){% endif %}</td>

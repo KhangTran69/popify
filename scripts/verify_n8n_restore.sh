@@ -56,6 +56,7 @@ fi
 [[ ! -e "$work/running.gpg" ]]
 docker compose stop n8n
 docker compose exec -T api python -m scripts.verify_outage queue --key ci-n8n-restored-volume --confirm-disposable
+docker compose exec -T api python -m scripts.verify_restored_workflows --attempt-stage seed --confirm-disposable
 # Verify a private temporary copy including any stopped WAL/journal.
 # SQLite may replay a journal on that copy, never on the source volume.
 sqlite_integrity "$source"
@@ -132,12 +133,13 @@ EOF
 switched=1
 docker compose -f docker-compose.yml -f "$work/restore.yml" up -d --no-deps --force-recreate --wait --wait-timeout 120 db api
 docker compose exec -T api python -m scripts.verify_outage pending --key ci-n8n-restored-volume --confirm-disposable
+docker compose exec -T api python -m scripts.verify_restored_workflows --attempt-stage pending --confirm-disposable
 docker compose -f docker-compose.yml -f "$work/restore.yml" up -d --no-deps --force-recreate --wait --wait-timeout 180 n8n
 restored_id=$(docker compose ps -q n8n)
 actual=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/home/node/.n8n"}}{{.Name}}{{end}}{{end}}' "$restored_id")
 [[ "$actual" == "$volume" ]]
 docker compose exec -T api python -m scripts.verify_outage recovered --key ci-n8n-restored-volume --confirm-disposable
-docker compose exec -T api python -m scripts.verify_restored_workflows --confirm-disposable
+docker compose exec -T api python -m scripts.verify_restored_workflows --attempt-stage recovered --confirm-disposable
 # Record this actual isolated recovery's matching stack digest. A copy on
 # this CI runner is only a same-device simulation, not verified offsite custody.
 mkdir -m 700 "$work/stack-survivor" "$work/stack-health"
@@ -181,6 +183,33 @@ with open(sys.argv[1]) as source:
 assert (result["integrity"], result["redundancy"], result["rehearsal"],
         result["key_usability"]) == ("verified", "verified", "passed", "verified")
 PY
+# Pass only the aggregate synthetic receipts to the actual monitor code inside
+# the isolated API image. A missing receipt must not clear a known failure.
+python3 -c 'import json,sys; print(json.dumps([json.load(open(path)) for path in sys.argv[1:]]))' \
+  "$work/stack-health/failed.json" "$work/stack-health/aggregate.json" |
+  docker compose exec -T api python -c '
+import json, sys, tempfile, time
+from pathlib import Path
+from scripts.check_operations import add_stack_health, alert_transitions
+from scripts.recovery_chain import write_private
+
+failed, recovered = json.load(sys.stdin)
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    write_private(root / "failed.json", failed)
+    write_private(root / "recovered.json", recovered)
+    now = int(time.time())
+    previous = {}
+    for filename, expected in (("failed.json", "opened"), ("missing.json", None), ("recovered.json", "resolved")):
+        snapshot = {"status": "healthy", "alerts": []}
+        add_stack_health(snapshot, root / filename, 3600, now)
+        previous, events = alert_transitions(previous, snapshot, now, 900)
+        transitions = [event["transition"] for event in events if event["code"] == "stack_redundancy_failed"]
+        assert transitions == ([expected] if expected else [])
+        assert ("stack_redundancy_failed" in previous) == (expected != "resolved")
+    assert not previous
+print("PASS: actual recovery receipt opened alert, missing observation preserved it, verified replacement resolved it")
+'
 if docker volume inspect "$source" >/dev/null 2>&1; then
   echo "Original disposable n8n source volume unexpectedly exists" >&2; exit 1
 fi

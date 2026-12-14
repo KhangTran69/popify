@@ -39,6 +39,10 @@ EVENT_COPY = {
         "Operator rejected",
         "The decision is recorded and no action should execute.",
     ),
+    "action_attempt_prepared": (
+        "Action attempt checkpoint saved",
+        "The attempt was committed before invocation; this is not a completed outcome.",
+    ),
     "execution_outcome_reconciled": (
         "Execution outcome reconciled · operator assertion",
         "The operator conclusion is saved; the original execution remains recorded.",
@@ -213,6 +217,14 @@ def record_guidance(
                 "action": "The decision and execution records disagree. Inspect their saved history and ask a maintainer to resolve the data before reporting an outcome.",
                 "href": "#operational-journey",
                 "link": "Inspect saved history",
+            }
+        if action_execution and action_execution.state == "started":
+            return {
+                "tone": "bad",
+                "state": "Execution outcome not recorded",
+                "action": "An attempt has been durably prepared. Wait for its saved result or worker quarantine; do not submit another action.",
+                "href": "#operational-journey",
+                "link": "Inspect attempt history",
             }
         if status in ("ambiguous", "disputed"):
             return {

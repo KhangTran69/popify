@@ -15,6 +15,9 @@ document.addEventListener('submit', event => {
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 
+// A failed sign-in must have a discoverable focus target even after a full page load.
+document.querySelector('[data-focus-on-load]')?.focus();
+
 // Timed reloads interrupt virtual-cursor reading even without DOM focus.
 // Keep manual refresh as the default; remember opt-in only for this run.
 const runPage = document.querySelector('[data-auto-refresh="true"]');

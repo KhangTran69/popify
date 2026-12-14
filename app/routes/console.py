@@ -628,6 +628,7 @@ def detail_response(kind, record_id, request, actor, db, status_code=200):
     preview_run_due = bool(
         kind == "approval"
         and entity.execution_status in ("queued", "retryable")
+        and not (own_action_execution and own_action_execution.state == "started")
         and (not entity.next_attempt_at or as_utc(entity.next_attempt_at) <= utcnow())
     )
     guidance = record_guidance(
