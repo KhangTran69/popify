@@ -28,9 +28,9 @@ RECEIPT_NAME = re.compile(r"[0-9a-f]{32}\.json")
 
 
 def canonical(value):
-    return (json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode(
-        "ascii"
-    )
+    return (
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n"
+    ).encode("ascii")
 
 
 def validate_event(item):
