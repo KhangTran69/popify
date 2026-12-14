@@ -141,7 +141,9 @@ def record_scope(db, case, shop):
     )
 
 
-def queue_support(db, message, order_ref, email, request_key=None, *, actor="system"):
+def queue_support(
+    db, message, order_ref, email, request_key=None, *, actor="system", authorize_change=None
+):
     bound_transaction_lock_wait(db)
     shop = selected_store()
     key = request_key or str(uuid.uuid4())
@@ -181,6 +183,8 @@ def queue_support(db, message, order_ref, email, request_key=None, *, actor="sys
         raise SupportRequestKeyConflict(
             "request_key is already associated with different inquiry details"
         ) from None
+    if authorize_change:
+        authorize_change()
     record_scope(db, case, shop)
     audit(db, "case", case.id, "inquiry_queued", actor=actor, correlation_id=key)
     db.commit()

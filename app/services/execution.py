@@ -70,7 +70,7 @@ def prior_terminal_execution(db, approval):
     )
 
 
-def refresh_approval(db, approval_id, actor):
+def refresh_approval(db, approval_id, actor, *, authorize_change=None):
     """Create a new pending revision while preserving the original approval record."""
     approval = lock_approval_lifecycle(db, approval_id)
     if approval.replacement_approval_id:
@@ -114,6 +114,8 @@ def refresh_approval(db, approval_id, actor):
     differences = services_api.approval_freshness_differences(db, approval)
     if not differences and not reconciled_not_executed:
         raise ValueError("The approval evidence is current; refresh is not needed.")
+    if authorize_change:
+        authorize_change()
     action, facts = replacement_approval_facts(db, approval, actor)
     if (approval.kind, approval.subject_type, action) not in ACTION_CONTRACTS:
         raise ValueError("The current action has no registered mock adapter.")
@@ -169,7 +171,7 @@ def retry_delay(attempt, retry_after=None):
     )
 
 
-def queue_approval_retry(db, approval_id, actor):
+def queue_approval_retry(db, approval_id, actor, *, authorize_change=None):
     """Queue one operator-authorized retry under the subject lifecycle lock."""
     approval = lock_approval_lifecycle(db, approval_id)
     if approval.replacement_approval_id:
@@ -211,6 +213,8 @@ def queue_approval_retry(db, approval_id, actor):
             settings.shopify_store_domain and order.shop_domain != settings.shopify_store_domain
         ):
             raise ValueError("Order is outside the selected store or lacks scope evidence")
+    if authorize_change:
+        authorize_change()
     if is_resolved_block:
         differences = services_api.approval_freshness_differences(db, approval)
         if differences:

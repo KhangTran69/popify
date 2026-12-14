@@ -37,6 +37,16 @@ def operator(request: Request, db: Session = Depends(get_db)):
     raise HTTPException(401, "Sign in to access the operator console")
 
 
+def verify_mutation_actor(request, db, actor):
+    """Recheck managed identity after waiting on business-record locks."""
+    if not settings.managed_identity or settings.preview_mode:
+        return
+    account = session_account(db, request.session.get("identity_token"), lock_mutation=True)
+    if account is None or account.username != actor or account.role != request.state.operator_role:
+        request.session.clear()
+        raise HTTPException(401, "Sign in again before submitting this action")
+
+
 def require_roles(*roles):
     def authorized(request: Request, actor=Depends(operator)):
         if request.state.operator_role not in roles:
