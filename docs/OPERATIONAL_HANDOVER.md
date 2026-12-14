@@ -397,3 +397,35 @@ The original 13 entries, seven decision gates, coverage, latency,
 recovery and accessibility thresholds remain unchanged. Independent
 receiver custody, authorized offsite recovery, external integration
 and actual merchant participation remain external acceptance dependencies.
+
+### Reference receiver receipt custody recovery
+
+The sender checkpoint is not a backup of the independently operated
+receiver's receipts. The optional reference receiver checkpoint tool
+captures only canonical privacy-bounded final receipts under the receiver
+publication lock, rejects unknown/interrupted artifacts and verifies
+the selected receiver binding. Keep the plaintext snapshot in private
+staging outside receipt storage. Record its digest separately and use
+the approved encrypted custody process before moving it off host.
+
+```sh
+python -m scripts.receiver_checkpoint --receiver-url-file SELECTED_URL \
+  --receiver-binding-key-file SELECTED_BINDING_KEY capture RECEIPTS SNAPSHOT \
+  --confirm-private-staging
+python -m scripts.receiver_checkpoint --receiver-url-file SELECTED_URL \
+  --receiver-binding-key-file SELECTED_BINDING_KEY restore SNAPSHOT NEW_RECEIPTS \
+  --expected-sha256 INDEPENDENT_DIGEST --confirm-isolated
+```
+
+The restore verifies every original canonical receipt, creates a fresh
+private directory and checks the complete inventory before publication.
+No receiver process is started or contacted. Reconcile actual custody,
+approved endpoint, receiver credentials, encryption/key availability,
+and independent sender and receiver recovery points before any authorized
+restart. The sender's separate restore hold remains required. Synthetic
+tests simulate loss of both receipt and outbox storage after a committed
+receipt but before its acknowledgment, and verify replay of the exact
+same event rather than another immutable receipt. This is not operational
+RPO/RTO, actual offsite custody or staffed response evidence. The
+checkpoint is intentionally bounded; investigate incomplete/unknown
+storage and capacity before expanding the approved reference profile.

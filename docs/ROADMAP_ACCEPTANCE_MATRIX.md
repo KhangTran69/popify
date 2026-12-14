@@ -627,3 +627,17 @@ The original 13 entries, seven decision gates, coverage, latency,
 recovery and accessibility thresholds remain unchanged. Independent
 receiver custody, authorized offsite recovery, external integration
 and actual merchant participation remain external acceptance dependencies.
+
+### Paired sender and reference receiver recovery
+
+The optional private receiver inventory now binds canonical final receipt
+records to a separately selected receiver identity, requires a verified
+digest for fresh isolated restore, and refuses unknown, incomplete or
+noncanonical receipt storage. The paired recovery regression recreates
+both sender and reference-receiver state from independently selected
+snapshots after an interrupted acknowledgment and checks original event
+identity, backoff and one immutable receipt. This is local synthetic
+preparation only; authorized encrypted custody, actual independent
+receiver survival, coordinated recovery point, measured RPO/RTO and
+staffed response remain unverified. No original acceptance requirement
+or authorization boundary is changed.
