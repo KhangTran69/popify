@@ -167,7 +167,7 @@ def run():
         with sessions() as holder, sessions() as worker:
             holder.execute(text("LOCK TABLE approvals IN ACCESS EXCLUSIVE MODE"))
             try:
-                scan_delayed(settings.n8n_webhook_secret, worker)
+                scan_delayed([settings.n8n_webhook_secret], worker)
                 raise AssertionError("Exception worker unexpectedly acquired held table lock")
             except DBAPIError as exc:
                 assert getattr(exc.orig, "sqlstate", None) == "55P03"
@@ -184,7 +184,7 @@ def run():
                     "reason": "database_lock_timeout",
                 }
             holder.rollback()
-            scan_delayed(settings.n8n_webhook_secret, worker)
+            scan_delayed([settings.n8n_webhook_secret], worker)
             event = worker.scalar(
                 select(Audit)
                 .where(Audit.entity_type == "workflow", Audit.entity_id == 3)
