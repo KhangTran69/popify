@@ -874,3 +874,9 @@ def test_failed_receipt_rechecks_scope_before_recording_retry(monkeypatch):
         assert delivery.error is None and delivery.next_attempt_at is None
         assert db.scalar(select(Order)) is None
         assert db.scalar(select(Audit)) is None
+
+
+def test_locked_receipts_refresh_cached_state_and_preserve_newer_order():
+    from scripts.verify_postgres import verify_cached_receipt_state
+
+    verify_cached_receipt_state(TestingSession)

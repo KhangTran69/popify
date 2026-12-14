@@ -399,3 +399,17 @@ The 500 ms p95 threshold and complete-observation checks are unchanged.
 Historical coarse logs remain valid at their recorded revision; do not
 reinterpret them as fine-grained evidence or claim the original incident
 has been causally resolved. No live credentials or external calls.
+
+### Locked receipt and retry state
+
+Receipt processing, failure recovery, duplicate lookup and manual retry
+refresh locked ORM identities instead of relying on previously loaded row
+attributes. The order update comparison refreshes the locked order, and
+delayed scanning captures current locked facts. Explicit operator receipt
+and support retry transactions also use the existing bounded lock policy.
+A shared regression exercises two independent sessions in the isolated
+PostgreSQL verifier and SQLite suite: after a committed newer receipt,
+a stale session must neither process it twice nor overwrite its order
+with an older timestamp, and must not claim a receipt whose store no
+longer matches the selection. No source-row repair or real configuration
+change is authorized. Require exact-revision tests and workload evidence.

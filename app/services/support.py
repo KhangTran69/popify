@@ -145,7 +145,9 @@ def queue_support(db, message, order_ref, email, request_key=None, *, actor="sys
     bound_transaction_lock_wait(db)
     shop = selected_store()
     key = request_key or str(uuid.uuid4())
-    existing = db.scalar(select(Case).where(Case.request_key == key))
+    existing = db.scalar(
+        select(Case).where(Case.request_key == key).execution_options(populate_existing=True)
+    )
     if existing:
         if not case_scope_allowed(db, existing.id) or not _same_support_request(
             existing, message, order_ref, email
@@ -167,7 +169,9 @@ def queue_support(db, message, order_ref, email, request_key=None, *, actor="sys
             db.add(case)
             db.flush()
     except IntegrityError:
-        existing = db.scalar(select(Case).where(Case.request_key == key))
+        existing = db.scalar(
+            select(Case).where(Case.request_key == key).execution_options(populate_existing=True)
+        )
         if (
             existing
             and case_scope_allowed(db, existing.id)
@@ -250,7 +254,12 @@ def process_support(db, case):
     except Exception as exc:  # noqa: BLE001 - persist bounded support failure after rollback
         db.rollback()
         bound_worker_lock_wait(db)
-        case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+        case = db.scalar(
+            select(Case)
+            .where(Case.id == case_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if case is None:
             raise LookupError("Inquiry no longer exists") from None
         if (

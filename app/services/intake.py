@@ -73,7 +73,13 @@ def equal_timestamp_differences(order, data, payload):
 
 def process_delivery(db: Session, delivery_id: int):
     bound_worker_lock_wait(db)
-    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
+    # A row lock does not refresh SQLAlchemy's existing identity-map object.
+    delivery = db.scalar(
+        select(Delivery)
+        .where(Delivery.id == delivery_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if not delivery or delivery.status == "processed":
         return {"status": "duplicate"}
     if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:
@@ -122,6 +128,7 @@ def process_delivery(db: Session, delivery_id: int):
                 Order.external_id == data["external_id"],
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if order:
             if data["source_updated_at"] > as_utc(order.source_updated_at):
@@ -197,7 +204,12 @@ def process_delivery(db: Session, delivery_id: int):
     except Exception as exc:  # noqa: BLE001 - persist bounded delivery failure after rollback
         db.rollback()
         bound_worker_lock_wait(db)
-        delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
+        delivery = db.scalar(
+            select(Delivery)
+            .where(Delivery.id == delivery_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         if not delivery or delivery.status == "processed":
             return {"status": "duplicate"}
         if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:

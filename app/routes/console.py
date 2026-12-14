@@ -20,7 +20,7 @@ from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import get_db
+from app.db import bound_transaction_lock_wait, get_db
 from app.dispatch import notify
 from app.models import (
     ActionExecution,
@@ -882,7 +882,13 @@ def retry_delivery(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
+    bound_transaction_lock_wait(db)
+    delivery = db.scalar(
+        select(Delivery)
+        .where(Delivery.id == delivery_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if not delivery:
         raise HTTPException(404) from None
     if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:
@@ -1141,7 +1147,13 @@ def retry_case(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+    bound_transaction_lock_wait(db)
+    case = db.scalar(
+        select(Case)
+        .where(Case.id == case_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if not case:
         raise HTTPException(404) from None
     if not case_scope_allowed(db, case.id):

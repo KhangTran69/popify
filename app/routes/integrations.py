@@ -179,7 +179,11 @@ def shopify_order(
     mark(request, "validated")
     bound_transaction_lock_wait(db)
     mark(request, "lock_policy_ready")
-    existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
+    existing = db.scalar(
+        select(Delivery)
+        .where(Delivery.webhook_id == webhook_id)
+        .execution_options(populate_existing=True)
+    )
     mark(request, "delivery_checked")
     if existing:
         return acknowledge_existing_delivery(
@@ -214,7 +218,11 @@ def shopify_order(
     except IntegrityError:
         db.rollback()
         bound_transaction_lock_wait(db)
-        existing = db.scalar(select(Delivery).where(Delivery.webhook_id == webhook_id))
+        existing = db.scalar(
+            select(Delivery)
+            .where(Delivery.webhook_id == webhook_id)
+            .execution_options(populate_existing=True)
+        )
         if existing:
             return acknowledge_existing_delivery(
                 db, existing, shop=shop, topic=topic, event_id=event_id, payload=payload

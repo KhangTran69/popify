@@ -27,7 +27,12 @@ def process_next_delivery(db):
     )
     if settings.shopify_store_domain:
         query = query.where(Delivery.shop_domain == settings.shopify_store_domain)
-    pending = db.scalar(query.order_by(Delivery.id).with_for_update(skip_locked=True).limit(1))
+    pending = db.scalar(
+        query.order_by(Delivery.id)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+        .limit(1)
+    )
     return process_delivery(db, pending.id) if pending else {"status": "idle"}
 
 
@@ -144,6 +149,7 @@ def scan_delayed_orders(db):
             .where(eligible)
             .order_by(Order.created_at, Order.id)
             .with_for_update(of=Order, skip_locked=True)
+            .execution_options(populate_existing=True)
             .limit(100)
         )
     )
