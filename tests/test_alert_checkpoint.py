@@ -16,6 +16,7 @@ from scripts.relay_alerts import (
     HTTPSReceiptSink,
     LocalReceiptSink,
     TemporaryDeliveryError,
+    relay_pending,
     relay_with_retry,
     remote_event_bytes,
 )
@@ -124,3 +125,98 @@ def test_checkpoint_rejects_corruption_and_missing_source(tmp_path):
     with pytest.raises(ValueError):
         restore(checkpoint, digest, tmp_path / "restore")
     assert not (tmp_path / "restore").exists()
+
+
+def test_local_restore_requires_verified_local_retry_relay(tmp_path, monkeypatch):
+    source = tmp_path / "outbox.json"
+    event = update_outbox(
+        source,
+        {
+            "status": "attention",
+            "alerts": [
+                {
+                    "code": "orders_overdue",
+                    "severity": "warning",
+                    "message": "Synthetic queue",
+                    "action": "Inspect",
+                }
+            ],
+        },
+    )[0]
+    checkpoint = tmp_path / "checkpoint.json"
+    digest = publish_checkpoint(source, checkpoint)
+    target = tmp_path / "restored"
+    restore(checkpoint, digest, target)
+    outbox = target / "outbox.json"
+    authorize_resume(outbox, digest, None, confirm_custody=True, now=1000)
+    receipts = tmp_path / "receipts"
+    receipts.mkdir(mode=0o700)
+    local = LocalReceiptSink(receipts)
+    https = HTTPSReceiptSink("https://example.test/alerts", "synthetic-token-123456")
+
+    def unexpected(_event):
+        pytest.fail("Restored local custody attempted an unbound HTTPS request")
+
+    monkeypatch.setattr(https, "deliver", unexpected)
+    with pytest.raises(ValueError, match="verified receipt delivery"):
+        relay_with_retry(outbox, https, record_delivery_evidence=True)
+    with pytest.raises(ValueError, match="verified receipt delivery"):
+        relay_with_retry(outbox, local)
+    with pytest.raises(ValueError, match="retry relay"):
+        relay_pending(outbox, local)
+    with pytest.raises(ValueError, match="ID-only acknowledgement"):
+        manual_acknowledge(outbox, event["event_id"])
+    assert update_outbox(outbox) == [event]
+    assert not list(receipts.glob("*.json"))
+    assert relay_with_retry(
+        outbox, local, now=lambda: 1001, record_delivery_evidence=True
+    )["delivered"] == 1
+    assert inspect(outbox, "local", 1001, 60)["status"] == "observed"
+    assert update_outbox(outbox) == []
+
+
+def test_checkpoint_rejects_retry_for_later_pending_event(tmp_path):
+    from scripts.relay_alerts import event_digest
+
+    outbox = tmp_path / "outbox.json"
+    events = update_outbox(
+        outbox,
+        {
+            "status": "attention",
+            "alerts": [
+                {
+                    "code": code,
+                    "severity": "warning",
+                    "message": "Synthetic queue",
+                    "action": "Inspect",
+                }
+                for code in ("orders_overdue", "support_overdue")
+            ],
+        },
+    )
+    assert len(events) == 2
+    value = json.loads(capture(outbox))
+    value["retry"] = {
+        "version": 2,
+        "event_id": events[1]["event_id"],
+        "event_sha256": event_digest(events[1]),
+        "attempts": 1,
+        "next_attempt_epoch": 1005,
+        "reason": "in_flight",
+    }
+    with pytest.raises(ValueError, match="non-head"):
+        validate_checkpoint(value)
+
+
+def test_unbound_https_history_cannot_authorize_local_custody(tmp_path):
+    source = tmp_path / "outbox.json"
+    update_outbox(source, {"status": "healthy", "alerts": []})
+    record(source, "https", 999)
+    checkpoint = tmp_path / "checkpoint.json"
+    digest = publish_checkpoint(source, checkpoint)
+    target = tmp_path / "restored"
+    restore(checkpoint, digest, target)
+    with pytest.raises(ValueError, match="HTTPS delivery"):
+        authorize_resume(
+            target / "outbox.json", digest, None, confirm_custody=True, now=1000
+        )

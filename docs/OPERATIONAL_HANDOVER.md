@@ -333,3 +333,12 @@ For verified local-only custody, the separate local confirmation is
 available; unresolved unbound attempts remain blocked. The command does not
 contact a receiver, establish external acceptance or resume a scheduler.
 A fresh successful matching receipt is required for observed delivery.
+
+After release, a restored handoff must use the retry-aware relay with
+recorded matching receipt evidence. The legacy direct relay and ID-only
+manual acknowledgement cannot drain a restored outbox. A local-only
+release cannot authorize an unbound HTTPS receiver. A checkpoint with
+retry evidence for a later pending event, rather than the head, is
+inconsistent and requires investigation. Unbound historical HTTPS delivery
+does not qualify as local custody. These constraints preserve the original
+retry deadline and do not affect un-restored legacy outboxes.

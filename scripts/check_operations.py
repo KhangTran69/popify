@@ -420,11 +420,13 @@ def manual_acknowledge(path, event_id):
     matching relay. Take the same lock as the relay so selection cannot race
     the ID-only acknowledgement.
     """
-    from scripts.delivery_evidence import enforce_selection
+    from scripts.delivery_evidence import enforce_selection, require_restored_handoff_released
     from scripts.relay_alerts import require_retry_receiver, retry_record
 
     path = Path(path)
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        if require_restored_handoff_released(path, None) is not None:
+            raise ValueError("Restored handoff cannot use ID-only acknowledgement")
         enforce_selection(path, None)
         pending = update_outbox(path)
         with locked_state(path.with_name(path.name + ".retry.json")) as (_, previous):

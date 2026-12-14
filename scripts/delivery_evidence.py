@@ -187,6 +187,11 @@ def validate(data):
 
 
 def record(outbox, kind, now, *, binding=None):
+    hold = require_restored_handoff_released(outbox, binding)
+    if hold is not None and (
+        (binding is None and kind != "local") or (binding is not None and kind != "https")
+    ):
+        raise ValueError("Restored delivery evidence must match receiver custody")
     receipt = {"version": 1, "kind": kind, "verified_at_epoch": now}
     if binding is not None:
         receipt.update(version=2, receiver_binding=binding)
