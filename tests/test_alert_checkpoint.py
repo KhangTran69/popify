@@ -79,14 +79,13 @@ def test_host_loss_preserves_bound_pending_receipt_and_retry(tmp_path, monkeypat
         manual_acknowledge(restored, first["event_id"])
     for wrong_digest, wrong_binding in (("0" * 64, binding), (digest, "0" * 64)):
         with pytest.raises(ValueError):
-            authorize_resume(
-                restored, wrong_digest, wrong_binding, confirm_custody=True, now=1001
-            )
+            authorize_resume(restored, wrong_digest, wrong_binding, confirm_custody=True, now=1001)
     with pytest.raises(ValueError):
         authorize_resume(restored, digest, binding)
-    assert authorize_resume(
-        restored, digest, binding, confirm_custody=True, now=1001
-    )["status"] == "resume_authorized"
+    assert (
+        authorize_resume(restored, digest, binding, confirm_custody=True, now=1001)["status"]
+        == "resume_authorized"
+    )
     assert inspect(restored, "https", 1001, 60, expected_binding=binding)["status"] == "unobserved"
 
     # Only the original receiver can receive the restored immutable event.
@@ -168,9 +167,12 @@ def test_local_restore_requires_verified_local_retry_relay(tmp_path, monkeypatch
         manual_acknowledge(outbox, event["event_id"])
     assert update_outbox(outbox) == [event]
     assert not list(receipts.glob("*.json"))
-    assert relay_with_retry(
-        outbox, local, now=lambda: 1001, record_delivery_evidence=True
-    )["delivered"] == 1
+    assert (
+        relay_with_retry(outbox, local, now=lambda: 1001, record_delivery_evidence=True)[
+            "delivered"
+        ]
+        == 1
+    )
     assert inspect(outbox, "local", 1001, 60)["status"] == "observed"
     assert update_outbox(outbox) == []
 
@@ -217,6 +219,4 @@ def test_unbound_https_history_cannot_authorize_local_custody(tmp_path):
     target = tmp_path / "restored"
     restore(checkpoint, digest, target)
     with pytest.raises(ValueError, match="HTTPS delivery"):
-        authorize_resume(
-            target / "outbox.json", digest, None, confirm_custody=True, now=1000
-        )
+        authorize_resume(target / "outbox.json", digest, None, confirm_custody=True, now=1000)
