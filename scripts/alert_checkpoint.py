@@ -58,9 +58,7 @@ def validate_checkpoint(value):
         raise ValueError("Invalid alert checkpoint")
     outbox = value["outbox"]
     validate_outbox(outbox)
-    selection = (
-        validate_selection(value["receiver"]) if value["receiver"] is not None else None
-    )
+    selection = validate_selection(value["receiver"]) if value["receiver"] is not None else None
     retry = retry_record(value["retry"])
     delivery = validate_delivery(value["delivery"]) if value["delivery"] is not None else None
     if retry.get("version") == 3 and retry["receiver_binding"] != selection:
@@ -251,7 +249,9 @@ def main(argv=None):
                 args.outbox, args.expected_sha256, binding, confirm_custody=True
             )
     except (OSError, ValueError):
-        print(json.dumps({"status": "unavailable", "detail": "Alert checkpoint verification failed"}))
+        print(
+            json.dumps({"status": "unavailable", "detail": "Alert checkpoint verification failed"})
+        )
         return 2
     print(json.dumps(result))
     return 0

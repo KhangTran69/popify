@@ -463,7 +463,9 @@ def main(argv=None):
             and args.expected_export_digest_file
             and args.expected_protocol_file
         ):
-            raise ValueError("Independent review requires separately selected source and review files")
+            raise ValueError(
+                "Independent review requires separately selected source and review files"
+            )
         if args.require_finalized_operator_evidence and not (
             args.expected_plan_file and args.expected_export_digest_file
         ):
