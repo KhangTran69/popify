@@ -641,3 +641,23 @@ preparation only; authorized encrypted custody, actual independent
 receiver survival, coordinated recovery point, measured RPO/RTO and
 staffed response remain unverified. No original acceptance requirement
 or authorization boundary is changed.
+
+### December 15 integration and coordinated reference recovery
+
+#140 `61afd12` retains the merged #139 tree and both exact main dependency
+blobs (FastAPI 0.165.2). #141 `6d6fdb4` descends from both and adds sender
+custody identity checks. Main `7bed00f` and #139 `f18e2a3` each passed
+17/17 CommerceOps jobs plus autofix. At this checkpoint #140 had seven
+successful jobs and ten running, including its passing cold-start,
+PostgreSQL concurrency and browser checks; #141 CommerceOps was queued.
+Neither new candidate is ready until its full exact-revision checks pass.
+
+The coordinated local reference recovery candidate captures sender and receiver
+at a shared locked cut, verifies selected binding and matching pending receipts,
+rejects inconsistent order or missing surviving acknowledged retry evidence,
+and publishes both restored directories together with the sender still held.
+Its regression exercises interrupted acknowledgments, concurrent replay,
+lock ownership, digest mismatch and interrupted restore publication.
+This only applies to a dedicated local reference receiver, not an independently
+hosted or approved receiver. Actual independent custody and measured host-loss
+recovery remain required. No original acceptance entry or gate is waived.
