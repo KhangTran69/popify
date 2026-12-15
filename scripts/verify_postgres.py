@@ -1210,6 +1210,71 @@ def run():
                     raise AssertionError("Contradictory execution allowed recovery")
         print("PASS: concurrent workers preserved contradictory terminal evidence without replay")
 
+        interrupted_id = ambiguous_case("concurrent-unfinished-preparation", execute_attempt=False)
+
+        class Interrupted(BaseException):
+            pass
+
+        class InterruptedAdapter:
+            def execute(self, _request):
+                raise Interrupted()
+
+        with sessions() as db:
+            try:
+                execute_approved(
+                    db, db.get(Approval, interrupted_id), adapter=InterruptedAdapter(), durable=True
+                )
+            except Interrupted:
+                db.rollback()
+            else:
+                raise AssertionError("Synthetic interruption did not occur")
+        with sessions() as db:
+            original = db.get(Approval, interrupted_id)
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{interrupted_id}"
+                )
+            )
+            assert action.state == "started" and action.attempts == 1
+            action.state = "retryable"
+            original.execution_status = "queued"
+            original.next_attempt_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            interrupted_alternate_id = alternate.id
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [interrupted_id, interrupted_alternate_id] * 2))
+        assert not denied_invocations, denied_invocations
+        with sessions() as db:
+            assert db.get(Approval, interrupted_id).execution_status == "evidence_changed"
+            alternate = db.get(Approval, interrupted_alternate_id)
+            assert alternate.execution_status == "blocked_prior_outcome" and alternate.attempts == 0
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{interrupted_id}"
+                )
+            )
+            assert action.state == "retryable" and action.attempts == 1
+            assert (
+                db.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{interrupted_alternate_id}"
+                    )
+                )
+                is None
+            )
+        print("PASS: unmatched durable preparation blocked concurrent original and replacement")
+
         def reconciliation_request(approval_id, outcome, explanation, reference):
             with sessions() as db:
                 try:

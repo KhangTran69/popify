@@ -963,3 +963,66 @@ def test_terminal_audit_cannot_be_downgraded_to_retryable(claim):
     page = client.get(f"/approvals/{original_id}")
     assert "Persisted outcome inconsistent" in page.text
     assert "Requeue approved action" not in page.text
+
+
+@pytest.mark.parametrize("row_state", ["retryable", "exhausted"])
+def test_unmatched_durable_preparation_blocks_recovery(row_state):
+    from app.operations import operational_snapshot
+
+    class Interrupted(BaseException):
+        pass
+
+    class LostResult:
+        def execute(self, _request):
+            raise Interrupted()
+
+    class NeverInvoke:
+        def execute(self, _request):
+            pytest.fail("An unfinished durable attempt was invoked again")
+
+    with TestingSession() as db:
+        original = create_approval(
+            db, "support", "case", 2875, "send_reply", {"draft": "Reviewed draft"}
+        )
+        original_id = original.id
+        decide_approval(db, original_id, "approved", "operator")
+        with pytest.raises(Interrupted):
+            execute_approved(db, original, adapter=LostResult(), durable=True)
+        db.rollback()
+
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{original_id}"
+            )
+        )
+        assert execution.state == "started" and execution.attempts == 1
+        execution.state = row_state
+        original.execution_status = "queued"
+        original.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        assert operational_snapshot(db)["queues"]["contradictory_execution_records"] == 1
+        alternate = service_create_approval(
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
+        )
+        decide_approval(db, alternate.id, "approved", "operator")
+        execute_approved(db, alternate, adapter=NeverInvoke(), durable=True)
+        db.commit()
+        assert alternate.execution_status == "blocked_prior_outcome"
+        assert alternate.attempts == 0
+        execute_approved(db, original, adapter=NeverInvoke(), durable=True)
+        db.commit()
+        assert original.execution_status == "evidence_changed"
+        assert execution.state == row_state and execution.attempts == 1
+        with pytest.raises(ValueError, match="Execution records disagree"):
+            refresh_approval(db, original_id, "operator")
+        db.rollback()
+        with pytest.raises(ValueError, match="terminal or uncertain outcome"):
+            queue_approval_retry(db, alternate.id, "operator")
