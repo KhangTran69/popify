@@ -435,3 +435,26 @@ owner-only source and destination directory identities at their custody
 boundaries. A directory replacement during capture or before publication
 invalidates the operation; investigate the original private state before
 retrying. These local checks do not replace independent custody verification.
+
+### Coordinated local reference receiver recovery
+
+For a dedicated local reference receiver, use the paired checkpoint tool to
+hold the sender relay/outbox locks while reading the receiver's canonical
+receipt inventory under its publication lock. Use separate private sender,
+receiver and staging directories. The paired digest binds both snapshots.
+
+```sh
+python -m scripts.paired_alert_checkpoint --receiver-url-file SELECTED_URL \\
+  --receiver-binding-key-file SELECTED_BINDING_KEY capture OUTBOX RECEIPTS PAIR \\
+  --confirm-private-staging
+python -m scripts.paired_alert_checkpoint --receiver-url-file SELECTED_URL \\
+  --receiver-binding-key-file SELECTED_BINDING_KEY restore PAIR NEW_ROOT \\
+  --expected-sha256 INDEPENDENT_PAIR_DIGEST --confirm-isolated
+```
+
+Restore publishes a new root with sender and receiver subdirectories only
+after both component restores succeed. The sender hold uses the returned
+sender component digest and still requires separate approved custody
+confirmation. No service is started. The bundle is private plaintext staging;
+use approved encrypted independent custody before off-host transfer. This
+local shared-lock procedure cannot coordinate independent remote hosts.

@@ -14,6 +14,7 @@ import os
 import re
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from scripts.archive_custody import require_same_directory
@@ -77,7 +78,9 @@ def validate_checkpoint(value):
     return value
 
 
-def capture(outbox):
+@contextmanager
+def locked_checkpoint(outbox):
+    """Hold sender publication and outbox locks across a coordinated capture."""
     path = Path(outbox)
     parent = private_directory(path.parent)
     with (
@@ -97,6 +100,12 @@ def capture(outbox):
         raw = (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode()
         if len(raw) > MAX_CHECKPOINT:
             raise ValueError("Alert checkpoint exceeds size limit")
+        yield raw
+        require_same_directory(path.parent, parent)
+
+
+def capture(outbox):
+    with locked_checkpoint(outbox) as raw:
         return raw
 
 
