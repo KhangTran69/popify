@@ -721,6 +721,7 @@ def test_new_signed_receipt_logs_complete_bounded_phase_timings(monkeypatch):
         "event_replay_check",
         "delivery_insert",
         "audit_staging",
+        "audit_flush",
         "database_commit",
         "response_headers",
     }

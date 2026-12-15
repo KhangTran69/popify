@@ -213,6 +213,8 @@ def shopify_order(
             correlation_id=webhook_id,
         )
         mark(request, "audit_staged")
+        db.flush()
+        mark(request, "audit_flushed")
         db.commit()
         mark(request, "committed")
     except IntegrityError:

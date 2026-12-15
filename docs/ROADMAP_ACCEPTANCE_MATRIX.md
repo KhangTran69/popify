@@ -921,3 +921,25 @@ profile or sensitive timing label is added. The collector requires the
 current complete schema; the independent artifact verifier retains
 historical 7- and 13-phase schemas and their respective checks.
 Require exact-revision validation of this diagnostic change.
+
+
+### Newly observed cold-start breach
+
+The #146 expanded cold job 152329107966 failed at 724.181 ms p95.
+Round four had 722 ms server duration, including 685.031 ms in the
+combined audit-flush/commit interval. The client/server difference was
+2.181 ms. All six receipts were verified; this is a real breach, not
+invalid evidence or a network-only delay. The underlying commit delay
+and whether it relates to the original 4531.949 ms event remain unknown.
+
+The signed receipt now explicitly flushes the audit inside the existing
+transaction before the durable commit and measures those intervals
+separately. No receipt is acknowledged before commit. The disposable
+cold-only database overlay enables slow-statement timing (100 ms,
+no parameter logging) and WAL I/O timing; the drill reports only
+fixed SQL categories and cumulative WAL observations around the measured
+receipt. Counters may lag or include other cluster activity, and do not
+alone prove causation. This is diagnostic instrumentation, not a claim
+of a latency fix. Synchronous durability and the 500 ms gate remain
+unchanged. Historical 7-, 13-, and 14-phase artifact schemas remain
+independently verifiable without relabeling their evidence.

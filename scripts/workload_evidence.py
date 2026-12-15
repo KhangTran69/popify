@@ -53,6 +53,7 @@ PRE_REPLAY_SPLIT_LABELS = (
     "database_commit",
     "response_headers",
 )
+PRE_AUDIT_FLUSH_LABELS = tuple(label for label in LABELS if label != "audit_flush")
 FILES = ("scheduled-workload.log", "webhook-timing.json")
 MANIFEST = "workload-evidence.json"
 MAX_BYTES = 1_000_000
@@ -218,7 +219,7 @@ def check_reports(profile, raw_files):
     labels = next(
         (
             schema
-            for schema in (LEGACY_LABELS, PRE_REPLAY_SPLIT_LABELS, LABELS)
+            for schema in (LEGACY_LABELS, PRE_REPLAY_SPLIT_LABELS, PRE_AUDIT_FLUSH_LABELS, LABELS)
             if set(first_phases) == set(schema)
         ),
         None,

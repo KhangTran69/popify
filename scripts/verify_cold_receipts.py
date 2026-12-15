@@ -25,13 +25,77 @@ CLIENT_PHASES = ("connect_and_send", "wait_for_headers", "read_body")
 
 def compose(*args, combine_logs=False):
     return subprocess.run(
-        ["docker", "compose", "-p", PROJECT, *args],
+        [
+            "docker",
+            "compose",
+            "-p",
+            PROJECT,
+            "-f",
+            "docker-compose.yml",
+            "-f",
+            "deploy/cold-receipts.compose.yml",
+            *args,
+        ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT if combine_logs else subprocess.PIPE,
         text=True,
         timeout=300,
         check=True,
     ).stdout
+
+
+def postgres_slow_statements(lines):
+    """Reduce disposable database timing logs to fixed categories, never SQL text."""
+    result = {
+        key: {"count": 0, "max_ms": None}
+        for key in ("commit", "audit_insert", "other")
+    }
+    for line in lines:
+        match = re.search(
+            r"duration: ([0-9]+(?:\.[0-9]+)?) ms\s+(?:statement|execute [^:]*):\s*(.*)",
+            line,
+        )
+        if not match:
+            continue
+        duration = float(match[1])
+        if not number(duration):
+            raise ValueError("Invalid database timing")
+        statement = match[2].upper()
+        kind = (
+            "commit"
+            if statement.strip().rstrip(";") == "COMMIT"
+            else "audit_insert"
+            if statement.startswith("INSERT INTO AUDIT_EVENTS")
+            else "other"
+        )
+        entry = result[kind]
+        entry["count"] += 1
+        if entry["max_ms"] is None or duration > entry["max_ms"]:
+            entry["max_ms"] = duration
+    return result
+
+
+def postgres_wal_observation():
+    """Read cumulative cluster counters; do not reset or force a statistics flush."""
+    query = (
+        "SELECT json_build_object('wal_records', wal_records, 'wal_bytes', wal_bytes, "
+        "'wal_write', wal_write, 'wal_sync', wal_sync, 'wal_write_time', wal_write_time, "
+        "'wal_sync_time', wal_sync_time) FROM pg_stat_wal"
+    )
+    raw = compose(
+        "exec", "-T", "db", "sh", "-c",
+        'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"',
+        "postgres-wal-observation", query,
+    )
+    value = json.loads(raw)
+    expected = {
+        "wal_records", "wal_bytes", "wal_write", "wal_sync", "wal_write_time", "wal_sync_time"
+    }
+    if not isinstance(value, dict) or set(value) != expected or not all(
+        number(item) for item in value.values()
+    ):
+        raise ValueError("Invalid WAL observation")
+    return value
 
 
 def send(raw, headers):
@@ -220,6 +284,12 @@ def run():
                     "120",
                     "api",
                 )
+                # Read database-only diagnostics before the first signed API
+                # request; no request or write is sent to warm the API.
+                before_logs = compose(
+                    "logs", "--no-color", "--no-log-prefix", "db", combine_logs=True
+                ).splitlines()
+                sample["postgres_wal_before"] = postgres_wal_observation()
                 key = f"cold-receipt-{run_id}-{index}"
                 raw = json.dumps(cold_payload(key)).encode()
                 headers = {
@@ -235,6 +305,17 @@ def run():
                 status, receipt, elapsed, phases = send(raw, headers)
                 sample["network_ms"] = elapsed
                 sample["client_phases_ms"] = phases
+                # Observe immediately after the measured acknowledgement,
+                # before the replay and verification transactions.
+                sample["postgres_wal_after"] = postgres_wal_observation()
+                after_logs = compose(
+                    "logs", "--no-color", "--no-log-prefix", "db", combine_logs=True
+                ).splitlines()
+                if after_logs[:len(before_logs)] != before_logs:
+                    raise ValueError("Database timing log history changed")
+                sample["postgres_slow_statements"] = postgres_slow_statements(
+                    after_logs[len(before_logs):]
+                )
                 assert status == 202 and receipt["received"] is True
                 delivery_id = receipt["delivery_id"]
                 assert type(delivery_id) is int and delivery_id > 0

@@ -1,7 +1,7 @@
 from app.privacy import minimized_order_payload
 from app.services.intake import normalize_order
 from scripts.collect_webhook_timing import LABELS
-from scripts.verify_cold_receipts import ROUNDS, cold_payload, summarize
+from scripts.verify_cold_receipts import ROUNDS, cold_payload, postgres_slow_statements, summarize
 
 
 def samples():
@@ -93,3 +93,20 @@ def test_cold_diagnostics_reject_incomplete_phases_and_preserve_latency_differen
     observations = samples()
     observations[0]["server"]["first"]["phases_ms"].pop(LABELS[0])
     assert not summarize(observations)["passed"]
+
+
+def test_postgres_slow_statement_observations_never_export_sql_or_parameters():
+    report = postgres_slow_statements(
+        [
+            "LOG: duration: 685.031 ms  statement: COMMIT",
+            "LOG: duration: 123.000 ms  execute <unnamed>: INSERT INTO audit_events (details)",
+            "DETAIL: parameters: private-synthetic-marker",
+            "LOG: duration: 200.000 ms  statement: SELECT private-synthetic-marker",
+        ]
+    )
+    assert report == {
+        "commit": {"count": 1, "max_ms": 685.031},
+        "audit_insert": {"count": 1, "max_ms": 123.0},
+        "other": {"count": 1, "max_ms": 200.0},
+    }
+    assert "private-synthetic-marker" not in str(report)

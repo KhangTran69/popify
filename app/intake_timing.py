@@ -16,6 +16,7 @@ STAGES = (
     ("database_checked", "event_replay_check"),
     ("flushed", "delivery_insert"),
     ("audit_staged", "audit_staging"),
+    ("audit_flushed", "audit_flush"),
     ("committed", "database_commit"),
 )
 
