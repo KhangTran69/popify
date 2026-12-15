@@ -962,3 +962,14 @@ coverage; its original private-staging failure remains in its own
 history. The corrected browser journey passed again at ead4da6
 (job 152338722344). No combined full-CI or independent review
 completion is inferred.
+
+### Explicit late-order matching continuation
+
+An authorized reviewer can confirm a newly available unique selected-store
+order for a previously unlinked pending reply. The observation is bound to
+the candidate facts, rechecked under lifecycle/source locks, and creates a
+fresh pending revision preserving prior evidence. Signed partial update,
+stale confirmation, replay, subsequent separate decision and mock execution
+are exercised through HTTP; competing PostgreSQL requests require one
+replacement and no execution. Existing linked records are never silently
+reassigned. Require exact-revision validation; no live merchant activity.

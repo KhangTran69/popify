@@ -51,6 +51,7 @@ from app.services import (
     refresh_approval,
 )
 from app.services import execution as execution_service
+from app.services.approvals import pending_order_link_candidate
 from app.services.execution import ATTEMPT_CHECKPOINT
 from app.workers import process_next_delivery, scan_delayed_orders
 from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
@@ -281,6 +282,51 @@ def verify_partial_order_updates(sessions):
         assert order.created_at.date().isoformat() == "2026-01-01"
         assert all(db.get(Delivery, key).attempts == 1 for key in ids)
     print("PASS: competing sparse Shopify receipts preserve unrelated order facts")
+
+
+def verify_late_order_link(sessions):
+    """Concurrent explicit first-link requests produce one pending replacement."""
+    key = "late-order-" + uuid.uuid4().hex
+    with sessions() as db:
+        case = services.create_support_case(db, "Where is my order?", key, "late@example.test")
+        approval = db.scalar(select(Approval).where(
+            Approval.subject_type == "case", Approval.subject_id == case.id
+        ))
+        approval_id = approval.id
+        db.add(Order(
+            external_id=key, order_number=key, email="late@example.test",
+            shop_domain="demo.myshopify.com", total="16.00",
+        ))
+        db.commit()
+        candidate = pending_order_link_candidate(db, approval)
+        assert candidate is not None
+        observed = candidate[1]
+
+    def refresh(_index):
+        with sessions() as db:
+            return refresh_approval(
+                db, approval_id, "test-reviewer", observed_order_link=observed
+            ).id
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        replacements = list(pool.map(refresh, range(4)))
+    assert len(set(replacements)) == 1
+    with sessions() as db:
+        old = db.get(Approval, approval_id)
+        new = db.get(Approval, replacements[0])
+        assert old.status == "superseded" and old.supporting_facts["order_id"] is None
+        assert new.status == "pending" and new.attempts == 0
+        assert db.get(Case, old.subject_id).order_id == new.supporting_facts["order_id"]
+        assert db.scalar(select(func.count()).select_from(Audit).where(
+            Audit.entity_type == "case", Audit.entity_id == old.subject_id,
+            Audit.event == "support_order_link_confirmed",
+        )) == 1
+        assert db.scalar(select(ActionExecution).where(
+            ActionExecution.idempotency_key.in_(
+                [f"approval:{approval_id}", f"approval:{new.id}"]
+            )
+        )) is None
+    print("PASS: concurrent explicit first order link creates one pending replacement")
 
 
 def verify_selected_store_scope(sessions):
@@ -1769,6 +1815,7 @@ def run():
         verify_intake_contention(sessions, raw, headers)
         verify_equal_timestamp_conflict(sessions)
         verify_partial_order_updates(sessions)
+        verify_late_order_link(sessions)
         verify_observation_contention(isolated, sessions)
         verify_selected_store_scope(sessions)
         verify_cached_receipt_state(sessions)

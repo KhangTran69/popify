@@ -69,7 +69,7 @@ from app.services import (
     reconcile_approval_execution,
     refresh_approval,
 )
-from app.services.approvals import verified_linked_order
+from app.services.approvals import pending_order_link_candidate, verified_linked_order
 from app.services.reconciliation import reconciliation_field_errors
 from app.services.support import prepare_separate_support_key
 from app.store_scope import approval_scope_blocked, case_scope_allowed, case_scope_condition
@@ -717,6 +717,11 @@ def detail_response(
         and (entity.kind, entity.subject_type, entity.proposed_action) in ACTION_CONTRACTS
         and not refresh_blocked_by_execution
     )
+    order_link_candidate = (
+        pending_order_link_candidate(db, entity)
+        if refresh_supported and request.state.operator_role in ("admin", "reviewer")
+        else None
+    )
     preview_run_due = bool(
         not scope_blocked
         and kind == "approval"
@@ -826,6 +831,7 @@ def detail_response(
             "reconciliation_form": reconciliation_form or {"errors": {}, "values": {}},
             "scenario_id": scenario_id,
             "refresh_supported": refresh_supported,
+            "order_link_candidate": order_link_candidate,
             "preview_can_demonstrate_blocked": not scope_blocked
             and settings.preview_mode
             and kind == "approval"
@@ -985,6 +991,7 @@ def refresh_approval_route(
     approval_id: int,
     request: Request,
     csrf_token: str = Form(...),
+    observed_order_link: str | None = Form(None, min_length=64, max_length=64),
     actor=Depends(review_operator),
     db: Session = Depends(get_db),
 ):
@@ -994,6 +1001,7 @@ def refresh_approval_route(
             db,
             approval_id,
             actor,
+            observed_order_link=observed_order_link,
             authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except LookupError:

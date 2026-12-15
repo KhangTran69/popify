@@ -59,3 +59,8 @@ facts across newer partial receipts, while retaining the latest minimized
 source payload and strictly increasing timestamp rule. Actual provider
 payload semantics require independently authorized development-store
 verification; local regression is not external acceptance.
+
+For pending unlinked reply reviews, an explicit reviewer-confirmed first
+order link now supports late order arrival without approving a changed
+draft or replacing an existing link. The original snapshot remains in the
+revision history. External integration and independent review remain open.
