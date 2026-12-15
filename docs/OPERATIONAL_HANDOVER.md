@@ -429,3 +429,9 @@ same event rather than another immutable receipt. This is not operational
 RPO/RTO, actual offsite custody or staffed response evidence. The
 checkpoint is intentionally bounded; investigate incomplete/unknown
 storage and capacity before expanding the approved reference profile.
+
+Sender checkpoint capture and isolated publication additionally recheck the
+owner-only source and destination directory identities at their custody
+boundaries. A directory replacement during capture or before publication
+invalidates the operation; investigate the original private state before
+retrying. These local checks do not replace independent custody verification.
