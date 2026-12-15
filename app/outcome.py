@@ -1,6 +1,7 @@
 """Interpret terminal approval claims using their persisted execution record."""
 
 from sqlalchemy import String, cast, literal, or_, select
+from sqlalchemy.orm import aliased
 
 from app.models import ActionExecution, Approval, Audit
 
@@ -64,6 +65,46 @@ def prior_missing_execution(db, approval):
     )
 
 
+def unmatched_preparation(execution, approval):
+    """A committed preparation cannot become retryable without an attempt outcome."""
+    prepared = aliased(Audit)
+    result = aliased(Audit)
+    attempt = prepared.details["attempt"].as_integer()
+    completed = (
+        select(result.id)
+        .where(
+            result.entity_type == "approval",
+            result.entity_id == prepared.entity_id,
+            result.event.in_(
+                (
+                    "action_execution_succeeded",
+                    "action_execution_ambiguous",
+                    "action_execution_retryable",
+                    "action_execution_exhausted",
+                )
+            ),
+            result.details["attempt"].as_integer() == attempt,
+            result.id > prepared.id,
+        )
+        .correlate(prepared)
+        .exists()
+    )
+    return (
+        select(prepared.id)
+        .where(
+            prepared.entity_type == "approval",
+            prepared.entity_id == approval.id,
+            prepared.event == "action_attempt_prepared",
+            # The current started attempt is allowed to finish or be quarantined
+            # under its existing lifecycle lock. A lost older attempt is not.
+            or_(execution.state != "started", attempt.is_distinct_from(execution.attempts)),
+            ~completed,
+        )
+        .correlate(execution, approval)
+        .exists()
+    )
+
+
 def terminal_execution_conflict(execution, approval):
     """Terminal claims and append-only outcome events cannot be downgraded to retryable."""
 
@@ -87,6 +128,7 @@ def terminal_execution_conflict(execution, approval):
         & (execution.state != "ambiguous"),
         recorded("succeeded") & (execution.state != "succeeded"),
         recorded("ambiguous") & (execution.state != "ambiguous"),
+        unmatched_preparation(execution, approval),
     )
 
 

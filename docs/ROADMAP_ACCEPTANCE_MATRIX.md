@@ -661,3 +661,11 @@ lock ownership, digest mismatch and interrupted restore publication.
 This only applies to a dedicated local reference receiver, not an independently
 hosted or approved receiver. Actual independent custody and measured host-loss
 recovery remain required. No original acceptance entry or gate is waived.
+
+A durable preparation without a subsequent outcome for the same attempt
+cannot be downgraded to a retryable/exhausted execution by mutable row
+state alone. The shared contradiction predicate blocks original and related
+revision execution and recovery, and existing operational and recovery views
+surface the mismatch. The regression and PostgreSQL verifier interrupt a
+prepared action, alter its mutable state, and exercise competing workers;
+require current-revision CI. An actual provider sandbox remains external.
