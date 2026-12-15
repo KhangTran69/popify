@@ -780,3 +780,16 @@ fault injection in disposable fixtures only; no historical records are
 modified in an operational environment. Require exact-revision CI and
 independent review. The 13 original entries and seven gates remain open
 where externally required.
+
+
+### Concurrent watchdog observation continuation
+
+The independent scheduler now serializes observation, history and durable
+incident publication using a dedicated nonblocking watchdog lock for the
+selected escalation outbox. Concurrent observers cannot publish an older
+healthy result after a newer failure. Lock contention returns unavailable
+without changing incident state; the lock path is also protected from
+history/input aliasing. Regression checks cover lock ownership at both
+boundaries and preservation of an active incident during contention.
+Require exact-revision CI; externally owned notification and scheduler
+acceptance remain separate.

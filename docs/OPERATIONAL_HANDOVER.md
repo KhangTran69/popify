@@ -473,3 +473,13 @@ respectively. The initial coordinated recovery candidate `3574b9f` passed
 in `d04fa81` and incorporated into the dependent candidates. These are
 revision-specific results, not complete new-head acceptance. See the
 acceptance matrix for the still-running sustained jobs and decision blockers.
+
+
+For the independent watchdog use one escalation outbox and one scheduler
+ownership boundary. The per-outbox watchdog lock covers observation,
+history recording and incident publication; an overlapping invocation
+returns exit 2 without publishing stale observations or resolving an
+incident. Treat that exit as a scheduler failure and investigate the
+active or interrupted invocation using the existing independent escalation
+procedure. The lock is local to the selected private filesystem and does
+not coordinate different hosts.

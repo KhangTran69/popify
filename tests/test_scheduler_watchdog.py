@@ -489,7 +489,7 @@ def test_watchdog_binding_failure_publishes_separate_durable_incident(tmp_path):
     assert monitor.update_outbox(escalation) == pending
 
 
-@pytest.mark.parametrize("suffix", ["", ".lock", ".retry.json"])
+@pytest.mark.parametrize("suffix", ["", ".lock", ".retry.json", ".watchdog.lock"])
 def test_watchdog_rejects_history_alias_before_writing(tmp_path, monkeypatch, suffix):
     from scripts import watch_operations
 
@@ -525,3 +525,58 @@ def test_watchdog_rejects_history_alias_before_writing(tmp_path, monkeypatch, su
     assert watch_operations.main(args) == 2
     assert not list(escalation_dir.iterdir())
     assert not list(primary_dir.iterdir())
+
+
+def test_watchdog_serializes_observation_through_escalation(tmp_path, monkeypatch):
+    from scripts import watch_operations
+
+    primary_dir, escalation_dir = tmp_path / "primary", tmp_path / "escalation"
+    primary_dir.mkdir(mode=0o700)
+    escalation_dir.mkdir(mode=0o700)
+    primary, escalation = primary_dir / "outbox.json", escalation_dir / "outbox.json"
+    lock = escalation.with_name(escalation.name + ".watchdog.lock")
+    monkeypatch.setattr(watch_operations.time, "time", lambda: 1000)
+    args = [
+        "--outbox-file",
+        str(primary),
+        "--max-monitor-age-seconds",
+        "60",
+        "--max-relay-age-seconds",
+        "60",
+        "--max-pending-age-seconds",
+        "60",
+        "--escalation-outbox-file",
+        str(escalation),
+    ]
+    watch_operations.publish_escalation(primary, escalation, {"status": "unavailable"})
+    opened = escalation.read_bytes()
+
+    def healthy(*_args, **_kwargs):
+        with (
+            pytest.raises(monitor.MonitorLockBusy),
+            monitor.exclusive_file_lock(lock, wait_seconds=0),
+        ):
+            pytest.fail("Observation ran without owning the watchdog lock")
+        return {"status": "healthy"}
+
+    monkeypatch.setattr(watch_operations, "inspect", healthy)
+    with monitor.exclusive_file_lock(lock, wait_seconds=0):
+        assert watch_operations.main(args) == 2
+        assert escalation.read_bytes() == opened
+
+    publish = watch_operations.publish_escalation
+
+    def checked_publish(*args, **kwargs):
+        with (
+            pytest.raises(monitor.MonitorLockBusy),
+            monitor.exclusive_file_lock(lock, wait_seconds=0),
+        ):
+            pytest.fail("Publication ran without owning the watchdog lock")
+        return publish(*args, **kwargs)
+
+    monkeypatch.setattr(watch_operations, "publish_escalation", checked_publish)
+    assert watch_operations.main(args) == 0
+    assert [event["transition"] for event in monitor.update_outbox(escalation)] == [
+        "opened",
+        "resolved",
+    ]

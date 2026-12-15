@@ -160,6 +160,7 @@ def outbox_paths(outbox):
         path.with_name(path.name + ".retry.json"),
         path.with_name(path.name + ".relay.lock"),
         path.with_name(path.name + ".poll.lock"),
+        path.with_name(path.name + ".watchdog.lock"),
         path.with_name(path.name + ".monitor.heartbeat.json"),
         path.with_name(path.name + ".relay.heartbeat.json"),
     ]
@@ -257,9 +258,20 @@ def main(argv=None):
     if args.escalation_outbox_file:
         try:
             validate_escalation_paths(args.outbox_file, args.escalation_outbox_file, protected)
+            escalation = Path(args.escalation_outbox_file)
+            lock = escalation.with_name(escalation.name + ".watchdog.lock")
+            # Serialize observation through publication so an older healthy
+            # result cannot resolve an incident opened by a newer observer.
+            with exclusive_file_lock(lock, wait_seconds=0):
+                validate_escalation_paths(args.outbox_file, escalation, protected)
+                return observe_and_escalate(args, binding_files, policy_files, fields, protected)
         except (OSError, ValueError):
             print(json.dumps({"status": "unavailable"}))
             return 2
+    return observe_and_escalate(args, binding_files, policy_files, fields, protected)
+
+
+def observe_and_escalate(args, binding_files, policy_files, fields, protected):
     try:
         now = int(time.time())
         receiver = expected_receiver_binding(*binding_files) if all(binding_files) else None
