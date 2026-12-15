@@ -20,6 +20,7 @@ PROJECT = "popify-cold-start-ci"
 SIGNING_KEY = "synthetic-ci-scheduled-intake-only"
 ROUNDS = 6
 LIMIT_MS = 500
+CLIENT_PHASES = ("connect_and_send", "wait_for_headers", "read_body")
 
 
 def compose(*args, combine_logs=False):
@@ -38,10 +39,18 @@ def send(raw, headers):
     started = time.monotonic()
     try:
         connection.request("POST", "/webhooks/shopify/orders", body=raw, headers=headers)
+        sent = time.monotonic()
         response = connection.getresponse()
+        headers_received = time.monotonic()
         body = response.read()
-        elapsed = (time.monotonic() - started) * 1000
-        return response.status, json.loads(body), elapsed
+        finished = time.monotonic()
+        elapsed = (finished - started) * 1000
+        phases = {
+            "connect_and_send": (sent - started) * 1000,
+            "wait_for_headers": (headers_received - sent) * 1000,
+            "read_body": (finished - headers_received) * 1000,
+        }
+        return response.status, json.loads(body), elapsed, phases
     finally:
         connection.close()
 
@@ -103,6 +112,38 @@ def check_receipt(key, delivery_id):
             assert db.scalar(select(model.id).limit(1)) is None
 
 
+def valid_diagnostics(sample):
+    network = sample.get("network_ms")
+    client = sample.get("client_phases_ms")
+    server = sample.get("server")
+    if not (
+        number(network)
+        and isinstance(client, dict)
+        and set(client) == set(CLIENT_PHASES)
+        and all(number(value) for value in client.values())
+        and abs(sum(client.values()) - network) <= 1
+        and isinstance(server, dict)
+        and type(server.get("receipt_count")) is int
+        and server["receipt_count"] == 1
+        and type(server.get("invalid_count")) is int
+        and server["invalid_count"] == 0
+    ):
+        return False
+    first = server.get("first")
+    if not isinstance(first, dict) or first.get("ordinal") != 1:
+        return False
+    phases = first.get("phases_ms")
+    duration = first.get("duration_ms")
+    return (
+        number(duration)
+        and isinstance(phases, dict)
+        and set(phases) == set(LABELS)
+        and all(number(value) for value in phases.values())
+        and abs(sum(phases.values()) - duration) <= 1
+        and server.get("slowest") == first
+    )
+
+
 def summarize(samples):
     valid = [sample["network_ms"] for sample in samples if number(sample.get("network_ms"))]
     complete = (
@@ -111,29 +152,40 @@ def summarize(samples):
         and all(
             sample.get("round") == index
             and sample.get("verified") is True
-            and sample.get("server", {}).get("receipt_count") == 1
-            and sample.get("server", {}).get("invalid_count") == 0
+            and valid_diagnostics(sample)
             for index, sample in enumerate(samples, 1)
         )
     )
     p95 = percentile_ms(valid, 0.95) if valid else None
     phase_maxima = {}
+    client_maxima = {}
+    residuals = []
     for sample in samples:
-        server = sample.get("server", {})
-        if server.get("receipt_count") != 1 or server.get("invalid_count") != 0:
+        if not valid_diagnostics(sample):
             continue
-        first = server.get("first") or {}
-        phases = first.get("phases_ms") or {}
-        for label in LABELS:
-            value = phases.get(label)
-            if number(value) and value > phase_maxima.get(label, {}).get("duration_ms", -1):
-                phase_maxima[label] = {"round": sample["round"], "duration_ms": value}
+        first = sample["server"]["first"]
+        for maxima, phases in (
+            (phase_maxima, first["phases_ms"]),
+            (client_maxima, sample["client_phases_ms"]),
+        ):
+            for label, value in phases.items():
+                if value > maxima.get(label, {}).get("duration_ms", -1):
+                    maxima[label] = {"round": sample["round"], "duration_ms": value}
+        # This difference is a diagnostic, not an isolated network measurement.
+        residuals.append(
+            {
+                "round": sample["round"],
+                "client_minus_server_ms": round(sample["network_ms"] - first["duration_ms"], 3),
+            }
+        )
     return {
         "scope": "synthetic isolated fresh API process; scheduled workloads verified separately",
         "required_rounds": ROUNDS,
         "observed_rounds": len(samples),
         "samples": samples,
         "phase_maxima": phase_maxima,
+        "client_phase_maxima": client_maxima,
+        "client_server_differences": residuals,
         "complete": complete,
         "network_ack_p95_ms": p95,
         "limit_ms": LIMIT_MS,
@@ -180,12 +232,13 @@ def run():
                     "X-Shopify-Shop-Domain": "demo.myshopify.com",
                     "X-Shopify-Topic": "orders/create",
                 }
-                status, receipt, elapsed = send(raw, headers)
+                status, receipt, elapsed, phases = send(raw, headers)
                 sample["network_ms"] = elapsed
+                sample["client_phases_ms"] = phases
                 assert status == 202 and receipt["received"] is True
                 delivery_id = receipt["delivery_id"]
                 assert type(delivery_id) is int and delivery_id > 0
-                status, replay, _ = send(raw, headers)
+                status, replay, _, _ = send(raw, headers)
                 assert status == 200 and replay == {
                     "received": True,
                     "duplicate": True,
