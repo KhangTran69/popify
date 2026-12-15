@@ -1275,6 +1275,44 @@ def run():
             )
         print("PASS: unmatched durable preparation blocked concurrent original and replacement")
 
+        mismatch_id = ambiguous_case("concurrent-mismatched-retry-contract", execute_attempt=False)
+        with sessions() as db:
+            original = db.get(Approval, mismatch_id)
+            execute_approved(db, original, mock_outcome="retryable", durable=True)
+            db.commit()
+            assert original.execution_status == "retryable"
+            outcome = db.scalar(
+                select(Audit).where(
+                    Audit.entity_type == "approval",
+                    Audit.entity_id == mismatch_id,
+                    Audit.event == "action_execution_retryable",
+                )
+            )
+            outcome.details = {**outcome.details, "evidence_hash": "contradictory"}
+            original.next_attempt_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            mismatch_alternate_id = alternate.id
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [mismatch_id, mismatch_alternate_id] * 2))
+        assert not denied_invocations, denied_invocations
+        with sessions() as db:
+            original = db.get(Approval, mismatch_id)
+            alternate = db.get(Approval, mismatch_alternate_id)
+            assert original.execution_status == "evidence_changed" and original.attempts == 1
+            assert alternate.execution_status == "blocked_prior_outcome" and alternate.attempts == 0
+        print("PASS: mismatched retry contract blocked concurrent original and replacement")
+
         orphan_id = ambiguous_case("concurrent-missing-latest-reconciliation")
         with sessions() as db:
             original = db.get(Approval, orphan_id)

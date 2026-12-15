@@ -1096,3 +1096,76 @@ def test_missing_latest_assertion_cannot_restore_old_nonexecution_authority():
                 Audit.event == "execution_outcome_reconciled",
             )
         ) == 2
+
+
+@pytest.mark.parametrize("field", ["action", "evidence_hash"])
+def test_retry_outcome_must_match_prepared_action_contract(field):
+    from app.models import Audit
+    from app.outcome import own_execution_conflict
+
+    class NeverInvoke:
+        def execute(self, _request):
+            pytest.fail("Mismatched attempt outcome allowed another action")
+
+    with TestingSession() as db:
+        original = create_approval(
+            db, "support", "case", 2877, "send_reply", {"draft": "Reviewed draft"}
+        )
+        decide_approval(db, original.id, "approved", "operator")
+        execute_approved(db, original, mock_outcome="retryable", durable=True)
+        db.commit()
+        assert original.execution_status == "retryable"
+        assert not own_execution_conflict(db, original)
+        result = db.scalar(
+            select(Audit).where(
+                Audit.entity_type == "approval",
+                Audit.entity_id == original.id,
+                Audit.event == "action_execution_retryable",
+            )
+        )
+        result.details = {**result.details, field: "contradictory"}
+        original.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        assert own_execution_conflict(db, original)
+        with pytest.raises(ValueError, match="Execution records disagree"):
+            queue_approval_retry(db, original.id, "operator")
+        db.rollback()
+        execute_approved(db, original, adapter=NeverInvoke(), durable=True)
+        db.commit()
+        assert original.execution_status == "evidence_changed"
+        assert original.attempts == 1
+
+
+def test_reconciliation_audit_prevents_downgrade_without_original_outcome_audit():
+    from app.models import Audit
+    from app.outcome import own_execution_conflict
+
+    original_id = make_ambiguous_approval(2878)
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        assertion = reconcile_approval_execution(
+            db,
+            original_id,
+            "still_unknown",
+            "Synthetic evidence remains inconclusive after review.",
+            "",
+            "operator",
+        )
+        execution = db.get(ActionExecution, assertion.action_execution_id)
+        outcome = db.scalar(
+            select(Audit).where(
+                Audit.entity_type == "approval",
+                Audit.entity_id == original_id,
+                Audit.event == "action_execution_ambiguous",
+            )
+        )
+        db.delete(outcome)
+        execution.state = "retryable"
+        original.execution_status = "queued"
+        original.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        assert own_execution_conflict(db, original)
+        execute_approved(db, original, durable=True)
+        db.commit()
+        assert original.execution_status == "evidence_changed"
+        assert execution.attempts == 1 and execution.state == "retryable"

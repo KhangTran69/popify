@@ -1,6 +1,6 @@
 """Interpret terminal approval claims using their persisted execution record."""
 
-from sqlalchemy import String, cast, literal, or_, select
+from sqlalchemy import String, and_, cast, literal, or_, select
 from sqlalchemy.orm import aliased
 
 from app.models import ActionExecution, Approval, Audit
@@ -85,6 +85,19 @@ def unmatched_preparation(execution, approval):
             ),
             result.details["attempt"].as_integer() == attempt,
             result.id > prepared.id,
+            # Only an outcome for the prepared contract can establish safe
+            # nonexecution. Quarantine events deliberately lack contract
+            # metadata and can establish uncertainty, never retry authority.
+            or_(
+                result.event.in_(("action_execution_succeeded", "action_execution_ambiguous")),
+                and_(
+                    prepared.details["action"].as_string().is_not(None),
+                    prepared.details["evidence_hash"].as_string().is_not(None),
+                    result.details["action"].as_string() == prepared.details["action"].as_string(),
+                    result.details["evidence_hash"].as_string()
+                    == prepared.details["evidence_hash"].as_string(),
+                ),
+            ),
         )
         .correlate(prepared)
         .exists()
@@ -120,7 +133,18 @@ def terminal_execution_conflict(execution, approval):
             .exists()
         )
 
+    reconciled = (
+        select(Audit.id)
+        .where(
+            Audit.entity_type == "approval",
+            Audit.entity_id == approval.id,
+            Audit.event == "execution_outcome_reconciled",
+        )
+        .correlate(approval)
+        .exists()
+    )
     return execution.id.is_not(None) & or_(
+        reconciled & (execution.state != "ambiguous"),
         (approval.execution_status == "succeeded") & (execution.state != "succeeded"),
         approval.execution_status.in_(
             ("ambiguous", "disputed", "reconciled_completed", "reconciled_not_executed")

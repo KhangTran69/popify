@@ -793,3 +793,21 @@ history/input aliasing. Regression checks cover lock ownership at both
 boundaries and preservation of an active incident during contention.
 Require exact-revision CI; externally owned notification and scheduler
 acceptance remain separate.
+
+
+### Integrated action contract and recovery continuation
+
+The shared outcome guard now binds retryable/exhausted attempt results
+to the prepared action and evidence hash as well as the attempt number.
+Recorded reconciliation also independently prevents a downgrade of the
+original ambiguous execution, even if the original outcome audit is
+missing. Disposable fault-injection regressions and competing PostgreSQL
+workers exercise the guards without invoking another adapter.
+
+Prior exact-revision evidence: #140 and #141 completed 17/17 CommerceOps
+jobs each; #141 had 847 passing tests and 91.14% application coverage.
+#142 unit verification reported 850 passing tests; its full validation
+remains separate. Six-start acknowledgment p95 measurements for #142 and
+#143 were 37.584 ms and 48.590 ms respectively. The historical 4531.949 ms
+excursion remains causally unresolved. All new changes require their own
+exact-revision results; no release gate or external acceptance is closed.
