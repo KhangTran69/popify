@@ -137,3 +137,37 @@ def test_pair_refuses_conflicting_receipt_and_partial_restore(
     with pytest.raises(OSError, match="Synthetic"):
         paired_alert_checkpoint.restore(snapshot, digest, binding, target)
     assert not target.exists()
+
+
+def test_acknowledged_retry_requires_bound_delivery_state(interrupted_pair, monkeypatch):
+    from scripts import relay_alerts
+
+    outbox, receiver, binding, sink, options, event = interrupted_pair
+
+    def accepted(item):
+        accept_receipt(LocalReceiptSink(receiver), item["event_id"], remote_event_bytes(item))
+
+    monkeypatch.setattr(sink, "deliver", accepted)
+    original = relay_alerts.write_retry
+
+    def interrupt_cleanup(path, value):
+        if value == {"version": 1}:
+            raise OSError("Synthetic interruption after sender acknowledgement")
+        original(path, value)
+
+    monkeypatch.setattr(relay_alerts, "write_retry", interrupt_cleanup)
+    with pytest.raises(OSError, match="Synthetic interruption"):
+        relay_with_retry(outbox, sink, now=lambda: 1005, **options)
+    assert update_outbox(outbox) == []
+    value = json.loads(paired_alert_checkpoint.capture(outbox, receiver, binding))
+    assert value["sender"]["retry"]["event_id"] == event["event_id"]
+    assert value["sender"]["retry"]["reason"] == "in_flight"
+    assert value["sender"]["delivery"]["version"] == 2
+    delivery = value["sender"]["delivery"]
+    value["sender"]["delivery"] = None
+    with pytest.raises(ValueError, match="lacks matching delivery state"):
+        paired_alert_checkpoint.validate_pair(value, binding)
+    value["sender"]["delivery"] = delivery
+    value["sender"]["retry"]["reason"] = "temporary"
+    with pytest.raises(ValueError, match="lacks matching delivery state"):
+        paired_alert_checkpoint.validate_pair(value, binding)

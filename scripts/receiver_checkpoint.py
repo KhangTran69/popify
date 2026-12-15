@@ -119,6 +119,7 @@ def publish(directory, destination, binding):
     if target.parent.resolve() == directory.resolve():
         raise ValueError("Use private staging outside receiver storage")
     raw = capture(directory, binding)
+    require_same_directory(target.parent, parent)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -134,6 +135,7 @@ def publish(directory, destination, binding):
         require_same_directory(target.parent, parent)
     finally:
         if temporary is not None:
+            require_same_directory(target.parent, parent)
             os.unlink(temporary)
             sync_dir(target.parent)
     return hashlib.sha256(raw).hexdigest()

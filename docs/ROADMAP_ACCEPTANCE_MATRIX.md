@@ -752,3 +752,17 @@ export during sealing and require refusal without a published seal.
 This protects measurement preparation for M9/M12; actual merchant
 participation, independent assessment, approved privacy and measured
 business value remain open. Require current-revision regression results.
+
+
+### Coordinated recovery interruption continuation
+
+A bound retry whose event has already left the sender queue now requires
+both a surviving receiver receipt and the in-flight retry plus bound
+delivery state that the relay persists before acknowledgement. A missing
+delivery observation or a temporary/blocked retry cannot masquerade as
+interrupted acknowledgement cleanup. Standalone receiver checkpoint
+publication also rechecks selected destination directory custody before
+staging or cleanup. Regression exercises cover actual interrupted retry
+cleanup and destination substitution. Require exact-revision recovery
+and regression results; independent offsite custody and operational
+RPO/RTO remain unverified.
