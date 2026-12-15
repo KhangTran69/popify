@@ -61,9 +61,11 @@ def validate_pair(value, binding):
             raise ValueError("Conflicting or out-of-order coordinated receipt")
     # A crash after durable sender acknowledgement but before retry cleanup
     # leaves a bound retry for an event that is no longer pending.
-    if retry.get("version") == 3 and retry["event_id"] not in {
-        event["event_id"] for event in pending
-    } and retry["event_id"] not in receipts:
+    if (
+        retry.get("version") == 3
+        and retry["event_id"] not in {event["event_id"] for event in pending}
+        and retry["event_id"] not in receipts
+    ):
         raise ValueError("Acknowledged retry is missing its receiver receipt")
     if sender["delivery"] is not None and not receipts:
         raise ValueError("Delivery history has no surviving receiver receipts")
@@ -152,7 +154,9 @@ def restore(snapshot, expected_digest, binding, destination):
             write_private(sender_input, sender_raw)
             write_private(receiver_input, receiver_raw)
             alert_checkpoint.restore(sender_input, sender_digest, stage / "sender")
-            receiver_checkpoint.restore(receiver_input, receiver_digest, binding, stage / "receiver")
+            receiver_checkpoint.restore(
+                receiver_input, receiver_digest, binding, stage / "receiver"
+            )
             sync_dir(stage)
             require_same_directory(target.parent, parent)
             if target.exists() or target.is_symlink():
