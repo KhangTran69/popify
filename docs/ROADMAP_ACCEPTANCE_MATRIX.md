@@ -669,3 +669,9 @@ revision execution and recovery, and existing operational and recovery views
 surface the mismatch. The regression and PostgreSQL verifier interrupt a
 prepared action, alter its mutable state, and exercise competing workers;
 require current-revision CI. An actual provider sandbox remains external.
+
+The durable escalation candidate treats failed receiver binding reads and
+failed history publication as unavailable observations before escalation.
+This prevents an invalid history from resolving a critical incident and
+preserves the separate outbox for a binding-read failure. Require exact-head
+regression and operational verification; independent delivery/ownership remain open.

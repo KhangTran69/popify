@@ -310,10 +310,17 @@ def main(argv=None):
             max_delivery_age=args.max_delivery_age_seconds,
             delivery_binding=receiver,
         )
-        if args.escalation_outbox_file:
-            protected = [
-                path for path in (*binding_files, *policy_files, args.history_file) if path
-            ]
+        if args.history_file:
+            record(args.history_file, window, now, result["status"], binding=history_binding)
+    except (OSError, ValueError):
+        # A missing binding, invalid history or failed observation must not
+        # silently bypass durable escalation or close an existing incident.
+        result = {"status": "unavailable"}
+    if args.escalation_outbox_file:
+        protected = [
+            path for path in (*binding_files, *policy_files, args.history_file) if path
+        ]
+        try:
             result["escalation"] = publish_escalation(
                 args.outbox_file,
                 args.escalation_outbox_file,
@@ -321,11 +328,9 @@ def main(argv=None):
                 repeat_seconds=args.escalation_repeat_seconds,
                 protected=protected,
             )
-        if args.history_file:
-            record(args.history_file, window, now, result["status"], binding=history_binding)
-    except (OSError, ValueError):
-        print(json.dumps({"status": "unavailable"}))
-        return 2
+        except (OSError, ValueError):
+            print(json.dumps({"status": "unavailable"}))
+            return 2
     print(json.dumps(result, sort_keys=True))
     return {"healthy": 0, "attention": 1, "unavailable": 2}[result["status"]]
 

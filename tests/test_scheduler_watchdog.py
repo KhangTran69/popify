@@ -402,3 +402,88 @@ def test_escalation_cannot_resolve_an_unrelated_outbox_or_alias_its_lock(tmp_pat
             protected=[escalation.with_name(escalation.name + ".lock")],
         )
     assert escalation.read_bytes() == before
+
+
+def test_watchdog_history_failure_cannot_resolve_durable_escalation(tmp_path, monkeypatch):
+    from scripts import watch_operations
+
+    primary_dir, escalation_dir = tmp_path / "primary", tmp_path / "escalation"
+    primary_dir.mkdir(mode=0o700)
+    escalation_dir.mkdir(mode=0o700)
+    primary, escalation = primary_dir / "outbox.json", escalation_dir / "outbox.json"
+    history = tmp_path / "history.json"
+    monkeypatch.setattr(watch_operations.time, "time", lambda: 1000)
+    watch_operations.publish_escalation(primary, escalation, {"status": "unavailable"})
+    opened = monitor.update_outbox(escalation)
+    monkeypatch.setattr(watch_operations, "inspect", lambda *_args, **_kw: {"status": "healthy"})
+    history.write_text('{"version":1,"version":1}')
+    history.chmod(0o600)
+    before = history.read_bytes()
+    args = [
+        "--outbox-file",
+        str(primary),
+        "--max-monitor-age-seconds",
+        "60",
+        "--max-relay-age-seconds",
+        "60",
+        "--max-pending-age-seconds",
+        "60",
+        "--escalation-outbox-file",
+        str(escalation),
+        "--history-file",
+        str(history),
+        "--history-scope",
+        "synthetic",
+        "--history-start-epoch",
+        "1000",
+        "--history-end-epoch",
+        "1300",
+        "--history-interval-seconds",
+        "60",
+    ]
+    assert watch_operations.main(args) == 2
+    assert monitor.update_outbox(escalation) == opened
+    assert history.read_bytes() == before
+    history.unlink()
+    assert watch_operations.main(args) == 0
+    assert [event["transition"] for event in monitor.update_outbox(escalation)] == [
+        "opened",
+        "resolved",
+    ]
+
+
+def test_watchdog_binding_failure_publishes_separate_durable_incident(tmp_path):
+    from scripts import watch_operations
+
+    primary_dir, escalation_dir = tmp_path / "primary", tmp_path / "escalation"
+    primary_dir.mkdir(mode=0o700)
+    escalation_dir.mkdir(mode=0o700)
+    primary, escalation = primary_dir / "outbox.json", escalation_dir / "outbox.json"
+    monitor.update_outbox(primary, snapshot("orders_overdue"))
+    before = primary.read_bytes()
+    args = [
+        "--outbox-file",
+        str(primary),
+        "--max-monitor-age-seconds",
+        "60",
+        "--max-relay-age-seconds",
+        "60",
+        "--max-pending-age-seconds",
+        "60",
+        "--required-delivery-kind",
+        "https",
+        "--max-delivery-age-seconds",
+        "60",
+        "--expected-delivery-url-file",
+        str(tmp_path / "missing-url"),
+        "--delivery-binding-key-file",
+        str(tmp_path / "missing-key"),
+        "--escalation-outbox-file",
+        str(escalation),
+    ]
+    assert watch_operations.main(args) == 2
+    pending = monitor.update_outbox(escalation)
+    assert len(pending) == 1 and pending[0]["code"] == watch_operations.ESCALATION_CODE
+    assert primary.read_bytes() == before
+    assert watch_operations.main(args) == 2
+    assert monitor.update_outbox(escalation) == pending

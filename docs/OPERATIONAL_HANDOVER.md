@@ -458,3 +458,9 @@ sender component digest and still requires separate approved custody
 confirmation. No service is started. The bundle is private plaintext staging;
 use approved encrypted independent custody before off-host transfer. This
 local shared-lock procedure cannot coordinate independent remote hosts.
+
+The independent watchdog now persists the separate critical escalation even
+when selected receiver inputs or history recording fail. History validation
+and publication precede healthy incident resolution. Escalation still rejects
+aliases of the primary and selected inputs; a failed escalation itself returns
+exit 2 for the independent scheduler. No actual staffing or delivery is inferred.
