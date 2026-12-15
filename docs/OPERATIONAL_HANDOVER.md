@@ -464,3 +464,12 @@ when selected receiver inputs or history recording fail. History validation
 and publication precede healthy incident resolution. Escalation still rejects
 aliases of the primary and selected inputs; a failed escalation itself returns
 exit 2 for the independent scheduler. No actual staffing or delivery is inferred.
+
+December 15 intermediate validation: #140 `61afd12` passed 845 regression
+tests and #141 `6d6fdb4` passed 847; both reported 91.14% application
+coverage. Six-round cold receipt p95 was 36.221 ms and 38.790 ms,
+respectively. The initial coordinated recovery candidate `3574b9f` passed
+850 regression tests at 91.14% coverage; its formatting failure was corrected
+in `d04fa81` and incorporated into the dependent candidates. These are
+revision-specific results, not complete new-head acceptance. See the
+acceptance matrix for the still-running sustained jobs and decision blockers.

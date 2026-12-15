@@ -675,3 +675,55 @@ failed history publication as unavailable observations before escalation.
 This prevents an invalid history from resolving a critical incident and
 preserves the separate outbox for a binding-read failure. Require exact-head
 regression and operational verification; independent delivery/ownership remain open.
+
+### December 15 verified intermediate results and remaining gates
+
+- #140 at `61afd12` ([49480526602](https://github.com/KhangTran69/popify/actions/runs/49480526602)):
+  845 tests, 91.14% application coverage, autofix and 15/17 CommerceOps
+  jobs passed at the observed checkpoint. Six fresh starts measured
+  36.221 ms acknowledgment p95; overload measured 9.415 ms acknowledgment,
+  76.634 s order and 40.690 s support queue p95; mixed measured 55.835 ms,
+  58.988 s and 62.300 s respectively. Sustained profiles remained running.
+- #141 at `6d6fdb4` ([49480676131](https://github.com/KhangTran69/popify/actions/runs/49480676131)):
+  847 tests, 91.14% application coverage, autofix and 9/17 jobs passed at
+  the observed checkpoint. Six fresh starts measured 38.790 ms p95.
+  PostgreSQL concurrency, browser, PITR and static checks passed.
+- #142 initial `3574b9f` ([49481045051](https://github.com/KhangTran69/popify/actions/runs/49481045051)):
+  850 tests, 91.14% coverage. Static formatting failed in two files;
+  the reported formatting diff was applied at `d04fa81` and carried
+  into the #143 and #144 dependency histories. New heads require new CI.
+- #143 adds the unmatched committed preparation guard and concurrent
+  original/replacement worker verifier; #144 adds durable escalation
+  on unavailable receiver/history inputs. These remain draft candidates.
+
+Current main `7bed00f` remains an ancestor of the combined candidate.
+The candidate descends from the #139 intermediate merge and #141 custody
+change, without reverting the main dependency update. Passing synthetic
+cold-start observations and the mixed/overload profiles do not establish
+the cause of the historical 4.53-second sample. Retain that failed
+observation and the existing latency limit; require sustained outcomes.
+
+All original acceptance entries remain controlling. The current evidence
+strengthens code review preparation (combined tree and CI), workflow
+correctness (interrupted preparation, replacement and duplicate prevention),
+operational health (durable incident continuity), capacity (measured synthetic
+profiles), and backup/recovery (coordinated local reference recovery).
+Identity and ingress still require independent security review and approved
+deployed verification. Privacy still requires approved retention and processing
+policy. Accessibility still requires independent manual WCAG 2.2 AA review.
+Shopify and provider execution still require separately authorized development
+store and sandbox acceptance. Merchant validation still requires actual approved
+participation, comparable workload and independent measurement. Multi-store
+and commercialization still require demand, tenant isolation, cost and legal
+decisions. No acceptance row is declared satisfied externally.
+
+The seven formal gates remain open: M1 owner assignments and formal baseline
+decision; M3 independent security review and approved recovery evidence; M6
+approved private HTTPS staging, rollback, representative load, manual
+accessibility and development-store exercise; M9 authorized controlled
+merchant participation and privacy approval; M12 observed value and approved
+commercial decision; M15 real stability/expansion evidence; M18 sustainable
+assigned ownership and maintenance. Actual independent encrypted custody,
+key access, receiver ownership and measured operational RPO/RTO remain separate
+prerequisites. No merge, deployment, live action, or external gate approval
+is inferred.
