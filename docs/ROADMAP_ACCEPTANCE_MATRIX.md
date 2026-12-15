@@ -973,3 +973,19 @@ stale confirmation, replay, subsequent separate decision and mock execution
 are exercised through HTTP; competing PostgreSQL requests require one
 replacement and no execution. Existing linked records are never silently
 reassigned. Require exact-revision validation; no live merchant activity.
+
+
+### Subsequent verified evidence and open defects
+
+#145 original revision completed 16/17 CommerceOps jobs (the already
+corrected private-staging focus failure remains in its own history).
+#146 original revision completed 16/17; its cold-start failure remains
+open. Unit jobs #146, #147 and #148 reported respectively 866 / 91.15%,
+868 / 91.15%, and 869 / 91.16%. The #147 and #148 six-start p95 results
+were 156.135 ms and 38.978 ms; #147's largest combined audit/commit
+interval was 117.269 ms. These are non-recurrence, not resolution.
+#148 static job 152331329648 identified the exact unformatted assertion
+in tests/test_workflow_recovery.py. Applied the reported Ruff formatting
+diff in the consolidated candidate, preserving the assertion. The
+instrumented cold run at dd3351c remains queued; its private staging
+passed. No new durability, latency, or external acceptance claim.

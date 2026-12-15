@@ -140,7 +140,7 @@ def pending_order_link_candidate(db, approval):
         or not case_scope_allowed(db, case.id)
     ):
         return None
-    if db.scalar(
+    previous_link = db.scalar(
         select(Audit.id)
         .where(
             Audit.entity_type == "case",
@@ -148,7 +148,8 @@ def pending_order_link_candidate(db, approval):
             Audit.event.in_(("support_order_link_invalidated", "support_order_link_confirmed")),
         )
         .limit(1)
-    ) is not None:
+    )
+    if previous_link is not None:
         return None
     order = find_matching_order(db, case.order_ref, case.customer_email, shop=selected_store())
     if order is None:

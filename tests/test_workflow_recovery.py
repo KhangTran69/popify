@@ -1089,13 +1089,16 @@ def test_missing_latest_assertion_cannot_restore_old_nonexecution_authority():
         db.commit()
         assert alternate.execution_status == "blocked_prior_outcome"
         assert alternate.attempts == 0
-        assert db.scalar(
-            select(func.count(Audit.id)).where(
-                Audit.entity_type == "approval",
-                Audit.entity_id == original_id,
-                Audit.event == "execution_outcome_reconciled",
+        assert (
+            db.scalar(
+                select(func.count(Audit.id)).where(
+                    Audit.entity_type == "approval",
+                    Audit.entity_id == original_id,
+                    Audit.event == "execution_outcome_reconciled",
+                )
             )
-        ) == 2
+            == 2
+        )
 
 
 @pytest.mark.parametrize("field", ["action", "evidence_hash"])
