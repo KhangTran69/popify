@@ -811,3 +811,11 @@ remains separate. Six-start acknowledgment p95 measurements for #142 and
 #143 were 37.584 ms and 48.590 ms respectively. The historical 4531.949 ms
 excursion remains causally unresolved. All new changes require their own
 exact-revision results; no release gate or external acceptance is closed.
+
+The #145 private-staging managed browser job failed at the account-change
+confirmation focus assertion (job 152328537799). The same-URL redirect
+previously used a URL-only wait, which can resolve on the old document.
+The combined verifier now waits for the actual navigation/load before
+asserting the same focus behavior, retaining the reload/non-replay and
+stale-account checks. Require a passing combined private-staging job before
+claiming correction; no manual accessibility acceptance is implied.

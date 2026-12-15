@@ -108,9 +108,16 @@ try {
   const staleAccount = await admin.context.newPage();
   await staleAccount.goto(base+"/operators");
   const row = admin.page.getByRole("row").filter({hasText:"ci-staging-auditor"});
-  await Promise.all([admin.page.waitForURL(base+"/operators"),row.getByRole("button",{name:"Revoke sessions for ci-staging-auditor",exact:true}).click()]);
+  // The POST redirects to the same URL. Waiting for that URL alone can
+  // resolve against the old document before the deferred focus script runs.
+  await Promise.all([
+    admin.page.waitForNavigation({waitUntil:"load"}),
+    row.getByRole("button",{name:"Revoke sessions for ci-staging-auditor",exact:true}).click()
+  ]);
+  assert.equal(admin.page.url(),base+"/operators");
   const saved = admin.page.getByRole("heading",{name:"Account change saved"});
-  assert(await saved.evaluate(el=>document.activeElement===el));
+  assert(await saved.evaluate(el=>document.activeElement===el),
+    "Committed account change must focus its confirmation heading");
   await scan(admin.page,"managed-admin-account-saved");
   await admin.page.reload();
   assert.equal(await saved.count(),0,"Saved notice must not replay after refresh");
