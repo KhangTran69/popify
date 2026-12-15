@@ -272,6 +272,12 @@ def run():
             sample = {"round": index, "network_ms": None, "verified": False}
             samples.append(sample)
             try:
+                # Observe before recreating the API, so there is no new
+                # diagnostic command between readiness and its first receipt.
+                before_logs = compose(
+                    "logs", "--no-color", "--no-log-prefix", "db", combine_logs=True
+                ).splitlines()
+                sample["postgres_wal_before"] = postgres_wal_observation()
                 compose(
                     "up",
                     "--pull",
@@ -284,12 +290,6 @@ def run():
                     "120",
                     "api",
                 )
-                # Read database-only diagnostics before the first signed API
-                # request; no request or write is sent to warm the API.
-                before_logs = compose(
-                    "logs", "--no-color", "--no-log-prefix", "db", combine_logs=True
-                ).splitlines()
-                sample["postgres_wal_before"] = postgres_wal_observation()
                 key = f"cold-receipt-{run_id}-{index}"
                 raw = json.dumps(cold_payload(key)).encode()
                 headers = {

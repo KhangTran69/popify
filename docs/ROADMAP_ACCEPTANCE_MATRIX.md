@@ -943,3 +943,22 @@ alone prove causation. This is diagnostic instrumentation, not a claim
 of a latency fix. Synchronous durability and the 500 ms gate remain
 unchanged. Historical 7-, 13-, and 14-phase artifact schemas remain
 independently verifiable without relabeling their evidence.
+
+
+Database baselines are taken before each API recreation, not after
+readiness, to avoid inserting an extra observation delay before the
+measured first request. The WAL/log window can include process startup
+and database activity, so cluster counters are contextual rather than
+request-attributed. The isolated timing overlay itself is instrumented
+and must not be confused with an uninstrumented deployed measurement.
+
+#144 exact revision 1a68158 completed 17/17 CommerceOps jobs and
+autofix (49481956417), 857 tests and 91.15% coverage. Sustained polling
+ack/order/support p95 10.322 ms/50.408 s/45.846 s; sustained dispatch
+14.694 ms/0.106 s/0.133 s. Both drained without failed, exhausted,
+duplicate or deferred worker outcomes. Marked review ready.
+#145 unit job 152328537833 reported 863 passing tests and 91.15%
+coverage; its original private-staging failure remains in its own
+history. The corrected browser journey passed again at ead4da6
+(job 152338722344). No combined full-CI or independent review
+completion is inferred.
