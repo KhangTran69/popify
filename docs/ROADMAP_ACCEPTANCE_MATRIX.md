@@ -833,3 +833,18 @@ boundary and competing replacement workers with zero new invocations.
 No historical record is changed outside these fixtures; no live provider
 is enabled. #143 unit verification reported 852 tests and 91.15%
 application coverage, prior evidence only. Require exact combined CI.
+
+
+### Paired recovery authorization continuation
+
+Paired restore now creates a versioned sender hold bound to the selected
+pair digest. The standalone sender release cannot authorize that hold.
+The coordinated resume command requires explicit approved custody and
+rechecks the exact restored sender state and receiver receipt inventory
+under both publication locks before releasing the hold. Synthetic
+regressions cover changed sender and receiver state, standalone release
+refusal and successful coordinated replay. This implements the offline
+local recovery path only: actual offsite custody, independently staffed
+receiver, host-loss RPO/RTO and operational authorization remain open.
+#142 exact revision d04fa81 completed 17/17 CommerceOps jobs and autofix
+with 850 tests and 91.14% coverage, and was marked ready for review.

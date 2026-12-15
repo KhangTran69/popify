@@ -2,7 +2,8 @@
 
 Both sides are captured under the sender relay/outbox and receiver publication
 locks. The plaintext pair is private staging for approved encrypted custody.
-No network access, scheduler restart or custody authorization is performed.
+No network access or scheduler restart is performed. Release requires a
+separate explicit custody confirmation and verification of both restored sides.
 """
 
 import argparse
@@ -11,6 +12,7 @@ import hmac
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from scripts import alert_checkpoint, receiver_checkpoint
@@ -129,7 +131,7 @@ def write_private(path, raw):
         os.fsync(output.fileno())
 
 
-def restore(snapshot, expected_digest, binding, destination):
+def read_pair(snapshot, expected_digest, binding):
     if not valid_binding(expected_digest):
         raise ValueError("Require an independently recorded paired checkpoint digest")
     raw = read_private_bytes(snapshot, MAX_PAIR)
@@ -138,6 +140,11 @@ def restore(snapshot, expected_digest, binding, destination):
     value = validate_pair(strict_json(raw), binding)
     if encode(value) != raw:
         raise ValueError("Coordinated checkpoint is not canonical")
+    return value
+
+
+def restore(snapshot, expected_digest, binding, destination):
+    value = read_pair(snapshot, expected_digest, binding)
     sender_raw = encode(value["sender"])
     receiver_raw = receiver_checkpoint.canonical(value["receiver"])
     if len(sender_raw) > alert_checkpoint.MAX_CHECKPOINT or (
@@ -158,7 +165,9 @@ def restore(snapshot, expected_digest, binding, destination):
             sender_input, receiver_input = work / "sender.json", work / "receiver.json"
             write_private(sender_input, sender_raw)
             write_private(receiver_input, receiver_raw)
-            alert_checkpoint.restore(sender_input, sender_digest, stage / "sender")
+            alert_checkpoint.restore(
+                sender_input, sender_digest, stage / "sender", pair_digest=expected_digest
+            )
             receiver_checkpoint.restore(
                 receiver_input, receiver_digest, binding, stage / "receiver"
             )
@@ -178,6 +187,50 @@ def restore(snapshot, expected_digest, binding, destination):
     }
 
 
+def authorize_resume(
+    snapshot, expected_digest, binding, destination, *, confirm_custody=False, now=None
+):
+    """Reverify both isolated components before releasing the paired handoff hold."""
+    if not confirm_custody:
+        raise ValueError("Paired receiver custody must be explicitly confirmed")
+    value = read_pair(snapshot, expected_digest, binding)
+    root = Path(destination)
+    root_identity = private_dir(root)
+    sender = root / "sender"
+    receiver = root / "receiver"
+    sender_identity = private_dir(sender)
+    receiver_identity = private_dir(receiver)
+
+    @contextmanager
+    def verify_pair(current):
+        require_same_directory(root, root_identity)
+        require_same_directory(sender, sender_identity)
+        require_same_directory(receiver, receiver_identity)
+        expected_sender = value["sender"]
+        if {**current, "captured_at_epoch": expected_sender["captured_at_epoch"]} != expected_sender:
+            raise ValueError("Restored sender state differs from the selected pair")
+        with receiver_checkpoint.locked_capture(receiver, binding) as observed:
+            actual = strict_json(observed)
+            expected_receiver = value["receiver"]
+            actual["captured_at_epoch"] = expected_receiver["captured_at_epoch"]
+            if actual != expected_receiver:
+                raise ValueError("Restored receiver inventory differs from the selected pair")
+            require_same_directory(root, root_identity)
+            require_same_directory(sender, sender_identity)
+            require_same_directory(receiver, receiver_identity)
+            yield
+
+    return alert_checkpoint.authorize_resume(
+        sender / "outbox.json",
+        digest(encode(value["sender"])),
+        binding,
+        confirm_custody=True,
+        now=now,
+        pair_digest=expected_digest,
+        verify_pair=verify_pair,
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--receiver-url-file", required=True, type=Path)
@@ -193,6 +246,11 @@ def main(argv=None):
     recover.add_argument("destination", type=Path)
     recover.add_argument("--expected-sha256", required=True)
     recover.add_argument("--confirm-isolated", action="store_true", required=True)
+    resume = commands.add_parser("authorize-resume")
+    resume.add_argument("snapshot", type=Path)
+    resume.add_argument("destination", type=Path)
+    resume.add_argument("--expected-sha256", required=True)
+    resume.add_argument("--confirm-approved-paired-custody", action="store_true", required=True)
     args = parser.parse_args(argv)
     try:
         binding = expected_receiver_binding(args.receiver_url_file, args.receiver_binding_key_file)
@@ -201,8 +259,16 @@ def main(argv=None):
                 "status": "captured_private_staging",
                 "sha256": publish(args.outbox, args.receipt_dir, args.destination, binding),
             }
-        else:
+        elif args.command == "restore":
             result = restore(args.snapshot, args.expected_sha256, binding, args.destination)
+        else:
+            result = authorize_resume(
+                args.snapshot,
+                args.expected_sha256,
+                binding,
+                args.destination,
+                confirm_custody=args.confirm_approved_paired_custody,
+            )
     except (OSError, ValueError):
         print(json.dumps({"status": "unavailable", "detail": "Paired checkpoint rejected"}))
         return 2

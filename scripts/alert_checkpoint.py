@@ -14,7 +14,7 @@ import os
 import re
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from scripts.archive_custody import require_same_directory
@@ -29,6 +29,7 @@ from scripts.check_operations import (
 from scripts.delivery_evidence import (
     expected_receiver_binding,
     restore_hold_path,
+    valid_binding,
     validate_restore_hold,
     validate_selection,
 )
@@ -135,13 +136,15 @@ def publish_checkpoint(outbox, destination):
     return hashlib.sha256(raw).hexdigest()
 
 
-def restore(checkpoint, expected_digest, destination):
+def restore(checkpoint, expected_digest, destination, *, pair_digest=None):
     if not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
         raise ValueError("Require an independently recorded checkpoint digest")
     raw = read_private_bytes(checkpoint, MAX_CHECKPOINT)
     if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), expected_digest):
         raise ValueError("Alert checkpoint digest mismatch")
     value = validate_checkpoint(strict_json_loads(raw))
+    if pair_digest is not None and (not valid_binding(pair_digest) or value["receiver"] is None):
+        raise ValueError("Paired restore requires a selected receiver and pair digest")
     target = Path(destination)
     parent = private_directory(target.parent)
     # Only cooperating offline restore tools may publish in this private parent.
@@ -168,6 +171,8 @@ def restore(checkpoint, expected_digest, destination):
                 ),
                 "released_at_epoch": None,
             }
+            if pair_digest is not None:
+                hold.update(version=2, pair_sha256=pair_digest)
             atomic_write(restore_hold_path(staged / "outbox.json"), validate_restore_hold(hold))
             require_same_directory(target.parent, parent)
             if target.exists() or target.is_symlink():
@@ -185,7 +190,16 @@ def restore(checkpoint, expected_digest, destination):
     }
 
 
-def authorize_resume(outbox, checkpoint_digest, binding, *, confirm_custody=False, now=None):
+def authorize_resume(
+    outbox,
+    checkpoint_digest,
+    binding,
+    *,
+    confirm_custody=False,
+    now=None,
+    pair_digest=None,
+    verify_pair=None,
+):
     """Release only the selected restore after separately approved custody reconciliation."""
     if not confirm_custody:
         raise ValueError("Receiver custody must be explicitly confirmed")
@@ -202,6 +216,15 @@ def authorize_resume(outbox, checkpoint_digest, binding, *, confirm_custody=Fals
             or hold["receiver_binding"] != binding
         ):
             raise ValueError("Restore checkpoint or receiver selection differs")
+        if hold["version"] == 2:
+            if (
+                not valid_binding(pair_digest)
+                or not hmac.compare_digest(hold["pair_sha256"], pair_digest)
+                or verify_pair is None
+            ):
+                raise ValueError("Paired restore requires coordinated custody authorization")
+        elif pair_digest is not None or verify_pair is not None:
+            raise ValueError("Standalone restore cannot use paired custody authorization")
         with locked_state(path) as (_, outbox_state):
             value = {"version": 1, "captured_at_epoch": epoch, "outbox": outbox_state}
             for name in COMPANIONS:
@@ -221,9 +244,12 @@ def authorize_resume(outbox, checkpoint_digest, binding, *, confirm_custody=Fals
                 )
             ):
                 raise ValueError("Unbound interrupted or HTTPS delivery requires investigation")
-        if hold["released_at_epoch"] is None:
-            hold["released_at_epoch"] = epoch
-            atomic_write(target, validate_restore_hold(hold))
+            if hold["released_at_epoch"] is None:
+                # For a paired restore, hold receiver publication locked while
+                # releasing the sender. Standalone authorization is unchanged.
+                with verify_pair(value) if verify_pair is not None else nullcontext():
+                    hold["released_at_epoch"] = epoch
+                    atomic_write(target, validate_restore_hold(hold))
     return {"status": "resume_authorized", "external_acceptance": False}
 
 

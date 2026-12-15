@@ -453,9 +453,19 @@ python -m scripts.paired_alert_checkpoint --receiver-url-file SELECTED_URL \\
 ```
 
 Restore publishes a new root with sender and receiver subdirectories only
-after both component restores succeed. The sender hold uses the returned
-sender component digest and still requires separate approved custody
-confirmation. No service is started. The bundle is private plaintext staging;
+after both component restores succeed. The paired sender hold cannot be
+released through the standalone sender command. After independent custody
+approval and while both components remain isolated and unchanged, run:
+
+```sh
+python -m scripts.paired_alert_checkpoint --receiver-url-file SELECTED_URL \
+  --receiver-binding-key-file SELECTED_BINDING_KEY authorize-resume PAIR NEW_ROOT \
+  --expected-sha256 INDEPENDENT_PAIR_DIGEST --confirm-approved-paired-custody
+```
+
+The command rechecks the exact restored sender state and complete receiver
+inventory under their respective locks before releasing the hold. Changed
+components require investigation; no service is started. The bundle is private plaintext staging;
 use approved encrypted independent custody before off-host transfer. This
 local shared-lock procedure cannot coordinate independent remote hosts.
 

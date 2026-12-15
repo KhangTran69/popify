@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from scripts.alert_receiver import FIELDS, MAX_BODY
@@ -84,7 +85,9 @@ def receipt_names(directory):
     return sorted(names)
 
 
-def capture(directory, binding):
+@contextmanager
+def locked_capture(directory, binding):
+    """Keep the receiver publication lock through a coordinated operation."""
     directory = Path(directory)
     identity = private_dir(directory)
     with exclusive_file_lock(directory / ".receiver.lock", wait_seconds=0):
@@ -110,6 +113,12 @@ def capture(directory, binding):
         raw = canonical(validate_snapshot(value, binding))
         if len(raw) > MAX_SNAPSHOT_BYTES:
             raise ValueError("Receiver checkpoint exceeds byte bound")
+        yield raw
+        require_same_directory(directory, identity)
+
+
+def capture(directory, binding):
+    with locked_capture(directory, binding) as raw:
         return raw
 
 

@@ -90,8 +90,12 @@ def test_pair_restore_preserves_hold_retry_and_concurrent_replay(
     assert result["relay_held"] and not result["external_acceptance"]
     with pytest.raises(ValueError, match="custody authorization"):
         relay_with_retry(restored, sink, now=lambda: 1005, **options)
-    alert_checkpoint.authorize_resume(
-        restored, result["sender_sha256"], binding, confirm_custody=True, now=1001
+    with pytest.raises(ValueError, match="coordinated custody authorization"):
+        alert_checkpoint.authorize_resume(
+            restored, result["sender_sha256"], binding, confirm_custody=True, now=1001
+        )
+    paired_alert_checkpoint.authorize_resume(
+        snapshot, digest, binding, target, confirm_custody=True, now=1001
     )
     receiver_sink = LocalReceiptSink(target / "receiver")
 
@@ -171,3 +175,23 @@ def test_acknowledged_retry_requires_bound_delivery_state(interrupted_pair, monk
     value["sender"]["retry"]["reason"] = "temporary"
     with pytest.raises(ValueError, match="lacks matching delivery state"):
         paired_alert_checkpoint.validate_pair(value, binding)
+
+
+@pytest.mark.parametrize("damage", ["sender", "receiver"])
+def test_paired_resume_refuses_changed_component(tmp_path, interrupted_pair, damage):
+    outbox, receiver, binding, sink, options, event = interrupted_pair
+    snapshot = tmp_path / "pair.json"
+    digest = paired_alert_checkpoint.publish(outbox, receiver, snapshot, binding)
+    target = tmp_path / "restored"
+    paired_alert_checkpoint.restore(snapshot, digest, binding, target)
+    restored = target / "sender" / "outbox.json"
+    if damage == "sender":
+        update_outbox(restored, acknowledge=event["event_id"])
+    else:
+        (target / "receiver" / (event["event_id"] + ".json")).unlink()
+    with pytest.raises(ValueError, match="differs from the selected pair"):
+        paired_alert_checkpoint.authorize_resume(
+            snapshot, digest, binding, target, confirm_custody=True, now=1001
+        )
+    with pytest.raises(ValueError, match="custody authorization"):
+        relay_with_retry(restored, sink, now=lambda: 1005, **options)
