@@ -58,8 +58,9 @@ def test_coordinated_capture_holds_sender_locks(interrupted_pair, monkeypatch):
 
     def verify_locks(directory, selected):
         for suffix in (".relay.lock", ".lock"):
-            with pytest.raises(MonitorLockBusy), exclusive_file_lock(
-                outbox.with_name(outbox.name + suffix), wait_seconds=0
+            with (
+                pytest.raises(MonitorLockBusy),
+                exclusive_file_lock(outbox.with_name(outbox.name + suffix), wait_seconds=0),
             ):
                 pytest.fail("Sender capture released its lock too early")
         return original(directory, selected)
@@ -97,6 +98,7 @@ def test_pair_restore_preserves_hold_retry_and_concurrent_replay(
     def accepted(item):
         raw = remote_event_bytes(item)
         with ThreadPoolExecutor(max_workers=4) as pool:
+
             def replay(_index):
                 return accept_receipt(receiver_sink, item["event_id"], raw)
 
