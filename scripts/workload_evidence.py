@@ -110,6 +110,21 @@ def check_sample(sample, count, *, first=False, labels=LABELS):
     return duration
 
 
+def check_worker_outcomes(workload, count, independent):
+    polls = workload["worker_polls"]
+    require(isinstance(polls, dict) and set(polls) == {"orders", "support"})
+    for key, outcome, expected in (
+        ("orders", "processed", count),
+        ("support", "needs_review", count + independent),
+    ):
+        entry = polls[key]
+        require(positive_int(entry["observed_polls"]))
+        outcomes = entry["outcomes"]
+        require(exact_count(outcomes[outcome], expected))
+        for failure in ("failed", "exhausted", "duplicate", "deferred"):
+            require(exact_count(outcomes[failure], 0))
+
+
 def check_reports(profile, raw_files):
     count, independent, deadline, order_limit, support_limit = PROFILES[profile]
     workload = parse_workload(raw_files[FILES[0]])
@@ -190,6 +205,7 @@ def check_reports(profile, raw_files):
     if labels == LEGACY_LABELS:
         require("phase_maxima" not in timing)
     else:
+        check_worker_outcomes(workload, count, independent)
         maxima = timing.get("phase_maxima")
         require(isinstance(maxima, dict) and set(maxima) == set(LABELS))
         for label, peak in maxima.items():

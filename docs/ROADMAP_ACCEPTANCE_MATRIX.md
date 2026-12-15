@@ -727,3 +727,16 @@ assigned ownership and maintenance. Actual independent encrypted custody,
 key access, receiver ownership and measured operational RPO/RTO remain separate
 prerequisites. No merge, deployment, live action, or external gate approval
 is inferred.
+
+
+### Cold-start and workload evidence continuation
+
+The fresh-process drill now records client connect/send, header wait and body
+read separately, validates their sum and the complete server phase record,
+and retains client/server differences without attributing them to a single
+cause. The original six starts and 500 ms p95 limit are unchanged. Refined
+workload manifests also verify actual worker completion and zero failed,
+exhausted, duplicate or deferred worker outcomes; legacy seven-phase reports
+retain their historical validation contract. The historical 4531.949 ms
+sample remains unresolved. Require exact-revision CI for these changes;
+no operational acceptance or decision gate is advanced.

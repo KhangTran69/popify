@@ -65,6 +65,22 @@ def raw_files(profile):
         "dispatch_attempts": {key: {"succeeded": 2, "failed": 0} for key in ("orders", "support")}
         if dispatch
         else {},
+        "worker_polls": {
+            key: {
+                "observed_polls": 3,
+                "outcomes": {
+                    outcome: expected_count,
+                    "failed": 0,
+                    "exhausted": 0,
+                    "duplicate": 0,
+                    "deferred": 0,
+                },
+            }
+            for key, outcome, expected_count in (
+                ("orders", "processed", count),
+                ("support", "needs_review", count + independent),
+            )
+        },
         "network_ack_ms": {"p50": 10, "p95": 20},
         "support_ack_ms": {"p50": 10, "p95": 20},
         "order_queue": queue(count),
@@ -195,5 +211,15 @@ def test_manifest_rejects_invalid_refined_phase_maxima(damage):
         timing["slowest"]["phases_ms"] = dict.fromkeys(LEGACY_LABELS, 1)
         timing["slowest"]["duration_ms"] = len(LEGACY_LABELS)
     raw[FILES[1]] = json.dumps(timing).encode()
+    with pytest.raises(ValueError):
+        make_manifest(REVISION, RUN, 1, "steady", raw)
+
+
+@pytest.mark.parametrize("outcome", ["processed", "failed", "exhausted", "duplicate", "deferred"])
+def test_current_manifest_rejects_inconsistent_worker_outcomes(outcome):
+    raw = raw_files("steady")
+    value = json.loads(raw[FILES[0]].decode().removeprefix("SCHEDULED WORKLOAD "))
+    value["worker_polls"]["orders"]["outcomes"][outcome] = 1
+    raw[FILES[0]] = ("SCHEDULED WORKLOAD " + json.dumps(value)).encode()
     with pytest.raises(ValueError):
         make_manifest(REVISION, RUN, 1, "steady", raw)
