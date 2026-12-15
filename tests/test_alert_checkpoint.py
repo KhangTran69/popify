@@ -1,7 +1,9 @@
 import json
+from contextlib import contextmanager
 
 import pytest
 
+from scripts import alert_checkpoint
 from scripts.alert_checkpoint import (
     authorize_resume,
     capture,
@@ -220,3 +222,44 @@ def test_unbound_https_history_cannot_authorize_local_custody(tmp_path):
     restore(checkpoint, digest, target)
     with pytest.raises(ValueError, match="HTTPS delivery"):
         authorize_resume(target / "outbox.json", digest, None, confirm_custody=True, now=1000)
+
+
+def test_capture_rejects_sender_directory_replacement(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir(mode=0o700)
+    outbox = source / "outbox.json"
+    update_outbox(outbox, {"status": "healthy", "alerts": []})
+    original_lock = alert_checkpoint.locked_state
+
+    @contextmanager
+    def replace_directory(path):
+        with original_lock(path) as state:
+            if path == outbox:
+                source.rename(tmp_path / "original")
+                source.mkdir(mode=0o700)
+            yield state
+
+    monkeypatch.setattr(alert_checkpoint, "locked_state", replace_directory)
+    with pytest.raises(ValueError, match="directory identity changed"):
+        capture(outbox)
+    assert not list(source.iterdir())
+
+
+def test_publish_rejects_replaced_destination_after_capture(tmp_path, monkeypatch):
+    outbox = tmp_path / "outbox.json"
+    update_outbox(outbox, {"status": "healthy", "alerts": []})
+    destination = tmp_path / "staging"
+    destination.mkdir(mode=0o700)
+    original_capture = alert_checkpoint.capture
+
+    def replace_directory(path):
+        raw = original_capture(path)
+        destination.rename(tmp_path / "original-staging")
+        destination.mkdir(mode=0o700)
+        return raw
+
+    monkeypatch.setattr(alert_checkpoint, "capture", replace_directory)
+    with pytest.raises(ValueError, match="directory identity changed"):
+        publish_checkpoint(outbox, destination / "checkpoint.json")
+    assert not list(destination.iterdir())
+    assert not list((tmp_path / "original-staging").iterdir())

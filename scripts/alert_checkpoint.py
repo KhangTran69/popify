@@ -16,6 +16,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from scripts.archive_custody import require_same_directory
 from scripts.check_operations import (
     atomic_write,
     exclusive_file_lock,
@@ -39,7 +40,7 @@ COMPANIONS = ("retry", "receiver", "delivery")
 
 
 def sync_dir(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(fd)
     finally:
@@ -78,16 +79,20 @@ def validate_checkpoint(value):
 
 def capture(outbox):
     path = Path(outbox)
+    parent = private_directory(path.parent)
     with (
         exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0),
         locked_state(path) as (_, data),
     ):
+        require_same_directory(path.parent, parent)
         if data is None:
             raise ValueError("No durable alert state to checkpoint")
         value = {"version": 1, "captured_at_epoch": int(time.time()), "outbox": data}
         for name in COMPANIONS:
+            require_same_directory(path.parent, parent)
             with locked_state(path.with_name(path.name + f".{name}.json")) as (_, item):
                 value[name] = item
+        require_same_directory(path.parent, parent)
         validate_checkpoint(value)
         raw = (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode()
         if len(raw) > MAX_CHECKPOINT:
@@ -97,8 +102,9 @@ def capture(outbox):
 
 def publish_checkpoint(outbox, destination):
     target = Path(destination)
-    private_directory(target.parent)
+    parent = private_directory(target.parent)
     raw = capture(outbox)
+    require_same_directory(target.parent, parent)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -108,10 +114,13 @@ def publish_checkpoint(outbox, destination):
             output.write(raw)
             output.flush()
             os.fsync(output.fileno())
+        require_same_directory(target.parent, parent)
         os.link(temporary, target, follow_symlinks=False)
         sync_dir(target.parent)
+        require_same_directory(target.parent, parent)
     finally:
         if temporary is not None:
+            require_same_directory(target.parent, parent)
             os.unlink(temporary)
             sync_dir(target.parent)
     return hashlib.sha256(raw).hexdigest()
@@ -125,9 +134,10 @@ def restore(checkpoint, expected_digest, destination):
         raise ValueError("Alert checkpoint digest mismatch")
     value = validate_checkpoint(strict_json_loads(raw))
     target = Path(destination)
-    private_directory(target.parent)
+    parent = private_directory(target.parent)
     # Only cooperating offline restore tools may publish in this private parent.
     with exclusive_file_lock(target.parent / ".alert-restore.lock", wait_seconds=0):
+        require_same_directory(target.parent, parent)
         if target.exists() or target.is_symlink():
             raise ValueError("Restore destination must be absent")
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".alert-restore-") as work:
@@ -150,10 +160,12 @@ def restore(checkpoint, expected_digest, destination):
                 "released_at_epoch": None,
             }
             atomic_write(restore_hold_path(staged / "outbox.json"), validate_restore_hold(hold))
+            require_same_directory(target.parent, parent)
             if target.exists() or target.is_symlink():
                 raise ValueError("Restore destination collision")
             staged.rename(target)
             sync_dir(target.parent)
+            require_same_directory(target.parent, parent)
     # Do not restore stale scheduler or recovery health observations.
     return {
         "status": "restored_isolated",
