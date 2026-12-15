@@ -142,3 +142,24 @@ def test_both_ends_restore_lost_acknowledgement_without_second_receipt(tmp_path,
     assert len(list(new_receipts.glob("*.json"))) == 1
     assert update_outbox(outbox) == []
     assert update_outbox(source) == [first]
+
+
+def test_receiver_publish_rejects_replaced_destination_before_writing(tmp_path, monkeypatch):
+    from scripts import receiver_checkpoint
+
+    source, destination = tmp_path / "source", tmp_path / "destination"
+    source.mkdir(mode=0o700)
+    destination.mkdir(mode=0o700)
+    original = receiver_checkpoint.capture
+
+    def replace_destination(directory, binding):
+        raw = original(directory, binding)
+        destination.rename(tmp_path / "original-destination")
+        destination.mkdir(mode=0o700)
+        return raw
+
+    monkeypatch.setattr(receiver_checkpoint, "capture", replace_destination)
+    with pytest.raises(ValueError, match="directory identity changed"):
+        publish(source, destination / "receiver.json", BINDING)
+    assert not list(destination.iterdir())
+    assert not list((tmp_path / "original-destination").iterdir())

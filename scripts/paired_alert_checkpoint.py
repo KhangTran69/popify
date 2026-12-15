@@ -61,12 +61,17 @@ def validate_pair(value, binding):
             raise ValueError("Conflicting or out-of-order coordinated receipt")
     # A crash after durable sender acknowledgement but before retry cleanup
     # leaves a bound retry for an event that is no longer pending.
-    if (
-        retry.get("version") == 3
-        and retry["event_id"] not in {event["event_id"] for event in pending}
-        and retry["event_id"] not in receipts
-    ):
-        raise ValueError("Acknowledged retry is missing its receiver receipt")
+    if retry.get("version") == 3 and retry["event_id"] not in {
+        event["event_id"] for event in pending
+    }:
+        if retry["event_id"] not in receipts:
+            raise ValueError("Acknowledged retry is missing its receiver receipt")
+        # A bound relay records delivery before removing the durable head,
+        # and only then clears its in-flight retry. Other retry states do not
+        # demonstrate an interrupted acknowledgement cleanup.
+        delivery = sender["delivery"]
+        if retry["reason"] != "in_flight" or delivery is None or delivery["version"] != 2:
+            raise ValueError("Acknowledged retry lacks matching delivery state")
     if sender["delivery"] is not None and not receipts:
         raise ValueError("Delivery history has no surviving receiver receipts")
     return value
