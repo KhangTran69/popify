@@ -27,6 +27,16 @@ PROFILES = {
     "concurrent-bursty": (12, 12, 540, 120, 120),
     "duplicate-bursty": (12, 12, 540, 120, 120),
 }
+# Preserve historical evidence without relabeling its coarser observations.
+LEGACY_LABELS = (
+    "admission_and_body",
+    "dependency_and_worker_wait",
+    "signature_and_validation",
+    "connection_and_replay_lookup",
+    "delivery_insert",
+    "audit_and_commit",
+    "response_headers",
+)
 FILES = ("scheduled-workload.log", "webhook-timing.json")
 MANIFEST = "workload-evidence.json"
 MAX_BYTES = 1_000_000
@@ -88,13 +98,13 @@ def check_statistic(value, *, limit=None, count=None):
     return p95
 
 
-def check_sample(sample, count, *, first=False):
+def check_sample(sample, count, *, first=False, labels=LABELS):
     require(isinstance(sample, dict) and set(sample) == {"ordinal", "duration_ms", "phases_ms"})
     require(positive_int(sample["ordinal"]) and sample["ordinal"] <= count)
     require(not first or sample["ordinal"] == 1)
     duration = sample["duration_ms"]
     phases = sample["phases_ms"]
-    require(number(duration) and isinstance(phases, dict) and set(phases) == set(LABELS))
+    require(number(duration) and isinstance(phases, dict) and set(phases) == set(labels))
     require(all(number(value) for value in phases.values()))
     require(abs(sum(phases.values()) - duration) <= 1)
     return duration
@@ -172,8 +182,26 @@ def check_reports(profile, raw_files):
     require(exact_count(timing["receipt_count"], count))
     require(exact_count(timing["expected_receipts"], count))
     require(exact_count(timing["invalid_count"], 0))
-    first = check_sample(timing["first"], count, first=True)
-    slowest = check_sample(timing["slowest"], count)
+    first_phases = timing["first"]["phases_ms"]
+    require(isinstance(first_phases, dict))
+    labels = LEGACY_LABELS if set(first_phases) == set(LEGACY_LABELS) else LABELS
+    first = check_sample(timing["first"], count, first=True, labels=labels)
+    slowest = check_sample(timing["slowest"], count, labels=labels)
+    if labels == LEGACY_LABELS:
+        require("phase_maxima" not in timing)
+    else:
+        maxima = timing.get("phase_maxima")
+        require(isinstance(maxima, dict) and set(maxima) == set(LABELS))
+        for label, peak in maxima.items():
+            require(isinstance(peak, dict) and set(peak) == {"ordinal", "duration_ms"})
+            require(positive_int(peak["ordinal"]) and peak["ordinal"] <= count)
+            value = peak["duration_ms"]
+            require(number(value) and value <= slowest + 1)
+            for sample in (timing["first"], timing["slowest"]):
+                observed = sample["phases_ms"][label]
+                require(value >= observed)
+                if peak["ordinal"] == sample["ordinal"]:
+                    require(value == observed)
     require(first <= slowest)
     if timing["slowest"]["ordinal"] == 1:
         require(timing["slowest"] == timing["first"])

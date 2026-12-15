@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 
 from sqlalchemy import create_engine
@@ -33,7 +34,9 @@ def test_due_scheduled_exhausted_and_uncertain_are_distinct():
                     received_at=now - timedelta(hours=1),
                     next_attempt_at=now + timedelta(minutes=5),
                 ),
-                Case(message="synthetic", status="exhausted"),
+                Case(id=1, message="synthetic", status="exhausted"),
+                Case(id=2, message="synthetic disputed source", status="needs_review"),
+                Case(id=3, message="synthetic pending source", status="needs_review"),
                 Approval(
                     kind="support",
                     subject_type="case",
@@ -89,6 +92,7 @@ def test_due_scheduled_exhausted_and_uncertain_are_distinct():
             "orders_overdue",
             "support_exhausted",
             "uncertain_actions",
+            "execution_record_integrity_failed",
             "worker_1_failed",
             "worker_3_stale",
         }
@@ -375,4 +379,61 @@ def test_stale_worker_cannot_resolve_previous_failure_without_fresh_poll(tmp_pat
             "worker_1_failed",
             "worker_1_stale",
         }
+    engine.dispose()
+
+
+def test_missing_approval_sources_raise_durable_identifier_free_integrity_alert(tmp_path):
+    from app.observability import render_metrics
+    from scripts.check_operations import update_outbox
+    from scripts.relay_alerts import remote_event_bytes
+    from scripts.single_store_review import inspect_scope
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    outbox = tmp_path / "outbox"
+    code = "approval_subject_integrity_failed"
+    with Session(engine) as db:
+        approval = Approval(
+            kind="support",
+            subject_type="case",
+            subject_id=98001,
+            proposed_action="send_reply",
+            supporting_facts={"draft": "private synthetic text"},
+        )
+        db.add(approval)
+        db.commit()
+        snapshot = operational_snapshot(db)
+        assert snapshot["queues"]["missing_approval_subjects"] == 1
+        assert inspect_scope(db)["counts"]["approvals_with_missing_or_invalid_subject"] == 1
+        assert 'popify_recovery_attention_items{kind="missing_approval_subjects"} 1.0' in (
+            render_metrics(db)
+        )
+        opened = update_outbox(outbox, snapshot)
+        incident = next(event for event in opened if event["code"] == code)
+        assert incident["severity"] == "critical" and incident["transition"] == "opened"
+        assert json.loads(remote_event_bytes(incident)) == {
+            "event_id": incident["event_id"],
+            "code": code,
+            "severity": "critical",
+            "transition": "opened",
+            "observed_at_epoch": incident["observed_at_epoch"],
+        }
+        assert "private synthetic text" not in str(snapshot)
+        for event in opened:
+            update_outbox(outbox, acknowledge=event["event_id"])
+        approval.status = "rejected"
+        db.commit()
+        assert not any(
+            event["code"] == code and event["transition"] == "resolved"
+            for event in update_outbox(outbox, operational_snapshot(db))
+        )
+        # Simulate a verified source restoration in this disposable fixture.
+        db.add(Case(id=98001, message="Synthetic restored source"))
+        db.commit()
+        restored = operational_snapshot(db)
+        assert restored["queues"]["missing_approval_subjects"] == 0
+        assert any(
+            event["code"] == code and event["transition"] == "resolved"
+            for event in update_outbox(outbox, restored)
+        )
     engine.dispose()

@@ -30,6 +30,7 @@ def decode(line):
 def collect(lines):
     count = invalid = 0
     first = slowest = None
+    phase_maxima = {}
     for line in lines:
         record = decode(line)
         if not record or (
@@ -54,6 +55,11 @@ def collect(lines):
             phases = None
         if phases is None or duration is None:
             invalid += 1
+        if phases is not None and duration is not None:
+            for label, value in phases.items():
+                previous = phase_maxima.get(label)
+                if previous is None or value > previous["duration_ms"]:
+                    phase_maxima[label] = {"ordinal": count, "duration_ms": value}
         sample = {"ordinal": count, "duration_ms": duration, "phases_ms": phases}
         if first is None:
             first = sample
@@ -65,6 +71,7 @@ def collect(lines):
         "invalid_count": invalid,
         "first": first,
         "slowest": slowest,
+        "phase_maxima": phase_maxima,
     }
 
 

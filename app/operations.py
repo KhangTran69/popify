@@ -8,9 +8,10 @@ from sqlalchemy import cast as sql_cast
 
 from app.config import settings
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
+from app.outcome import missing_execution_claim, terminal_execution_conflict
 from app.reconciliation_guard import inconsistent_confirmation
 from app.services import as_utc
-from app.store_scope import case_scope_condition
+from app.store_scope import approval_subject_missing, case_scope_condition
 
 QUEUE_AGE_SECONDS = 120
 WORKER_STALE_SECONDS = 180
@@ -165,6 +166,35 @@ def queue_summary(db):
         )
         or 0
     )
+    result["missing_execution_records"] = (
+        db.scalar(
+            select(func.count())
+            .select_from(Approval)
+            .outerjoin(
+                ActionExecution,
+                ActionExecution.idempotency_key
+                == literal("approval:") + sql_cast(Approval.id, String),
+            )
+            .where(missing_execution_claim(ActionExecution, Approval))
+        )
+        or 0
+    )
+    result["contradictory_execution_records"] = (
+        db.scalar(
+            select(func.count())
+            .select_from(Approval)
+            .join(
+                ActionExecution,
+                ActionExecution.idempotency_key
+                == literal("approval:") + sql_cast(Approval.id, String),
+            )
+            .where(terminal_execution_conflict(ActionExecution, Approval))
+        )
+        or 0
+    )
+    result["missing_approval_subjects"] = (
+        db.scalar(select(func.count()).select_from(Approval).where(approval_subject_missing())) or 0
+    )
     invalid_review_time = or_(Approval.created_at.is_(None), Approval.created_at > now)
     pending_count, oldest_pending, invalid_pending = db.execute(
         select(
@@ -213,6 +243,13 @@ def operational_snapshot(db, *, preview=False):
             "critical",
             "Saved order, receipt or inquiry has conflicting or missing selected-store evidence.",
             "Preserve the original records; review the selected store and data scope before processing.",
+        )
+    if queues["missing_approval_subjects"]:
+        alert(
+            "approval_subject_integrity_failed",
+            "critical",
+            "Saved approvals have missing or unsupported source records.",
+            "Preserve decisions and execution history; ask a maintainer to investigate source integrity.",
         )
     for item in workflow_activity(db):
         last = item["last"]
@@ -312,6 +349,13 @@ def operational_snapshot(db, *, preview=False):
             "critical",
             "A persisted execution has no recorded terminal outcome.",
             "Inspect the original attempt and reconciliation evidence; never redispatch an unknown outcome.",
+        )
+    if queues["missing_execution_records"] or queues["contradictory_execution_records"]:
+        alert(
+            "execution_record_integrity_failed",
+            "critical",
+            "Saved approval or attempt evidence has a missing or contradictory execution record.",
+            "Preserve the audit and decisions; investigate the record before any replay.",
         )
     if queues["inconsistent_reconciliations"]:
         alert(

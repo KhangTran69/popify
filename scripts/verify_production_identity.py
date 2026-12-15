@@ -45,7 +45,12 @@ from app.reconciliation_guard import valid_confirmation
 from app.recovery import recovery_page
 from app.schema import migration_paths
 from app.security import MAX_CONCURRENT_MUTATIONS, RESERVED_WORKER_MUTATIONS
-from app.services import prior_terminal_execution, queue_support
+from app.services import (
+    lock_approval_lifecycle,
+    prior_terminal_execution,
+    process_support,
+    queue_support,
+)
 from scripts.migrate import migrate
 from scripts.pilot_evidence import summarize_synthetic_orders, summarize_synthetic_support
 from scripts.verify_runtime_role import run as verify_runtime_role
@@ -1119,6 +1124,81 @@ def verify_session_expiry_during_lock(sessions):
     print("PASS: session expiration rechecked after waiting for PostgreSQL session lock")
 
 
+def verify_expiry_during_business_lock(sessions):
+    """A reviewer authorized at entry may expire while the approval lock is held."""
+    username = "ci-business-expiry"
+    with sessions() as db:
+        manage_account(db, username, "create", role="reviewer", password=PASSWORD)
+        case = queue_support(db, "Synthetic inquiry", None, None, "ci-business-expiry")
+        process_support(db, case)
+        approval_id = db.scalar(
+            select(Approval.id).where(
+                Approval.subject_type == "case", Approval.subject_id == case.id
+            )
+        )
+        account_id = db.scalar(
+            select(OperatorAccount.id).where(OperatorAccount.username == username)
+        )
+
+    with TestClient(main.app, base_url="https://testserver", follow_redirects=False) as client:
+        csrf_token = sign_in(client, username)
+        real_clock = identity.utcnow
+        clock = [real_clock()]
+        expiry = clock[0] + timedelta(minutes=1)
+        with sessions() as db:
+            session = db.scalar(
+                select(OperatorSession).where(OperatorSession.account_id == account_id)
+            )
+            session.expires_at = expiry
+            db.commit()
+
+        entered = Event()
+        bind = sessions.kw["bind"]
+
+        def before_execute(_conn, _cursor, statement, _parameters, _context, _executemany):
+            if "pg_advisory_xact_lock" in statement:
+                entered.set()
+
+        identity.utcnow = lambda: clock[0]
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                with sessions() as blocker:
+                    lock_approval_lifecycle(blocker, approval_id)
+                    event.listen(bind, "before_cursor_execute", before_execute)
+                    try:
+                        future = pool.submit(
+                            client.post,
+                            f"/approvals/{approval_id}/decision",
+                            data={"decision": "approved", "csrf_token": csrf_token},
+                        )
+                        assert entered.wait(5)
+                        assert not future.done()
+                        clock[0] = expiry + timedelta(seconds=1)
+                    finally:
+                        blocker.rollback()
+                        event.remove(bind, "before_cursor_execute", before_execute)
+                response = future.result(timeout=10)
+                assert response.status_code == 401, response.status_code
+            with sessions() as db:
+                approval = db.get(Approval, approval_id)
+                assert approval.status == "pending" and approval.actor is None
+                assert approval.execution_status == "not_started"
+                assert (
+                    db.scalar(
+                        select(Audit.id).where(
+                            Audit.entity_type == "approval",
+                            Audit.entity_id == approval_id,
+                            Audit.event == "approval_approved",
+                        )
+                    )
+                    is None
+                )
+            assert client.get("/").status_code == 401
+        finally:
+            identity.utcnow = real_clock
+    print("PASS: expired reviewer cannot commit a decision after waiting on the business lock")
+
+
 def verify_identity_lock_contention(sessions):
     """Contention is a retryable outage, not a failed login or authorized mutation."""
     username = "ci-identity-lock"
@@ -1381,6 +1461,7 @@ def run():
             verify_admin_logout_order(sessions)
             verify_account_version_contention(sessions, admin, admin_token)
             verify_session_expiry_during_lock(sessions)
+            verify_expiry_during_business_lock(sessions)
             verify_identity_lock_contention(sessions)
             verify_delivery_batches(sessions)
             verify_support_batches(sessions)

@@ -60,6 +60,7 @@ def reconcile_approval_execution(
     synthetic=False,
     *,
     observed_revision=None,
+    authorize_change=None,
 ):
     """Append an operator assertion without changing the original execution."""
     if not valid_text_fields(outcome, explanation, reference, actor):
@@ -75,6 +76,7 @@ def reconcile_approval_execution(
         select(ActionExecution)
         .where(ActionExecution.idempotency_key == f"approval:{approval.id}")
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if not execution:
         raise ValueError("No persisted execution is available to reconcile")
@@ -83,13 +85,22 @@ def reconcile_approval_execution(
         .where(ExecutionReconciliation.action_execution_id == execution.id)
         .order_by(ExecutionReconciliation.revision.desc(), ExecutionReconciliation.id.desc())
         .limit(1)
+        .execution_options(populate_existing=True)
     )
-    if not valid_confirmation(db, approval) or (
-        latest and not valid_history(db, approval, execution)
-    ):
+    if not valid_confirmation(db, approval) or not valid_history(db, approval, execution):
         raise ValueError(
             "The saved reconciliation history is inconsistent; inspect it before appending."
         )
+    if approval.status != "approved" or execution.state != "ambiguous":
+        raise ValueError("Only an approved ambiguous execution can be reconciled")
+    if approval.execution_status not in (
+        "ambiguous",
+        "disputed",
+        "reconciled_completed",
+        "reconciled_not_executed",
+    ):
+        raise ValueError("This approval is not in a state that supports reconciliation")
+
     asserted_outcome = outcome
     if latest:
         same_request = (
@@ -130,15 +141,6 @@ def reconcile_approval_execution(
             raise ValueError(
                 "Conflicting evidence changed. Review the latest assertion before resolving."
             )
-    if approval.status != "approved" or execution.state != "ambiguous":
-        raise ValueError("Only an approved ambiguous execution can be reconciled")
-    if approval.execution_status not in (
-        "ambiguous",
-        "disputed",
-        "reconciled_completed",
-        "reconciled_not_executed",
-    ):
-        raise ValueError("This approval is not in a state that supports reconciliation")
 
     prior_definitive = db.scalar(
         select(ExecutionReconciliation)
@@ -176,6 +178,8 @@ def reconcile_approval_execution(
         correlation_id=correlation_id,
         synthetic=bool(synthetic),
     )
+    if authorize_change:
+        authorize_change()
     db.add(reconciliation)
     approval.execution_status = {
         "confirmed_completed": "reconciled_completed",

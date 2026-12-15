@@ -247,6 +247,7 @@ def record_guidance(
     related_total=0,
     action_execution=None,
     reconciliation_valid=True,
+    missing_own_execution=False,
     preview_mode=False,
     retry_due=False,
     scope_blocked=False,
@@ -256,7 +257,7 @@ def record_guidance(
     if kind == "approval":
         status = entity.execution_status
         issue = approval_outcome_issue(entity, action_execution)
-        if issue or not reconciliation_valid:
+        if issue or not reconciliation_valid or missing_own_execution:
             return {
                 "tone": "bad",
                 "state": "Persisted outcome inconsistent",
@@ -280,7 +281,7 @@ def record_guidance(
                 "href": "#approval-actions",
                 "link": "Review reconciliation controls",
             }
-        if blocking_execution:
+        if blocking_execution or blocking_approval:
             target = (
                 f"/approvals/{blocking_approval.id}{detail_query}"
                 if blocking_approval

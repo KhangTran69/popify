@@ -716,7 +716,10 @@ def test_stale_reconciliation_correction_requires_new_review():
         assert db.scalar(select(func.count()).select_from(ExecutionReconciliation)) == 1
 
 
-@pytest.mark.parametrize("damage", ["missing_audit", "wrong_approval", "gap", "wrong_state"])
+@pytest.mark.parametrize(
+    "damage",
+    ["missing_audit", "wrong_approval", "gap", "wrong_state", "wrong_action", "wrong_hash"],
+)
 def test_inconsistent_nonexecution_cannot_release_another_action(damage):
     from app.models import Audit
     from app.observability import render_metrics
@@ -762,6 +765,10 @@ def test_inconsistent_nonexecution_cannot_release_another_action(damage):
             assertion.approval_id = alternate.id
         elif damage == "gap":
             assertion.revision = 2
+        elif damage == "wrong_action":
+            execution.proposed_action = "different_action"
+        elif damage == "wrong_hash":
+            execution.evidence_hash = "f" * 64
         else:
             execution.state = "succeeded"
         db.flush()
@@ -798,3 +805,161 @@ def test_inconsistent_nonexecution_cannot_release_another_action(damage):
             )
         )
         db.rollback()
+
+
+def test_contradictory_execution_contract_blocks_first_assertion_and_controls():
+    from app.operations import operational_snapshot
+    from app.recovery import recovery_page
+
+    token = sign_in()
+    approval_id = make_ambiguous_approval(2872)
+    with TestingSession() as db:
+        approval = db.get(Approval, approval_id)
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+        execution.evidence_hash = "f" * 64
+        db.commit()
+        assert operational_snapshot(db)["queues"]["inconsistent_reconciliations"] == 1
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        assert any(row["record_id"] == approval_id and row["inconsistent"] for row in rows)
+        with pytest.raises(ValueError, match="history is inconsistent"):
+            reconcile_approval_execution(
+                db,
+                approval_id,
+                "confirmed_not_executed",
+                "Synthetic operator review cannot resolve a contradictory contract.",
+                "SYNTH-2872",
+                "operator",
+            )
+        db.rollback()
+        assert approval.execution_status == "ambiguous"
+        assert db.scalar(select(func.count()).select_from(ExecutionReconciliation)) == 0
+
+    page = client.get(f"/approvals/{approval_id}")
+    assert page.status_code == 200
+    assert "Saved reconciliation is inconsistent" in page.text
+    assert "Append reconciliation" not in page.text
+    rejected = client.post(
+        f"/approvals/{approval_id}/reconcile",
+        data={
+            "csrf_token": token,
+            "outcome": "confirmed_not_executed",
+            "explanation": "Synthetic ledger assertion must not override the saved contract.",
+            "reference": "SYNTH-2872",
+        },
+        follow_redirects=False,
+    )
+    assert rejected.status_code == 409
+
+
+@pytest.mark.parametrize("claim", ["ambiguous", "succeeded", "queued"])
+def test_missing_execution_blocks_related_and_own_recovery(claim):
+    from app.models import Audit
+    from app.operations import operational_snapshot
+    from app.recovery import recovery_page
+
+    original_id = make_ambiguous_approval(2873)
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{original_id}"
+            )
+        )
+        db.delete(execution)
+        original.execution_status = claim
+        original.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        assert operational_snapshot(db)["queues"]["missing_execution_records"] == 1
+        alternate = service_create_approval(
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
+        )
+        decide_approval(db, alternate.id, "approved", "operator")
+        execute_approved(db, alternate, durable=True)
+        db.commit()
+        assert alternate.execution_status == "blocked_prior_outcome"
+        assert alternate.attempts == 0
+        with pytest.raises(ValueError, match="execution record is missing"):
+            queue_approval_retry(db, alternate.id, "operator")
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        assert any(row["record_id"] == alternate.id and row["prior_terminal"] for row in rows)
+        execute_approved(db, original, durable=True)
+        db.commit()
+        assert original.execution_status == ("ambiguous" if claim == "queued" else claim)
+        assert db.scalar(select(func.count()).select_from(ActionExecution)) == 0
+        assert db.scalar(
+            select(Audit.id).where(
+                Audit.entity_id == original_id,
+                Audit.entity_type == "approval",
+                Audit.event == "action_execution_ambiguous",
+            )
+        )
+        alternate_id = alternate.id
+
+    sign_in()
+    page = client.get(f"/approvals/{alternate_id}")
+    assert "The related approval has no execution record" in page.text
+    assert "Requeue approved action" not in page.text
+    original_page = client.get(f"/approvals/{original_id}")
+    assert "Execution record missing" in original_page.text
+
+
+@pytest.mark.parametrize("claim", ["ambiguous", "queued"])
+def test_terminal_audit_cannot_be_downgraded_to_retryable(claim):
+    from app.operations import operational_snapshot
+    from app.recovery import recovery_page
+
+    original_id = make_ambiguous_approval(2874)
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        execution = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{original_id}"
+            )
+        )
+        execution.state = "retryable"
+        original.execution_status = claim
+        original.next_attempt_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+        assert operational_snapshot(db)["queues"]["contradictory_execution_records"] == 1
+        alternate = service_create_approval(
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
+        )
+        decide_approval(db, alternate.id, "approved", "operator")
+        execute_approved(db, alternate, durable=True)
+        db.commit()
+        assert alternate.execution_status == "blocked_prior_outcome"
+        assert alternate.attempts == 0
+        with pytest.raises(ValueError, match="terminal or uncertain outcome"):
+            queue_approval_retry(db, alternate.id, "operator")
+        execute_approved(db, original, durable=True)
+        db.commit()
+        assert original.execution_status == ("evidence_changed" if claim == "queued" else claim)
+        assert execution.state == "retryable" and execution.attempts == 1
+        assert db.scalar(select(func.count()).select_from(ActionExecution)) == 1
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        assert any(row["record_id"] == original_id and row["inconsistent"] for row in rows)
+        assert any(row["record_id"] == alternate.id and row["prior_terminal"] for row in rows)
+        if claim == "queued":
+            with pytest.raises(ValueError, match="Execution records disagree"):
+                refresh_approval(db, original_id, "operator")
+
+    sign_in()
+    page = client.get(f"/approvals/{original_id}")
+    assert "Persisted outcome inconsistent" in page.text
+    assert "Requeue approved action" not in page.text

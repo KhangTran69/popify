@@ -1250,3 +1250,21 @@ def test_exhausted_provider_attempt_retains_supplied_retry_after_for_manual_retr
         assert len(calls) == 1
         event = db.scalar(select(Audit).where(Audit.event == "action_execution_exhausted"))
         assert event.details["retry_after_seconds"] == 7200
+
+
+def test_authorization_guard_denies_decision_before_any_mutation():
+    from fastapi import HTTPException
+
+    def expired():
+        raise HTTPException(401, "Synthetic expired session")
+
+    with TestingSession() as db:
+        approval = create_approval(db, "support", "case", 2970, "send_reply", {"draft": "Reviewed"})
+        db.commit()
+        with pytest.raises(HTTPException) as exc:
+            decide_approval(db, approval.id, "approved", "operator", authorize_change=expired)
+        db.rollback()
+        assert exc.value.status_code == 401
+        assert approval.status == "pending" and approval.actor is None
+        assert approval.execution_status == "not_started"
+        assert db.scalar(select(ActionExecution)) is None
