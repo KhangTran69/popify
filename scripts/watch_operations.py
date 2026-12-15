@@ -168,8 +168,8 @@ def outbox_paths(outbox):
     }
 
 
-def publish_escalation(primary, escalation, result, *, repeat_seconds=900, protected=()):
-    """Publish a separate durable alert; never modify or acknowledge the primary."""
+def validate_escalation_paths(primary, escalation, protected=()):
+    """Reject overlapping custody before any operational state is written."""
     primary, escalation = Path(primary), Path(escalation)
     if primary.parent.resolve() == escalation.parent.resolve():
         raise ValueError("Escalation requires a separate private directory")
@@ -179,6 +179,11 @@ def publish_escalation(primary, escalation, result, *, repeat_seconds=900, prote
         protected_names.update((path.resolve(), path.with_name(path.name + ".lock").resolve()))
     if outbox_paths(escalation) & protected_names:
         raise ValueError("Escalation must not alias selected evidence")
+
+
+def publish_escalation(primary, escalation, result, *, repeat_seconds=900, protected=()):
+    """Publish a separate durable alert; never modify or acknowledge the primary."""
+    validate_escalation_paths(primary, escalation, protected)
     if not 60 <= repeat_seconds <= 86400:
         raise ValueError("Invalid escalation reminder interval")
     status = result["status"]
@@ -248,6 +253,13 @@ def main(argv=None):
         )
     if args.publish_history_policy and args.escalation_outbox_file:
         parser.error("Policy publication cannot publish operational escalation")
+    protected = [path for path in (*binding_files, *policy_files, args.history_file) if path]
+    if args.escalation_outbox_file:
+        try:
+            validate_escalation_paths(args.outbox_file, args.escalation_outbox_file, protected)
+        except (OSError, ValueError):
+            print(json.dumps({"status": "unavailable"}))
+            return 2
     try:
         now = int(time.time())
         receiver = expected_receiver_binding(*binding_files) if all(binding_files) else None
@@ -317,9 +329,6 @@ def main(argv=None):
         # silently bypass durable escalation or close an existing incident.
         result = {"status": "unavailable"}
     if args.escalation_outbox_file:
-        protected = [
-            path for path in (*binding_files, *policy_files, args.history_file) if path
-        ]
         try:
             result["escalation"] = publish_escalation(
                 args.outbox_file,

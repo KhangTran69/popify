@@ -487,3 +487,41 @@ def test_watchdog_binding_failure_publishes_separate_durable_incident(tmp_path):
     assert primary.read_bytes() == before
     assert watch_operations.main(args) == 2
     assert monitor.update_outbox(escalation) == pending
+
+
+@pytest.mark.parametrize("suffix", ["", ".lock", ".retry.json"])
+def test_watchdog_rejects_history_alias_before_writing(tmp_path, monkeypatch, suffix):
+    from scripts import watch_operations
+
+    primary_dir, escalation_dir = tmp_path / "primary", tmp_path / "escalation"
+    primary_dir.mkdir(mode=0o700)
+    escalation_dir.mkdir(mode=0o700)
+    primary, escalation = primary_dir / "outbox.json", escalation_dir / "outbox.json"
+    history = escalation.with_name(escalation.name + suffix)
+    monkeypatch.setattr(watch_operations.time, "time", lambda: 1000)
+    monkeypatch.setattr(watch_operations, "inspect", lambda *_args, **_kw: {"status": "healthy"})
+    args = [
+        "--outbox-file",
+        str(primary),
+        "--max-monitor-age-seconds",
+        "60",
+        "--max-relay-age-seconds",
+        "60",
+        "--max-pending-age-seconds",
+        "60",
+        "--escalation-outbox-file",
+        str(escalation),
+        "--history-file",
+        str(history),
+        "--history-scope",
+        "synthetic",
+        "--history-start-epoch",
+        "1000",
+        "--history-end-epoch",
+        "1300",
+        "--history-interval-seconds",
+        "60",
+    ]
+    assert watch_operations.main(args) == 2
+    assert not list(escalation_dir.iterdir())
+    assert not list(primary_dir.iterdir())
