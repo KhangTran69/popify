@@ -393,3 +393,51 @@ def test_account_success_feedback_is_committed_contextual_and_one_time(identity_
     )
     assert stale.status_code == 409 and "Account change not saved" in stale.text
     assert "Account change saved" not in stale.text
+
+
+def test_maintenance_revokes_sessions_and_blocks_new_logins(identity_db):
+    from app.identity import operator_maintenance
+    from app.models import LoginBucket
+
+    client = TestClient(main.app, follow_redirects=False)
+    login(client, "admin")
+    with identity_db() as db:
+        managed_login(db, "test-support", "incorrect", "maintenance-test")
+        buckets = [(row.key, row.failures) for row in db.scalars(select(LoginBucket))]
+        preview = operator_maintenance(db, action="pause", reason="policy_change", minutes=5)
+        assert preview["sessions"] == 1 and preview["remaining_seconds"] == 0
+        assert list(db.scalars(select(OperatorSession)))
+        result = operator_maintenance(
+            db, action="pause", reason="policy_change", minutes=5, apply=True
+        )
+        assert result == {"remaining_seconds": 300, "affected_accounts": 1, "sessions": 1}
+        assert not list(db.scalars(select(OperatorSession)))
+        for username in ("test-admin", "test-support", "nonexistent"):
+            account, token, wait = managed_login(db, username, PASSWORD, "maintenance-test")
+            assert account is None and token is None and 0 < wait <= 300
+        assert [(row.key, row.failures) for row in db.scalars(select(LoginBucket))] == buckets
+    assert client.get("/operators").status_code == 401
+    response = client.post(
+        "/login",
+        data={"username": "test-admin", "password": PASSWORD, "csrf_token": csrf(client)},
+    )
+    assert response.status_code == 429
+    with identity_db() as db:
+        operator_maintenance(db, action="resume", reason="policy_change", apply=True)
+    login(client, "admin")
+
+
+def test_maintenance_window_expires_without_disabling_accounts(identity_db, monkeypatch):
+    from app import identity
+
+    with identity_db() as db:
+        now = utcnow()
+        monkeypatch.setattr(identity, "utcnow", lambda: now)
+        identity.operator_maintenance(
+            db, action="pause", reason="security_incident", minutes=1, apply=True
+        )
+        assert managed_login(db, "test-admin", PASSWORD, "maintenance-expiry")[2] == 60
+        monkeypatch.setattr(identity, "utcnow", lambda: now + timedelta(minutes=1))
+        account, token, wait = managed_login(db, "test-admin", PASSWORD, "maintenance-expiry")
+        assert account and token and not wait
+        assert all(row.active for row in db.scalars(select(OperatorAccount)))

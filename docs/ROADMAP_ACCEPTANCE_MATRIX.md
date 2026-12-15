@@ -848,3 +848,16 @@ local recovery path only: actual offsite custody, independently staffed
 receiver, host-loss RPO/RTO and operational authorization remain open.
 #142 exact revision d04fa81 completed 17/17 CommerceOps jobs and autofix
 with 850 tests and 91.14% coverage, and was marked ready for review.
+
+
+### Managed maintenance continuation
+
+The trusted maintenance workflow now atomically records a bounded login
+pause and revokes existing operator sessions, serialized with all
+PostgreSQL login/account operations. Dry-run is the default; applying
+pause or early release requires explicit approval confirmation. The
+append-only maintenance decision is shared across processes and survives
+restart; malformed decisions block new login. Disposable tests exercise
+session invalidation, login denial, expiry, early release, preservation
+of accounts and failure budgets, and competing PostgreSQL login attempts.
+No actual account, deployment or external acceptance is affected.

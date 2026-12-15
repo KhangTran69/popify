@@ -1325,6 +1325,43 @@ def verify_global_session_maintenance(sessions, admin, support):
     )
 
 
+def verify_identity_maintenance_window(sessions):
+    """Competing logins cannot recreate sessions during approved maintenance."""
+    def login_attempt(_index):
+        with sessions() as db:
+            account, token, wait = managed_login(
+                db, "ci-admin", PASSWORD, "synthetic-maintenance-window"
+            )
+            return bool(account), bool(token), wait
+
+    def pause():
+        with sessions() as db:
+            return identity.operator_maintenance(
+                db, action="pause", reason="policy_change", minutes=5, apply=True
+            )
+
+    # Race fresh logins against a serialized pause. A login before the pause
+    # must be revoked; a login after it must not create a session.
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        logins = [pool.submit(login_attempt, index) for index in range(4)]
+        paused = pool.submit(pause)
+        assert paused.result()["remaining_seconds"] == 300
+        for future in logins:
+            future.result()
+    with sessions() as db:
+        assert not list(db.scalars(select(OperatorSession)))
+        assert identity.maintenance_wait(db, utcnow()) > 0
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        outcomes = list(pool.map(login_attempt, range(8)))
+    assert all(not account and not token and wait > 0 for account, token, wait in outcomes)
+    with sessions() as db:
+        assert not list(db.scalars(select(OperatorSession)))
+        identity.operator_maintenance(db, action="resume", reason="policy_change", apply=True)
+        assert identity.maintenance_wait(db, utcnow()) == 0
+    assert login_attempt(0) == (True, True, 0)
+    print("PASS: PostgreSQL maintenance atomically revokes sessions and denies new login")
+
+
 def run():
     if (
         os.environ.get("POPIFY_CONFIRM_DISPOSABLE") != "1"
@@ -1492,6 +1529,7 @@ def run():
             replay.cookies.set("session", cookie)
             assert replay.get("/").status_code == 401
             verify_global_session_maintenance(sessions, admin, support)
+            verify_identity_maintenance_window(sessions)
         print(
             "PASS: production configuration, secure cookie attributes, PostgreSQL-backed roles, attributable triage and approval, mock execution and session revocation"
         )

@@ -61,3 +61,21 @@ A stale version is rejected under the existing serialized transaction.
 HTML clients retain the accessible conflict feedback; other clients receive
 a safe conflict response. The trusted deployment CLI retains its separately
 authorized maintenance and break-glass procedures.
+
+
+For a separately approved bounded identity maintenance window, use the
+trusted deployment terminal. Preview first, then explicitly authorize:
+
+    python -m scripts.operator_maintenance pause --reason policy_change --minutes 30
+    python -m scripts.operator_maintenance pause --reason policy_change --minutes 30 --apply --confirm-approved-maintenance
+
+The pause revokes all sessions and denies new managed logins under the
+same PostgreSQL identity lock. It uses an append-only maintenance decision,
+does not disable accounts, and preserves login failure budgets. The window
+expires automatically at the selected duration (1–480 minutes); an approved
+early release is available via `resume --reason policy_change --apply
+--confirm-approved-maintenance`. Review the expiry before extending or
+releasing; keep private ingress protection and a trusted terminal recovery
+owner. A pause does not stop independently authorized queued mock work.
+No browser role can apply this operation. Actual operational approval,
+MFA/SSO decisions and independent review remain separate.
