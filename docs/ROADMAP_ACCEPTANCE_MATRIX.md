@@ -905,3 +905,19 @@ rewriting records. Refuses incomplete or oversized scans. Disposable
 regressions verify counts, non-disclosure, preservation and no partial
 result on bound failure. Approved retention/deletion policy, legal
 review, and actual merchant data authorization remain outstanding.
+
+
+### Cold receipt phase attribution continuation
+
+The completed expanded #145 cold-receipt job 152328537805 recorded six
+verified fresh-process receipts, p95 53.013 ms, client-minus-server
+differences 1.313–3.013 ms, largest client header wait 51.631 ms and
+largest server body replay/routing phase 34.592 ms. This is additional
+non-recurrence, not a causal finding about the historical 4531.949 ms
+excursion. The most prominent remaining server aggregation is now split
+at first buffered-body replay, distinguishing buffer-to-replay from
+replay-to-ready. No extra I/O, warm-up, acceptance threshold, workload
+profile or sensitive timing label is added. The collector requires the
+current complete schema; the independent artifact verifier retains
+historical 7- and 13-phase schemas and their respective checks.
+Require exact-revision validation of this diagnostic change.

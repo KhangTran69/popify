@@ -10,6 +10,7 @@ from scripts.workload_evidence import (
     FILES,
     LEGACY_LABELS,
     MANIFEST,
+    PRE_REPLAY_SPLIT_LABELS,
     PROFILES,
     SCOPE,
     make_manifest,
@@ -221,5 +222,22 @@ def test_current_manifest_rejects_inconsistent_worker_outcomes(outcome):
     value = json.loads(raw[FILES[0]].decode().removeprefix("SCHEDULED WORKLOAD "))
     value["worker_polls"]["orders"]["outcomes"][outcome] = 1
     raw[FILES[0]] = ("SCHEDULED WORKLOAD " + json.dumps(value)).encode()
+    with pytest.raises(ValueError):
+        make_manifest(REVISION, RUN, 1, "steady", raw)
+
+
+def test_prior_refined_phase_schema_preserves_independent_verification():
+    raw = raw_files("steady")
+    timing = json.loads(raw[FILES[1]])
+    for key in ("first", "slowest"):
+        timing[key]["phases_ms"] = dict.fromkeys(PRE_REPLAY_SPLIT_LABELS, 1)
+        timing[key]["duration_ms"] = len(PRE_REPLAY_SPLIT_LABELS)
+    timing["phase_maxima"] = {
+        label: {"ordinal": 1, "duration_ms": 1} for label in PRE_REPLAY_SPLIT_LABELS
+    }
+    raw[FILES[1]] = json.dumps(timing).encode()
+    assert make_manifest(REVISION, RUN, 1, "steady", raw)["version"] == 1
+    timing["phase_maxima"].pop("body_replay_and_routing")
+    raw[FILES[1]] = json.dumps(timing).encode()
     with pytest.raises(ValueError):
         make_manifest(REVISION, RUN, 1, "steady", raw)
