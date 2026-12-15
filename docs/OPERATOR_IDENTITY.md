@@ -79,3 +79,13 @@ releasing; keep private ingress protection and a trusted terminal recovery
 owner. A pause does not stop independently authorized queued mock work.
 No browser role can apply this operation. Actual operational approval,
 MFA/SSO decisions and independent review remain separate.
+
+
+The private operational snapshot and metrics expose the aggregate
+maintenance state (disabled, available, paused, unavailable) and remaining
+seconds only when known. The durable alert monitor records a pause and
+invalid maintenance evidence; an unavailable or disabled observation does
+not resolve an existing pause incident. This permits independent scheduler
+observation even while operator login is paused. No identities, reasons or
+raw audit data are exported. The independently approved escalation receiver
+and recovery owner remain required.

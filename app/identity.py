@@ -149,7 +149,7 @@ MAINTENANCE_EVENTS = ("identity_maintenance_paused", "identity_maintenance_resum
 MAX_MAINTENANCE_MINUTES = 480
 
 
-def maintenance_wait(db, now):
+def maintenance_wait(db, now=None):
     """Read the last append-only maintenance decision; invalid state fails closed."""
     row = db.scalar(
         select(Audit)
@@ -164,6 +164,7 @@ def maintenance_wait(db, now):
     )
     if row is None:
         return 0
+    now = utcnow() if now is None else now
     if (
         row.actor != "deployment_admin"
         or not isinstance(row.details, dict)
@@ -182,6 +183,17 @@ def maintenance_wait(db, now):
         raise ValueError("Invalid identity maintenance duration")
     deadline = _aware(row.created_at) + timedelta(minutes=minutes)
     return max(0, ceil((deadline - now).total_seconds()))
+
+
+def maintenance_status(db, *, preview=False):
+    """Expose aggregate availability without returning identities or audit contents."""
+    if preview or settings.preview_mode or not settings.managed_identity:
+        return {"state": "disabled", "remaining_seconds": None}
+    try:
+        wait = maintenance_wait(db)
+    except ValueError:
+        return {"state": "unavailable", "remaining_seconds": None}
+    return {"state": "paused" if wait else "available", "remaining_seconds": wait}
 
 
 def operator_maintenance(db, *, action, reason, minutes=None, apply=False):

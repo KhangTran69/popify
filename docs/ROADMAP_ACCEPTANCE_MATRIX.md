@@ -861,3 +861,24 @@ restart; malformed decisions block new login. Disposable tests exercise
 session invalidation, login denial, expiry, early release, preservation
 of accounts and failure budgets, and competing PostgreSQL login attempts.
 No actual account, deployment or external acceptance is affected.
+
+
+### Managed maintenance operational verification
+
+The maintenance state is now included in the aggregate private operational
+snapshot, metrics and read-only status page. The durable alert monitor
+records the pause and invalid-decision incident, preserves an open pause
+when evidence becomes unavailable, and observes an approved release.
+Regression exercises include the transition sequence and content-free
+observations. This is technical operational preparation, not an approved
+maintenance event or actual staffed escalation.
+
+Exact prior revision #143 a098550 completed all 17 CommerceOps jobs and
+autofix (run 49481565187), with 852 tests and 91.15% coverage. Sustained
+polling acknowledgment/order/support p95 27.615 ms/45.584 s/51.049 s;
+sustained dispatch 8.367 ms/0.091 s/0.145 s. Both drained, no failed,
+exhausted, duplicate or deferred worker outcomes. Marked ready for review.
+The corrected mandatory browser focus assertion passed private staging at
+15f2839 (job 152333487262); later exact revisions must pass separately.
+#144 six-start p95 49.995 ms, still non-recurrence rather than causal
+resolution. Expanded #145 client observations remain pending.
