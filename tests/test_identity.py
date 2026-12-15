@@ -60,6 +60,8 @@ def login(client, role):
     [
         ("auditor", "/support", {"message": "test", "request_key": "no"}),
         ("support", "/approvals/1/decision", {"decision": "approved"}),
+        ("support", "/approvals/1/refresh", {"observed_order_link": "a" * 64}),
+        ("auditor", "/approvals/1/refresh", {"observed_order_link": "a" * 64}),
         ("reviewer", "/support", {"message": "test", "request_key": "no"}),
         ("auditor", "/deliveries/1/retry", {}),
         ("support", "/demo/start", {}),

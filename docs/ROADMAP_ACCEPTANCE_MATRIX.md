@@ -989,3 +989,14 @@ in tests/test_workflow_recovery.py. Applied the reported Ruff formatting
 diff in the consolidated candidate, preserving the assertion. The
 instrumented cold run at dd3351c remains queued; its private staging
 passed. No new durability, latency, or external acceptance claim.
+
+The private-staging browser verifier now also seeds a disposable late
+order after triage, checks support cannot see the confirmation control,
+exercises the reviewer keyboard confirmation and scans the new review
+screens for detected WCAG A/AA violations and reflow. The independent
+post-browser database check requires two revisions, exactly one attributed
+link event and zero execution rows for the linked case. The existing
+staging browser focus correction and approved/rejected action checks
+remain unchanged. Managed HTTP negative tests reject support and auditor
+refresh submissions before mutation. These are unvalidated additions
+until exact-head CI completes.
