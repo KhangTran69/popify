@@ -711,3 +711,15 @@ uncertain-outcome reconciliation and removes unavailable retry controls.
 Inspect saved history and independently verify the store and intake evidence;
 never rebind legacy records simply to release a queue. Synthetic restricted
 runtime verification also explicitly denies business-table deletion and truncation.
+
+
+Newer partial signed order receipts now update only the supplied business
+facts. Omitted fields are not cleared or replaced with normalization defaults;
+explicit supplied values retain the existing normalization rules. The latest
+minimized signed payload stays separate from the accumulated order facts.
+The existing strictly increasing source timestamp still governs updates;
+older receipts are retained and ignored, not merged retroactively. Equal-time
+conflicts, exact replay, selected-store restrictions and human evidence
+freshness checks remain unchanged. This is the local partial-receipt
+interpretation; confirm the actual development-store payload contract
+before external acceptance.

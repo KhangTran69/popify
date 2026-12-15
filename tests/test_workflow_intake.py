@@ -880,3 +880,65 @@ def test_locked_receipts_refresh_cached_state_and_preserve_newer_order():
     from scripts.verify_postgres import verify_cached_receipt_state
 
     verify_cached_receipt_state(TestingSession)
+
+
+def test_newer_signed_partial_update_preserves_omitted_order_facts(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+
+    def receive(key, payload, topic):
+        raw = json.dumps(payload).encode()
+        headers = {
+            "X-Shopify-Hmac-SHA256": sig(raw),
+            "X-Shopify-Webhook-Id": key,
+            "X-Shopify-Shop-Domain": "demo.myshopify.com",
+            "X-Shopify-Topic": topic,
+            "X-Shopify-Event-Id": key,
+        }
+        response = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
+        assert response.status_code == 202
+        assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 200
+        return response.json()["delivery_id"]
+
+    initial = {
+        "id": "partial-order",
+        "name": "#PARTIAL",
+        "email": "synthetic@example.test",
+        "currency": "PHP",
+        "total_price": "1200.00",
+        "financial_status": "paid",
+        "fulfillment_status": "unfulfilled",
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+    update = {
+        "id": "partial-order",
+        "updated_at": "2026-01-02T00:00:00Z",
+        "fulfillment_status": "fulfilled",
+        "shipping_address": {"address1": "Synthetic excluded field"},
+    }
+    first = receive("partial-first", initial, "orders/create")
+    second = receive("partial-second", update, "orders/updated")
+    with TestingSession() as db:
+        assert process_delivery(db, first)["status"] == "processed"
+        assert process_delivery(db, second)["status"] == "processed"
+        order = db.scalar(select(Order).where(Order.external_id == "partial-order"))
+        assert order.order_number == "#PARTIAL"
+        assert order.email == "synthetic@example.test"
+        assert order.currency == "PHP" and order.total == "1200.00"
+        assert order.financial_status == "paid" and order.fulfillment_status == "fulfilled"
+        assert order.created_at.date().isoformat() == "2026-01-01"
+        assert order.source_updated_at.date().isoformat() == "2026-01-02"
+        assert order.payload == {k: v for k, v in update.items() if k != "shipping_address"}
+    clear = receive(
+        "partial-clear",
+        {"id": "partial-order", "updated_at": "2026-01-03T00:00:00Z", "email": None},
+        "orders/updated",
+    )
+    stale = receive("partial-stale", initial, "orders/updated")
+    with TestingSession() as db:
+        assert process_delivery(db, clear)["status"] == "processed"
+        assert process_delivery(db, stale)["status"] == "processed"
+        order = db.scalar(select(Order).where(Order.external_id == "partial-order"))
+        assert order.email is None
+        assert order.order_number == "#PARTIAL" and order.fulfillment_status == "fulfilled"
+        assert order.total == "1200.00" and order.financial_status == "paid"

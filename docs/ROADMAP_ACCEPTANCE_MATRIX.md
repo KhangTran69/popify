@@ -882,3 +882,14 @@ The corrected mandatory browser focus assertion passed private staging at
 15f2839 (job 152333487262); later exact revisions must pass separately.
 #144 six-start p95 49.995 ms, still non-recurrence rather than causal
 resolution. Expanded #145 client observations remain pending.
+
+
+### Shopify partial receipt continuation
+
+The order update path preserves omitted business facts rather than applying
+initial-insertion defaults to newer sparse receipts. Explicit null email
+still clears the saved email, and stale receipts cannot restore it.
+The exact latest minimized payload is retained separately, not synthesized
+from accumulated facts. Signed HTTP regression and competing PostgreSQL
+worker exercises cover this behavior, including replay and source ordering.
+This does not authorize provider credentials or a real merchant store.

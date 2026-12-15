@@ -52,3 +52,10 @@ OPERATOR_IDENTITY.md. This closes the reauthentication gap during an
 approved policy-change window without disabling accounts or cancelling
 independently authorized work. Exact-revision tests and independent
 security review remain required; no formal gate is closed.
+
+
+Shopify readiness now includes preserving previously observed business
+facts across newer partial receipts, while retaining the latest minimized
+source payload and strictly increasing timestamp rule. Actual provider
+payload semantics require independently authorized development-store
+verification; local regression is not external acceptance.

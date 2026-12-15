@@ -226,6 +226,63 @@ def verify_equal_timestamp_conflict(sessions):
     )
 
 
+def verify_partial_order_updates(sessions):
+    """Competing sparse receipts cannot reset previously saved unrelated facts."""
+    identity = "partial-" + uuid.uuid4().hex
+    with sessions() as db:
+        original = Delivery(
+            webhook_id=identity + "-initial",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={
+                "id": identity,
+                "name": "#PARTIAL",
+                "email": "synthetic@example.test",
+                "currency": "PHP",
+                "total_price": "1200.00",
+                "financial_status": "paid",
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+            },
+        )
+        db.add(original)
+        db.commit()
+        assert process_delivery(db, original.id)["status"] == "processed"
+        ids = []
+        for day in (2, 3, 4):
+            row = Delivery(
+                webhook_id=f"{identity}-{day}",
+                topic="orders/updated",
+                shop_domain="demo.myshopify.com",
+                payload={
+                    "id": identity,
+                    "updated_at": f"2026-01-0{day}T00:00:00Z",
+                    "fulfillment_status": "fulfilled" if day == 4 else "unfulfilled",
+                },
+            )
+            db.add(row)
+            db.flush()
+            ids.append(row.id)
+        db.commit()
+
+    def process(delivery_id):
+        with sessions() as db:
+            return process_delivery(db, delivery_id)["status"]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert list(pool.map(process, ids)) == ["processed"] * 3
+    with sessions() as db:
+        order = db.scalar(select(Order).where(Order.external_id == identity))
+        assert order.source_updated_at.date().isoformat() == "2026-01-04"
+        assert order.fulfillment_status == "fulfilled"
+        assert order.order_number == "#PARTIAL" and order.email == "synthetic@example.test"
+        assert order.currency == "PHP" and order.total == "1200.00"
+        assert order.financial_status == "paid"
+        assert order.created_at.date().isoformat() == "2026-01-01"
+        assert all(db.get(Delivery, key).attempts == 1 for key in ids)
+    print("PASS: competing sparse Shopify receipts preserve unrelated order facts")
+
+
 def verify_selected_store_scope(sessions):
     """Verify queue claims and delayed scans on an actual isolated PostgreSQL schema."""
     previous = settings.shopify_store_domain
@@ -1711,6 +1768,7 @@ def run():
 
         verify_intake_contention(sessions, raw, headers)
         verify_equal_timestamp_conflict(sessions)
+        verify_partial_order_updates(sessions)
         verify_observation_contention(isolated, sessions)
         verify_selected_store_scope(sessions)
         verify_cached_receipt_state(sessions)
