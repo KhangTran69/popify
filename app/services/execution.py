@@ -15,6 +15,7 @@ from app.db import bound_worker_lock_wait
 from app.models import (
     ActionExecution,
     Approval,
+    Audit,
     Case,
     Order,
     utcnow,
@@ -286,6 +287,40 @@ def quarantine_started(db, approval, execution, reason):
     db.flush()
 
 
+def preparation_is_current(db, approval_id, preparation_id, request):
+    """Require the exact committed, unresolved preparation before invoking an adapter."""
+    events = db.scalars(
+        select(Audit)
+        .where(
+            Audit.entity_type == "approval",
+            Audit.entity_id == approval_id,
+            Audit.event.in_(
+                (
+                    "action_attempt_prepared",
+                    "action_execution_succeeded",
+                    "action_execution_ambiguous",
+                    "action_execution_retryable",
+                    "action_execution_exhausted",
+                )
+            ),
+            Audit.details["attempt"].as_integer() == request.attempt,
+        )
+        .limit(2)
+        .execution_options(populate_existing=True)
+    ).all()
+    return (
+        len(events) == 1
+        and events[0].id == preparation_id
+        and events[0].event == "action_attempt_prepared"
+        and events[0].details
+        == {
+            "attempt": request.attempt,
+            "action": request.action_name,
+            "evidence_hash": request.evidence_hash,
+        }
+    )
+
+
 def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=False):
     """Run a mock action; scheduled workers persist a checkpoint before invocation.
 
@@ -534,7 +569,7 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
         execution.detail = ATTEMPT_CHECKPOINT
         execution.updated_at = utcnow()
         approval.next_attempt_at = utcnow() + timedelta(seconds=ATTEMPT_GRACE_SECONDS)
-        audit(
+        preparation = audit(
             db,
             "approval",
             approval_id,
@@ -546,6 +581,8 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
             },
             correlation_id=approval.supporting_facts.get("correlation_id"),
         )
+        db.flush()
+        preparation_id = preparation.id
         # A lost process or failed result commit must not erase the attempt.
         db.commit()
         bound_worker_lock_wait(db)
@@ -574,6 +611,7 @@ def execute_approved(db, approval, mock_outcome=None, *, adapter=None, durable=F
             or execution.proposed_action != request.action_name
             or execution.evidence_hash != request.evidence_hash
             or approval.evidence_hash != request.evidence_hash
+            or not preparation_is_current(db, approval_id, preparation_id, request)
             or not approval.next_attempt_at
             or as_utc(approval.next_attempt_at) <= utcnow()
             or services_api.approval_freshness_differences(db, approval)

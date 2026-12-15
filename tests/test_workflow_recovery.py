@@ -1169,3 +1169,67 @@ def test_reconciliation_audit_prevents_downgrade_without_original_outcome_audit(
         db.commit()
         assert original.execution_status == "evidence_changed"
         assert execution.attempts == 1 and execution.state == "retryable"
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed", "duplicate", "completed"])
+def test_preparation_rechecked_after_commit_before_adapter(monkeypatch, damage):
+    from app.models import Audit
+    from app.services import execution as execution_service
+
+    class NeverInvoke:
+        def execute(self, _request):
+            pytest.fail("Unverified preparation allowed an adapter invocation")
+
+    with TestingSession() as db:
+        approval = create_approval(
+            db, "support", "case", 2879, "send_reply", {"draft": "Reviewed draft"}
+        )
+        approval_id = approval.id
+        decide_approval(db, approval_id, "approved", "operator")
+        original = execution_service.bound_worker_lock_wait
+        calls = 0
+
+        def after_preparation(session):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                preparation = session.scalar(
+                    select(Audit).where(
+                        Audit.entity_type == "approval",
+                        Audit.entity_id == approval_id,
+                        Audit.event == "action_attempt_prepared",
+                    )
+                )
+                assert preparation is not None
+                if damage == "missing":
+                    session.delete(preparation)
+                elif damage == "changed":
+                    preparation.details = {**preparation.details, "action": "other"}
+                else:
+                    session.add(
+                        Audit(
+                            entity_type="approval",
+                            entity_id=approval_id,
+                            event=(
+                                "action_attempt_prepared"
+                                if damage == "duplicate"
+                                else "action_execution_retryable"
+                            ),
+                            correlation_id=preparation.correlation_id,
+                            details=dict(preparation.details),
+                        )
+                    )
+                session.commit()
+            original(session)
+
+        monkeypatch.setattr(execution_service, "bound_worker_lock_wait", after_preparation)
+        execute_approved(db, approval, adapter=NeverInvoke(), durable=True)
+        db.commit()
+        assert calls == 2
+        assert approval.execution_status == "ambiguous" and approval.attempts == 1
+        saved = db.scalar(
+            select(ActionExecution).where(
+                ActionExecution.idempotency_key == f"approval:{approval_id}"
+            )
+        )
+        assert saved.state == "ambiguous" and saved.attempts == 1

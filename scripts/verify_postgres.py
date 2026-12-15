@@ -8,6 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select, text
@@ -49,6 +50,7 @@ from app.services import (
     reconcile_approval_execution,
     refresh_approval,
 )
+from app.services import execution as execution_service
 from app.services.execution import ATTEMPT_CHECKPOINT
 from app.workers import process_next_delivery, scan_delayed_orders
 from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
@@ -1209,6 +1211,56 @@ def run():
                 else:
                     raise AssertionError("Contradictory execution allowed recovery")
         print("PASS: concurrent workers preserved contradictory terminal evidence without replay")
+
+        changed_preparation_id = ambiguous_case(
+            "concurrent-changed-preparation", execute_attempt=False
+        )
+        lock_wait = execution_service.bound_worker_lock_wait
+        calls = 0
+
+        def replace_preparation_after_commit(session):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                with sessions() as writer:
+                    prepared = writer.scalar(
+                        select(Audit).where(
+                            Audit.entity_type == "approval",
+                            Audit.entity_id == changed_preparation_id,
+                            Audit.event == "action_attempt_prepared",
+                        )
+                    )
+                    assert prepared is not None
+                    prepared.details = {**prepared.details, "action": "contradictory"}
+                    writer.commit()
+            lock_wait(session)
+
+        with patch.object(
+            execution_service, "bound_worker_lock_wait", replace_preparation_after_commit
+        ):
+            attempt_contradictory(changed_preparation_id)
+        assert calls == 2 and not denied_invocations
+        with sessions() as db:
+            original = db.get(Approval, changed_preparation_id)
+            assert original.execution_status == "ambiguous" and original.attempts == 1
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            changed_alternate_id = alternate.id
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [changed_preparation_id, changed_alternate_id] * 2))
+        assert not denied_invocations
+        with sessions() as db:
+            alternate = db.get(Approval, changed_alternate_id)
+            assert alternate.execution_status == "blocked_prior_outcome" and alternate.attempts == 0
+        print("PASS: changed committed preparation denied invocation and concurrent replacement")
 
         interrupted_id = ambiguous_case("concurrent-unfinished-preparation", execute_attempt=False)
 

@@ -819,3 +819,17 @@ The combined verifier now waits for the actual navigation/load before
 asserting the same focus behavior, retaining the reload/non-replay and
 stale-account checks. Require a passing combined private-staging job before
 claiming correction; no manual accessibility acceptance is implied.
+
+
+### Durable pre-invocation ownership continuation
+
+The worker now records the exact preparation audit identity before
+committing, and verifies that the same action/evidence/attempt has exactly
+one preparation and no outcome under the reacquired lifecycle/source
+locks before calling an adapter. Missing, replaced, duplicated or already
+completed preparation evidence quarantines the attempt. Disposable
+SQLite and PostgreSQL fault-injection checks exercise the commit-to-lock
+boundary and competing replacement workers with zero new invocations.
+No historical record is changed outside these fixtures; no live provider
+is enabled. #143 unit verification reported 852 tests and 91.15%
+application coverage, prior evidence only. Require exact combined CI.
