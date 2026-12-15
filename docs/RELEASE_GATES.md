@@ -158,3 +158,113 @@ Durable monitor and relay state inputs now refuse multiply linked mutable files 
 The mixed interruption exercise adds a signed concurrent replay burst during actual disposable n8n/API interruption and scheduled recovery. It retains the previous single-order recovery and all eight scheduled workload profiles. Review exact-head CI before accepting the implementation. The [roadmap acceptance matrix](ROADMAP_ACCEPTANCE_MATRIX.md) distinguishes repository evidence, independent review and external release decisions.
 
 Approval and isolated-preview audit histories additionally require persisted subject membership when presenting correlated events. Correlation-key collision tests preserve the linked case/order and approval evidence while excluding unrelated records; a stale order link cannot expose current order audit context. This does not replace independent audit custody or integrity review.
+
+### December 13 integrated validation checkpoint
+
+PRs #125–127 retain their successful 51/51 CommerceOps jobs. PR #128's first run (49079741975) completed with 15/17 successful jobs; two obsolete missing-source fixtures and formatting caused the failures. Revision `28a8aff` passed 807 tests at 91.02% application coverage, but its browser target-size assertion failed; the subsequent revision waits for the loaded destination and records actual target geometry without changing the 24 CSS pixel threshold. Readiness requires all required checks on the current revision, not evidence borrowed from an earlier commit.
+
+The next candidates add durable critical monitoring for missing approval subjects, store-scope revalidation after receipt-processing rollback, realistic minimized signed cold-start receipts, and checks binding reconciliation assertions to consistent saved execution action and evidence metadata. Contradictory records must remain blocked; historical assertions and legacy absent metadata retain their established semantics. The historic 4531.949 ms acknowledgment remains an unresolved causal investigation: the server logged 4530 ms for the initial receipt and 4 ms for the next new receipt. Passing later cold-start and overload exercises are non-recurrence evidence, not verified causal resolution. All original thresholds, release requirements, decision gates and authorization boundaries remain unchanged. Live Shopify/provider validation, independent review, manual accessibility assessment, offsite recovery and merchant acceptance still require the corresponding approved environments, responsible humans and evidence.
+
+### December 13 verified acceptance checkpoint
+
+- #129 `9f93861`: [49081003114](https://github.com/KhangTran69/popify/actions/runs/49081003114),
+  17/17 CommerceOps jobs plus autofix; 810 tests, 91.04% application coverage.
+- #130 `9be0cad`: [49081863511](https://github.com/KhangTran69/popify/actions/runs/49081863511),
+  17/17 jobs plus autofix; 813 tests, 91.05% coverage.
+- #131 `668d2a7`: [49081874235](https://github.com/KhangTran69/popify/actions/runs/49081874235),
+  17/17 jobs plus autofix; 816 tests, 91.11% coverage.
+
+#125–131 are prepared for independent review; review and merge authorization
+remain separate. The successful 119/119 jobs are exact-head evidence, not a
+claim that subsequent revisions have passed. #132 `14f72a4` passed the
+54.088 ms cold-start check, but six regression fixtures retained obsolete
+seven-phase timing assumptions. The #133 predecessor inherited those six
+failures (812 tests passed, 91.12% coverage); its PostgreSQL cached-record
+concurrency exercise passed. Corrected #132 `a8fb3e3` reconciles the fixture
+labels, chronology and duration, and validates all refined phase maxima
+without relabeling historical seven-phase reports. The fix is integrated
+through #133–137. Require exact-revision validation of every newer candidate.
+
+The durable reference receiver and alert handoff checkpoint candidates add
+reusable isolated receiver/recovery functionality, not an independently
+staffed notification service or a verified operational host-loss exercise.
+The original 13 acceptance requirements, seven decision gates, thresholds
+and human authorization boundaries remain unchanged. No gate approval,
+live integration, actual offsite custody or merchant acceptance is inferred.
+
+### December 13 validation and operational continuation
+
+#132 at `a8fb3e3` completed 17/17 CommerceOps jobs and autofix
+([49083433131](https://github.com/KhangTran69/popify/actions/runs/49083433131)):
+822 tests, 91.14% application coverage. It is prepared for independent review.
+#125–132 now have 136/136 successful jobs at their recorded heads.
+Six fresh-process receipts measured 62.659 ms acknowledgment p95; maximum
+body replay/routing 43.857 ms, lookup 6.290 ms and commit 3.818 ms.
+Overload measured 10.005 ms acknowledgment, 83.561 s order and 40.953 s
+support p95; sustained measured 8.302 ms/48.437 s/49.138 s;
+sustained dispatch measured 7.107 ms/0.077 s/1.937 s.
+All three profiles drained. The historical 4.53-second failure remains
+causally unresolved; no speculative tuning or threshold change.
+
+#133 at `20fc15b` passed 823 tests at 91.14% coverage, static, cold-start
+and PostgreSQL checks; its full run [49083460450](https://github.com/KhangTran69/popify/actions/runs/49083460450)
+still requires terminal success. Earlier #134 `71ed52f` and #135
+`fcd841a` PostgreSQL runs 49082837621 and 49082901034 explicitly passed
+the concurrent contradictory-outcome guard and the latter's managed
+reviewer session expiry after a business lock. Those revisions failed
+the inherited six timing-fixture tests; #135 also failed formatting.
+The timing corrections and reported formatting are integrated into newer
+heads. Require exact-revision CI, not inherited readiness.
+
+The reference receiver now anchors receipt publication to a directory
+descriptor and pins its configured storage identity for the running sink.
+Storage substitution or failed file/directory durability cannot acknowledge
+the event; retry retains the original bytes and immutable receipt.
+The isolated alert restore now holds delivery until separate custody
+authorization, rejects mismatched digest/receiver selections and suppresses
+historical receipt observations until a fresh matching receipt. The offline
+pilot rubric reviewer records and seals timing-blind slot assessments;
+its optional required evaluation rejects disagreements or unavailable
+evidence without overwriting the source. All these additions need their
+own validation. Neither reviewer identity, merchant participation, actual
+receiver custody, approved host loss, nor gate approval is inferred.
+
+The original 13 entries, seven gates, 85% coverage, 500 ms acknowledgment,
+120 s normal queue wait, 24 h RPO, 4 h RTO and WCAG 2.2 AA remain unchanged.
+No merge, deployment, live provider, credential or protected environment
+access is authorized by this work.
+
+### December 14 reconciliation
+
+Main advanced to `ae0bba9` by merging #127; its tree is identical to
+validated #127 (`608cf52c20f195ad33890ba598ccd9142b5dbf06`).
+The consolidated candidate retains current main ancestry and preserves
+all dependent contributions without rewriting histories.
+
+- #133 `20fc15b`, [49083460450](https://github.com/KhangTran69/popify/actions/runs/49083460450):
+  17/17 jobs plus autofix, 823 tests, 91.14% coverage.
+- #134 `a95c020`, [49084611258](https://github.com/KhangTran69/popify/actions/runs/49084611258):
+  17/17 plus autofix, 825 tests, 91.15% coverage.
+- #135 `84429eb`, [49084639329](https://github.com/KhangTran69/popify/actions/runs/49084639329):
+  17/17 plus autofix, 826 tests, 91.14% coverage.
+
+#125–135 have 187/187 successful jobs at their recorded heads and are
+prepared for independent review (the actual merge of #127 is separate).
+#136 `3d7a6e4` had 831 passing tests at 91.14%, 16/17 jobs with
+receiver formatting failure. #137 `bf1c740` had 833 passing tests at
+91.14%, 15/17 jobs; #138 `e50ca9b` had 15/17 jobs. The two latter
+Compose runs passed database unavailability and recovery assertions but
+failed final cleanup because the restore-marker read introduced
+`.restore.json.lock` in the disposable directory. The explicit cleanup
+now removes that exact lock, asserts no restore state was published,
+and still requires the directory to be empty. Corrected reported lint
+including the pilot test closure. New revisions require CI.
+
+Restored outboxes now require receipt-verifying retry delivery, reject
+direct relay and ID-only acknowledgement, reject non-head pending retry
+metadata, and refuse to authorize unbound HTTPS evidence as local custody.
+Resume revalidates all checkpoint companions under the relay lock.
+The original 13 entries, seven decision gates, coverage, latency,
+recovery and accessibility thresholds remain unchanged. Independent
+receiver custody, authorized offsite recovery, external integration
+and actual merchant participation remain external acceptance dependencies.

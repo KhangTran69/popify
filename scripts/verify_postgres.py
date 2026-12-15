@@ -304,6 +304,93 @@ def verify_selected_store_scope(sessions):
         settings.shopify_store_domain = previous
 
 
+def verify_cached_receipt_state(sessions):
+    """Exercise independent transactions with deliberately retained ORM identities."""
+    previous = settings.shopify_store_domain
+    shop = "cached-state-scope.myshopify.com"
+    try:
+        settings.shopify_store_domain = shop
+        with sessions() as db:
+
+            def receipt(key, timestamp, total):
+                return Delivery(
+                    webhook_id=f"cached-state-{key}",
+                    topic="orders/create",
+                    shop_domain=shop,
+                    payload={
+                        "id": "cached-state-order",
+                        "created_at": "2026-01-01T00:00:00Z",
+                        "updated_at": timestamp,
+                        "total_price": total,
+                    },
+                )
+
+            first = receipt("first", "2026-01-01T00:00:00Z", "10.00")
+            middle = receipt("middle", "2026-01-02T00:00:00Z", "20.00")
+            latest = receipt("latest", "2026-01-03T00:00:00Z", "30.00")
+            foreign = receipt("foreign", "2026-01-04T00:00:00Z", "40.00")
+            db.add_all([first, middle, latest, foreign])
+            db.commit()
+            middle_id, latest_id, foreign_id = middle.id, latest.id, foreign.id
+            result = process_delivery(db, first.id)
+            assert result["status"] == "processed"
+            order_id = result["order_id"]
+
+        with sessions() as stale:
+            cached_order = stale.get(Order, order_id)
+            cached_latest = stale.get(Delivery, latest_id)
+            cached_foreign = stale.get(Delivery, foreign_id)
+            assert cached_order.total == "10.00"
+            assert cached_latest.status == "received"
+            stale.commit()
+            with sessions() as writer:
+                assert process_delivery(writer, latest_id)["status"] == "processed"
+                changed = writer.get(Delivery, foreign_id)
+                changed.shop_domain = "cached-state-foreign.myshopify.com"
+                writer.commit()
+
+            # No stale cached delivery may consume another attempt or undo a later update.
+            assert process_delivery(stale, latest_id)["status"] == "duplicate"
+            assert cached_latest.status == "processed" and cached_latest.attempts == 1
+            assert process_delivery(stale, middle_id)["status"] == "processed"
+            assert cached_order.total == "30.00"
+            assert process_delivery(stale, foreign_id)["status"] == "scope_blocked"
+            assert cached_foreign.attempts == 0
+            stale.commit()
+
+        with sessions() as db:
+            assert db.get(Order, order_id).total == "30.00"
+            assert db.get(Delivery, latest_id).attempts == 1
+            assert db.get(Delivery, foreign_id).status == "received"
+            assert (
+                db.scalar(
+                    select(func.count())
+                    .select_from(Audit)
+                    .where(
+                        Audit.entity_type == "delivery",
+                        Audit.entity_id == latest_id,
+                        Audit.event == "delivery_processed",
+                    )
+                )
+                == 1
+            )
+            assert (
+                db.scalar(
+                    select(func.count())
+                    .select_from(Audit)
+                    .where(
+                        Audit.entity_type == "order",
+                        Audit.entity_id == order_id,
+                        Audit.event == "stale_event_ignored",
+                    )
+                )
+                == 1
+            )
+        print("PASS: cached receipt identity, newer order facts and selected-store lock rechecks")
+    finally:
+        settings.shopify_store_domain = previous
+
+
 def verify_observation_contention(isolated, sessions):
     """A held relation must produce unavailable observations, then recover."""
     sqlstates = []
@@ -1053,6 +1140,76 @@ def run():
             assert db.get(Approval, durable_id).execution_status == "succeeded"
         print("PASS: concurrent scheduled actions observed durable preparation and invoked once")
 
+        contradictory_id = ambiguous_case("concurrent-contradictory-terminal")
+        with sessions() as db:
+            original = db.get(Approval, contradictory_id)
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{contradictory_id}"
+                )
+            )
+            action.state = "retryable"
+            original.execution_status = "queued"
+            original.next_attempt_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            alternate_id = alternate.id
+
+        denied_invocations = []
+
+        class DeniedAdapter:
+            def execute(self, request):
+                denied_invocations.append(request.idempotency_key)
+                return ActionResult("succeeded", "Unexpected synthetic outcome")
+
+        def attempt_contradictory(approval_id):
+            with sessions() as db:
+                execute_approved(
+                    db, db.get(Approval, approval_id), adapter=DeniedAdapter(), durable=True
+                )
+                db.commit()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [contradictory_id, alternate_id] * 2))
+        assert not denied_invocations, denied_invocations
+        with sessions() as db:
+            original = db.get(Approval, contradictory_id)
+            alternate = db.get(Approval, alternate_id)
+            assert original.execution_status == "evidence_changed"
+            assert alternate.execution_status == "blocked_prior_outcome"
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{contradictory_id}"
+                )
+            )
+            assert action.state == "retryable" and action.attempts == 1
+            assert alternate.attempts == 0
+            assert (
+                db.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{alternate_id}"
+                    )
+                )
+                is None
+            )
+            for operation in (queue_approval_retry, refresh_approval):
+                try:
+                    operation(db, alternate_id, "test-operator")
+                except ValueError:
+                    db.rollback()
+                else:
+                    raise AssertionError("Contradictory execution allowed recovery")
+        print("PASS: concurrent workers preserved contradictory terminal evidence without replay")
+
         def reconciliation_request(approval_id, outcome, explanation, reference):
             with sessions() as db:
                 try:
@@ -1346,6 +1503,7 @@ def run():
         verify_equal_timestamp_conflict(sessions)
         verify_observation_contention(isolated, sessions)
         verify_selected_store_scope(sessions)
+        verify_cached_receipt_state(sessions)
         measure_workflow_index(isolated)
         print(
             "PASS: concurrent webhook duplicates, duplicate workers, first-insert/out-of-order races, conflicting support request-key reuse, repeated and conflicting approval decisions, source freshness locking, refresh/execution and retry/execution races, concurrent replacement requests, immutable reconciliation follow-ups, later evidence racing replacement execution, duplicate decision callbacks, concurrent blocker resolution/requeue, and repeated execution."

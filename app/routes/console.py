@@ -20,7 +20,7 @@ from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import get_db
+from app.db import bound_transaction_lock_wait, get_db
 from app.dispatch import notify
 from app.models import (
     ActionExecution,
@@ -33,6 +33,7 @@ from app.models import (
     utcnow,
 )
 from app.operations import workflow_activity
+from app.outcome import own_execution_conflict, own_missing_execution, prior_missing_execution
 from app.presentation import record_navigation, retry_guidance
 from app.preview_scenarios import (
     execute_preview_approval,
@@ -50,6 +51,7 @@ from app.routes.deps import (
     review_operator,
     support_operator,
     verify_csrf,
+    verify_mutation_actor,
 )
 from app.services import (
     ACTION_CONTRACTS,
@@ -533,6 +535,8 @@ def detail_response(
     prior_approval = None
     prior_blocking_approval = None
     prior_blocking_execution = None
+    missing_own_execution = False
+    conflicting_own_execution = False
     refresh_blocked_by_execution = False
     reconciliation = None
     previous_reconciliation = None
@@ -596,6 +600,8 @@ def detail_response(
                 previous_reconciliation = db.get(
                     ExecutionReconciliation, reconciliation.previous_reconciliation_id
                 )
+        missing_own_execution = own_missing_execution(db, entity)
+        conflicting_own_execution = own_execution_conflict(db, entity)
         prior_blocking_execution = prior_terminal_execution(db, entity)
         if prior_blocking_execution:
             blocker_key = prior_blocking_execution.idempotency_key
@@ -606,6 +612,8 @@ def detail_response(
                 prior_blocking_approval = db.get(
                     Approval, int(blocker_key.removeprefix("approval:"))
                 )
+        if not prior_blocking_execution:
+            prior_blocking_approval = prior_missing_execution(db, entity)
         refresh_blocked_by_execution = bool(
             prior_execution
             and prior_execution.state in ("started", "succeeded", "ambiguous")
@@ -613,7 +621,9 @@ def detail_response(
         )
         refresh_blocked_by_execution = (
             refresh_blocked_by_execution
-            or bool(prior_blocking_execution)
+            or bool(prior_blocking_execution or prior_blocking_approval)
+            or missing_own_execution
+            or conflicting_own_execution
             or not reconciliation_valid
         )
         approval_history_total = (
@@ -723,6 +733,7 @@ def detail_response(
         detail_query=detail_query,
         blocking_approval=prior_blocking_approval,
         blocking_execution=prior_blocking_execution if kind == "approval" else None,
+        missing_own_execution=missing_own_execution or conflicting_own_execution,
         refresh_supported=refresh_supported,
         refresh_blocked=refresh_blocked_by_execution,
         related_total=journey["related_total"],
@@ -784,7 +795,9 @@ def detail_response(
             "approval_revision_rows": approval_revision_rows,
             "prior_approval": prior_approval,
             "prior_blocking_approval": prior_blocking_approval,
-            "prior_outcome_pending": bool(prior_blocking_execution),
+            "prior_outcome_pending": bool(prior_blocking_execution or prior_blocking_approval),
+            "missing_own_execution": missing_own_execution,
+            "conflicting_own_execution": conflicting_own_execution,
             "prior_blocking_state": (
                 "reconciled_completed"
                 if prior_blocking_approval
@@ -792,6 +805,8 @@ def detail_response(
                 and valid_confirmation(db, prior_blocking_approval)
                 else prior_blocking_execution.state
                 if prior_blocking_execution
+                else "missing_execution"
+                if prior_blocking_approval
                 else None
             ),
             "refresh_blocked_by_execution": refresh_blocked_by_execution,
@@ -872,13 +887,20 @@ def retry_delivery(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    delivery = db.scalar(select(Delivery).where(Delivery.id == delivery_id).with_for_update())
+    bound_transaction_lock_wait(db)
+    delivery = db.scalar(
+        select(Delivery)
+        .where(Delivery.id == delivery_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if not delivery:
         raise HTTPException(404) from None
     if settings.shopify_store_domain and delivery.shop_domain != settings.shopify_store_domain:
         raise HTTPException(409, "Delivery does not belong to the selected store")
     if delivery.status not in ("failed", "exhausted"):
         raise HTTPException(409, "Delivery is not retryable or already queued")
+    verify_mutation_actor(request, db, actor)
     delivery.status = "received"
     # Manual requeue must not shorten an existing backoff deadline.
     audit(
@@ -914,6 +936,7 @@ def approval_decision(
             decision,
             actor,
             on_approved=execute_preview_approval if settings.preview_mode else None,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except LookupError:
         raise HTTPException(404) from None
@@ -967,7 +990,12 @@ def refresh_approval_route(
 ):
     verify_csrf(request, csrf_token)
     try:
-        replacement = refresh_approval(db, approval_id, actor)
+        replacement = refresh_approval(
+            db,
+            approval_id,
+            actor,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
+        )
     except LookupError:
         raise HTTPException(404) from None
     except ValueError as exc:
@@ -1038,6 +1066,7 @@ def reconcile_approval_route(
             actor,
             synthetic=settings.preview_mode,
             observed_revision=observed_revision,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except LookupError:
         raise HTTPException(404) from None
@@ -1082,7 +1111,12 @@ def retry(
 ):
     verify_csrf(request, csrf_token)
     try:
-        queue_approval_retry(db, approval_id, actor)
+        queue_approval_retry(
+            db,
+            approval_id,
+            actor,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
+        )
     except LookupError:
         raise HTTPException(404) from None
     except ValueError as exc:
@@ -1131,13 +1165,20 @@ def retry_case(
     db: Session = Depends(get_db),
 ):
     verify_csrf(request, csrf_token)
-    case = db.scalar(select(Case).where(Case.id == case_id).with_for_update())
+    bound_transaction_lock_wait(db)
+    case = db.scalar(
+        select(Case)
+        .where(Case.id == case_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if not case:
         raise HTTPException(404) from None
     if not case_scope_allowed(db, case.id):
         raise HTTPException(409, "Inquiry is outside the selected store or lacks scope evidence")
     if case.status not in ("failed", "exhausted"):
         raise HTTPException(409, "Case is not retryable")
+    verify_mutation_actor(request, db, actor)
     case.status = "queued"
     # Preserve the earliest safe retry time, including manual requests.
     audit(
@@ -1243,7 +1284,13 @@ def support_submit(
                 separate_prepared=True,
             )
         case = queue_support(
-            db, message, order_ref or None, email or None, request_key=request_key, actor=actor
+            db,
+            message,
+            order_ref or None,
+            email or None,
+            request_key=request_key,
+            actor=actor,
+            authorize_change=lambda: verify_mutation_actor(request, db, actor),
         )
     except SupportRequestKeyConflict:
         db.rollback()

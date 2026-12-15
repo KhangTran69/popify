@@ -179,3 +179,57 @@ def test_recovery_workspace_exposes_scope_blocks_without_retry_controls(monkeypa
         assert "Selected-store scope requires review" in page.text
         assert forbidden not in page.text
     assert "Reject" in client.get(f"/approvals/{approval_id}").text
+
+
+@pytest.mark.parametrize("shop", ["", "demo.myshopify.com"])
+def test_missing_approval_subject_is_blocked_but_uncertain_history_is_preserved(monkeypatch, shop):
+    monkeypatch.setattr(settings, "shopify_store_domain", shop)
+    with TestingSession() as db:
+        pending = Approval(
+            kind="support",
+            subject_type="case",
+            subject_id=98001,
+            proposed_action="send_reply",
+        )
+        exhausted = Approval(
+            kind="exception",
+            subject_type="order",
+            subject_id=98002,
+            proposed_action="review_delayed_order",
+            status="approved",
+            execution_status="exhausted",
+            attempts=3,
+        )
+        uncertain = Approval(
+            kind="support",
+            subject_type="case",
+            subject_id=98003,
+            proposed_action="send_reply",
+            status="approved",
+            execution_status="ambiguous",
+            attempts=1,
+        )
+        db.add_all([pending, exhausted, uncertain])
+        db.commit()
+        pending_id, exhausted_id, uncertain_id = pending.id, exhausted.id, uncertain.id
+        rows, _, _, _ = recovery_page(db, category="blocked")
+        assert {row["record_id"] for row in rows} == {pending_id, exhausted_id}
+        assert all(row["scope_blocked"] for row in rows)
+        rows, _, _, _ = recovery_page(db, category="uncertain")
+        assert {row["record_id"] for row in rows} == {uncertain_id}
+        assert recovery_counts(db)["eligible"] == 0
+        with pytest.raises(ValueError, match="outside the selected store"):
+            queue_approval_retry(db, exhausted_id, "operator")
+        db.rollback()
+        assert db.get(Approval, exhausted_id).execution_status == "exhausted"
+        assert db.scalar(select(func.count()).select_from(ActionExecution)) == 0
+
+    sign_in()
+    for record_id, forbidden in (
+        (pending_id, "Approve mock action"),
+        (exhausted_id, "Queue action retry"),
+    ):
+        page = client.get(f"/approvals/{record_id}")
+        assert page.status_code == 200
+        assert "Selected-store scope requires review" in page.text
+        assert forbidden not in page.text

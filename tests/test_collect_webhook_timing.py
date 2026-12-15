@@ -20,18 +20,21 @@ def receipt(duration, phases):
 
 def test_retains_first_and_slowest_without_private_fields():
     phases = dict.fromkeys(LABELS, 1.0)
-    slow = {**phases, "audit_and_commit": 4200.0}
+    slow = {**phases, "database_commit": 4200.0}
     wrapped = {
         "event": "log_record",
         "logger": "commerceops",
-        "message": json.dumps(receipt(4206, slow)),
+        "message": json.dumps(receipt(4200 + len(LABELS) - 1, slow)),
     }
-    report = collect(["unrelated log", json.dumps(receipt(7, phases)), json.dumps(wrapped)])
+    report = collect(
+        ["unrelated log", json.dumps(receipt(len(LABELS), phases)), json.dumps(wrapped)]
+    )
     assert report["receipt_count"] == 2
     assert report["invalid_count"] == 0
-    assert report["first"]["duration_ms"] == 7
-    assert report["slowest"]["phases_ms"]["audit_and_commit"] == 4200
+    assert report["first"]["duration_ms"] == len(LABELS)
+    assert report["slowest"]["phases_ms"]["database_commit"] == 4200
     assert report["slowest"]["ordinal"] == 2
+    assert report["phase_maxima"]["database_commit"] == {"ordinal": 2, "duration_ms": 4200}
     assert "private-" not in json.dumps(report)
 
 
@@ -39,9 +42,9 @@ def test_missing_or_invalid_phases_are_not_fabricated():
     phases = dict.fromkeys(LABELS, 1.0)
     records = [
         receipt(5000, None),
-        receipt(8, {**phases, "private": 1}),
-        receipt(7, {**phases, LABELS[0]: float("nan")}),
-        receipt(7, phases),
+        receipt(len(LABELS) + 1, {**phases, "private": 1}),
+        receipt(len(LABELS), {**phases, LABELS[0]: float("nan")}),
+        receipt(len(LABELS), phases),
     ]
     report = collect(map(json.dumps, records))
     assert report["receipt_count"] == 4
@@ -70,7 +73,7 @@ def test_requires_one_positive_workload_count():
 def test_cli_requires_complete_evidence_for_successful_workload(tmp_path):
     workload = tmp_path / "workload.log"
     workload.write_text('SCHEDULED WORKLOAD {"orders": 2}\n')
-    sample = json.dumps(receipt(7, dict.fromkeys(LABELS, 1.0))) + "\n"
+    sample = json.dumps(receipt(len(LABELS), dict.fromkeys(LABELS, 1.0))) + "\n"
     command = [
         sys.executable,
         "-m",

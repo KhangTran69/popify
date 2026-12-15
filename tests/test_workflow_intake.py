@@ -346,6 +346,7 @@ def test_manual_requeue_preserves_backoff_and_repeated_click_is_safe(kind):
             )
             prefix = "cases"
         else:
+            db.add(Order(id=99, external_id="manual-delay", order_number="#99"))
             row = Approval(
                 kind="exception",
                 subject_type="order",
@@ -708,12 +709,18 @@ def test_new_signed_receipt_logs_complete_bounded_phase_timings(monkeypatch):
     assert len(requests) == 2
     phases = requests[0]["webhook_phases_ms"]
     assert set(phases) == {
-        "admission_and_body",
+        "middleware_entry",
+        "admission",
+        "body_receive_and_buffer",
+        "body_replay_and_routing",
         "dependency_and_worker_wait",
         "signature_and_validation",
-        "connection_and_replay_lookup",
+        "db_checkout_and_lock_policy",
+        "delivery_lookup",
+        "event_replay_check",
         "delivery_insert",
-        "audit_and_commit",
+        "audit_staging",
+        "database_commit",
         "response_headers",
     }
     assert all(value >= 0 for value in phases.values())
@@ -841,3 +848,35 @@ def test_selected_store_change_blocks_old_queued_receipt_without_mutation(monkey
         assert "previous.myshopify.com" not in json.dumps(snapshot)
         monkeypatch.setattr(settings, "shopify_store_domain", "")
         assert "selected_store_scope_conflict" in operational_snapshot(db)["preserve_codes"]
+
+
+def test_failed_receipt_rechecks_scope_before_recording_retry(monkeypatch):
+    from app.services import intake
+
+    monkeypatch.setattr(settings, "shopify_store_domain", "selected.myshopify.com")
+
+    def fail_after_scope_change(*_args):
+        monkeypatch.setattr(settings, "shopify_store_domain", "other.myshopify.com")
+        raise ValueError("synthetic failure")
+
+    monkeypatch.setattr(intake, "normalize_order", fail_after_scope_change)
+    with TestingSession() as db:
+        delivery = Delivery(
+            webhook_id="scope-changed-during-failure",
+            topic="orders/create",
+            shop_domain="selected.myshopify.com",
+            payload={"id": "synthetic-order", "created_at": "2026-01-01T00:00:00Z"},
+        )
+        db.add(delivery)
+        db.commit()
+        assert process_delivery(db, delivery.id) == {"status": "scope_blocked"}
+        assert delivery.status == "received" and delivery.attempts == 0
+        assert delivery.error is None and delivery.next_attempt_at is None
+        assert db.scalar(select(Order)) is None
+        assert db.scalar(select(Audit)) is None
+
+
+def test_locked_receipts_refresh_cached_state_and_preserve_newer_order():
+    from scripts.verify_postgres import verify_cached_receipt_state
+
+    verify_cached_receipt_state(TestingSession)

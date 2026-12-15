@@ -235,7 +235,6 @@ def test_corrupt_retry_state_and_concurrent_relay_fail_closed(tmp_path):
 
 
 def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
-    import hashlib
     import shutil
     import ssl
     import subprocess
@@ -243,6 +242,7 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
     from threading import Thread
 
     from scripts import relay_alerts as relay
+    from scripts.alert_receiver import accept_receipt
 
     if not shutil.which("openssl"):
         pytest.fail("The TLS integration fixture requires openssl")
@@ -286,14 +286,12 @@ def test_real_loopback_tls_ambiguous_delivery_and_private_projection(tmp_path):
             data = self.rfile.read(int(self.headers["Content-Length"]))
             item = json.loads(data)
             requests.append((self.headers["Idempotency-Key"], item, data))
-            sink(item)
+            receipt = accept_receipt(sink, self.headers["Idempotency-Key"], data)
             if len(requests) == 1:
                 # Durable receipt exists, but the sender sees a broken connection.
                 self.close_connection = True
                 return
-            response = json.dumps(
-                {"event_id": item["event_id"], "sha256": hashlib.sha256(data).hexdigest()}
-            ).encode()
+            response = json.dumps(receipt).encode()
             self.send_response(201)
             self.send_header("Content-Length", str(len(response)))
             self.end_headers()

@@ -11,9 +11,9 @@ import http.client
 import json
 import os
 import re
+import secrets
 import signal
 import ssl
-import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -35,6 +35,7 @@ from scripts.delivery_evidence import (
     https_endpoint,
     read_binding_key,
     receiver_binding,
+    require_restored_handoff_released,
     valid_binding,
 )
 from scripts.delivery_evidence import record as record_delivery
@@ -70,6 +71,8 @@ REMOTE_SEVERITIES = {
     "started_execution_unresolved": "critical",
     "uncertain_actions": "critical",
     "reconciliation_integrity_failed": "critical",
+    "approval_subject_integrity_failed": "critical",
+    "execution_record_integrity_failed": "critical",
     "database_unavailable": "critical",
     "selected_store_scope_conflict": "critical",
     "scheduler_watchdog_unavailable": "critical",
@@ -246,7 +249,17 @@ def read_receiver_token(path):
 class LocalReceiptSink:
     def __init__(self, directory):
         self.directory = Path(directory)
-        private_directory(self.directory)
+        info = private_directory(self.directory)
+        self.directory_identity = (info.st_dev, info.st_ino)
+
+    def require_directory(self, fd):
+        named = private_directory(self.directory)
+        actual = os.fstat(fd)
+        if (named.st_dev, named.st_ino) != self.directory_identity or (
+            actual.st_dev,
+            actual.st_ino,
+        ) != self.directory_identity:
+            raise OSError("Receipt storage directory changed")
 
     def __call__(self, event):
         event_id = event.get("event_id", "")
@@ -255,24 +268,40 @@ class LocalReceiptSink:
         data = event_bytes(event)
         if len(data) > 16384:
             raise ValueError("Invalid receipt size")
-        destination = self.directory / (event_id + ".json")
-        temp = None
+        destination = event_id + ".json"
+        directory = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        temporary = None
         try:
-            with tempfile.NamedTemporaryFile(
-                dir=self.directory, prefix=".receipt-", delete=False
-            ) as handle:
-                temp = handle.name
+            self.require_directory(directory)
+            name = ".receipt-" + secrets.token_hex(16)
+            fd = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=directory,
+            )
+            temporary = name
+            with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
+                published = os.fstat(handle.fileno())
             try:
-                os.link(temp, destination, follow_symlinks=False)
+                os.link(
+                    temporary,
+                    destination,
+                    src_dir_fd=directory,
+                    dst_dir_fd=directory,
+                    follow_symlinks=False,
+                )
             except FileExistsError:
                 # Replay is accepted only for the same immutable receipt.
-                fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                fd = os.open(
+                    destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
+                )
                 try:
-                    # A crash after no-clobber link publication can leave a
-                    # temporary hardlink. Preserve identical durable receipts.
+                    # An interrupted no-clobber publication can leave a private
+                    # temporary hardlink. Identical durable receipts are retained.
                     try:
                         existing = read_private_bytes(fd, 16384, single_link=False)
                     except ValueError:
@@ -280,16 +309,22 @@ class LocalReceiptSink:
                     if existing != data:
                         raise ValueError("Conflicting receipt")
                     os.fsync(fd)
+                    published = os.fstat(fd)
                 finally:
                     os.close(fd)
-            fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            os.unlink(temporary, dir_fd=directory)
+            temporary = None
+            os.fsync(directory)
+            named = os.stat(destination, dir_fd=directory, follow_symlinks=False)
+            if (named.st_dev, named.st_ino) != (published.st_dev, published.st_ino):
+                raise OSError("Receipt identity changed before acknowledgement")
+            self.require_directory(directory)
         finally:
-            if temp is not None:
-                os.unlink(temp)
+            try:
+                if temporary is not None:
+                    os.unlink(temporary, dir_fd=directory)
+            finally:
+                os.close(directory)
 
 
 def current_head_matches(pending, event):
@@ -322,6 +357,8 @@ def relay_pending(outbox, sink, *, limit=100):
         raise ValueError("Invalid relay limit")
     path = Path(outbox)
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        if require_restored_handoff_released(path, None) is not None:
+            raise ValueError("Restored handoff requires the receipt-verifying retry relay")
         enforce_selection(path, None)
         events = update_outbox(path)
         if events:
@@ -422,6 +459,13 @@ def relay_with_retry(
     path = Path(outbox)
     retry_path = path.with_name(path.name + ".retry.json")
     with exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0):
+        hold = require_restored_handoff_released(path, binding)
+        if hold is not None and (
+            kind not in ("local", "https")
+            or (binding is None and kind != "local")
+            or (binding is not None and kind != "https")
+        ):
+            raise ValueError("Restored handoff requires matching verified receipt delivery")
         with locked_state(retry_path) as (_, previous):
             retry = retry_record(previous)
         delivered = 0

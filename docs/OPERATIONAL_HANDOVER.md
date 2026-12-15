@@ -248,3 +248,184 @@ blocked-case counts before any authorized store configuration change. Do not
 rewrite historical audit evidence or use another store selection to clear
 blocked work. Historical review and uncertain-outcome reconciliation remain
 available to authorized operators; this is not shared-tenant authorization.
+
+
+An approval with a missing source stays in recovery as blocked; a decision
+or retry cannot reconstruct a missing subject. The critical aggregate
+approval-subject integrity alert remains active even when the historical
+request is rejected. Investigate source integrity without deleting or
+rebinding the approval, and keep an uncertain execution available for
+reconciliation if its persisted contract is consistent.
+
+A contradictory execution action or evidence hash now invalidates its
+reconciliation evidence, including a previously confirmed non-execution
+assertion. Do not append a new assertion, retry or create a replacement to
+bypass this integrity failure. Preserve the original execution, review
+snapshot, assertions and audit for independent investigation. Previously
+supported legacy absent metadata remains distinct from a contradictory
+record; no data migration or automatic repair is performed. The fixed
+critical reconciliation-integrity incident remains available to the
+durable monitor and relay. Actual provider-side proof still requires the
+approved sandbox and independently reviewed evidence.
+
+### Opt-in durable reference alert receiver
+
+The repository now supplies a loopback-only TLS reference receiver for the
+relay contract. In an isolated, disposable environment only, create an
+owner-only receipt directory, use a private synthetic token file and a
+test certificate/key, and run:
+
+```sh
+python -m scripts.alert_receiver --receipt-dir /private/test-receipts \
+  --receiver-token-file /private/test-token \
+  --cert-file /private/test-cert.pem --key-file /private/test-key.pem
+```
+
+The fixed route is `https://127.0.0.1:8443/alerts`. The sender verifies
+TLS and the exact receipt digest. Use the existing relay confirmation,
+CA file and durable receiver binding procedures on disposable outbox data.
+The receiver accepts only canonical identifier-free events, checks the
+idempotency key and credential, and uses immutable no-clobber publication
+with file and directory fsync before acknowledging. Restart/replay
+returns the same digest; conflicting bytes are refused. Storage failure
+returns a retryable failure without acknowledging. This process does not
+send notifications to people, implement a staffed incident response,
+provide independent offsite custody, or claim availability on an actual
+host. No public binding or deployment is authorized. A separately
+approved and independently operated receiver, host controls, capacity,
+retention, recovery and staffed response verification remain required.
+
+### Alert handoff state during isolated host-loss recovery
+
+Database/n8n recovery alone does not reconstruct an in-flight alert ID,
+backoff deadline or selected receiver. The optional checkpoint procedure
+captures the durable outbox and receiver/retry/delivery companions under
+the relay and outbox locks. Use only private staging and record the digest
+independently; encrypt the checkpoint through approved backup custody
+before moving it off host. The checkpoint contains local alert text and
+must not be published or placed in shared storage. Keep the recovery
+key and approved receiver token/binding key separately. Do not restore
+over an active outbox.
+
+```sh
+python -m scripts.alert_checkpoint capture /private/state/outbox.json \
+  /private/staging/alert-checkpoint.json --confirm-private-staging
+python -m scripts.alert_checkpoint restore /private/verified/alert-checkpoint.json \
+  /private/new-isolated-state --expected-sha256 INDEPENDENT_DIGEST --confirm-isolated
+```
+
+The isolated output contains the original IDs, ordering, retry state and
+receiver selection. Do not reconnect the relay until the selected
+receiver and its durable receipt custody are independently reconciled.
+Missing or conflicting bindings are not permission to choose a new
+receiver; never generate substitute IDs for unresolved delivery. The
+restore deliberately omits old heartbeat and health observations. Fresh
+monitor and relay checks, an approved receiver, and the separately
+authorized host-loss exercise are required before operational acceptance.
+
+Restored alert state is held by a durable restore marker. Normal relays,
+manual acknowledgement and watchdog delivery evidence fail closed while
+held. After independent custody reconciliation, an authorized operator may
+run the checkpoint tool's `authorize-resume` subcommand with the original
+independently recorded checkpoint digest, the separately selected receiver
+URL and binding-key files, and explicit receiver-custody confirmation.
+For verified local-only custody, the separate local confirmation is
+available; unresolved unbound attempts remain blocked. The command does not
+contact a receiver, establish external acceptance or resume a scheduler.
+A fresh successful matching receipt is required for observed delivery.
+
+### Separate timing-blind rubric assessment
+
+After the original preregistered capture is finalized and sealed, use a
+distinct private reviewer directory and independently selected plan/export
+seal. The reviewer is given only cohort slots, not duration or original
+error labels. Under the approved protocol, a separately assigned person
+assesses each corresponding authorized case:
+
+```sh
+python -m scripts.pilot_error_review PRIVATE_REVIEW \
+  --expected-plan-file SELECTED_PLAN --expected-export-digest-file SOURCE_SEAL prepare
+python -m scripts.pilot_error_review PRIVATE_REVIEW \
+  --expected-plan-file SELECTED_PLAN --expected-export-digest-file SOURCE_SEAL \
+  assess order_review baseline 1 ok
+python -m scripts.pilot_error_review PRIVATE_REVIEW \
+  --expected-plan-file SELECTED_PLAN --expected-export-digest-file SOURCE_SEAL \
+  seal --output INDEPENDENT_REVIEW_SEAL
+```
+
+All preregistered slots must be assessed before sealing. Use the existing
+selected plan, source digest and protocol flags to evaluate the original
+export with `--independent-error-review-file`, `--expected-error-review-digest-file`
+and `--require-independent-error-review`. Disagreement, missing assessments
+and privacy suppression fail the optional required review mode. Neither
+artifact is modified. A matched result is consistency evidence only:
+verify actual independence, consent, slot mapping and representative case
+assignment separately. No real merchant collection is authorized by this
+procedure.
+
+### December 14 reconciliation
+
+Main advanced to `ae0bba9` by merging #127; its tree is identical to
+validated #127 (`608cf52c20f195ad33890ba598ccd9142b5dbf06`).
+The consolidated candidate retains current main ancestry and preserves
+all dependent contributions without rewriting histories.
+
+- #133 `20fc15b`, [49083460450](https://github.com/KhangTran69/popify/actions/runs/49083460450):
+  17/17 jobs plus autofix, 823 tests, 91.14% coverage.
+- #134 `a95c020`, [49084611258](https://github.com/KhangTran69/popify/actions/runs/49084611258):
+  17/17 plus autofix, 825 tests, 91.15% coverage.
+- #135 `84429eb`, [49084639329](https://github.com/KhangTran69/popify/actions/runs/49084639329):
+  17/17 plus autofix, 826 tests, 91.14% coverage.
+
+#125–135 have 187/187 successful jobs at their recorded heads and are
+prepared for independent review (the actual merge of #127 is separate).
+#136 `3d7a6e4` had 831 passing tests at 91.14%, 16/17 jobs with
+receiver formatting failure. #137 `bf1c740` had 833 passing tests at
+91.14%, 15/17 jobs; #138 `e50ca9b` had 15/17 jobs. The two latter
+Compose runs passed database unavailability and recovery assertions but
+failed final cleanup because the restore-marker read introduced
+`.restore.json.lock` in the disposable directory. The explicit cleanup
+now removes that exact lock, asserts no restore state was published,
+and still requires the directory to be empty. Corrected reported lint
+including the pilot test closure. New revisions require CI.
+
+Restored outboxes now require receipt-verifying retry delivery, reject
+direct relay and ID-only acknowledgement, reject non-head pending retry
+metadata, and refuse to authorize unbound HTTPS evidence as local custody.
+Resume revalidates all checkpoint companions under the relay lock.
+The original 13 entries, seven decision gates, coverage, latency,
+recovery and accessibility thresholds remain unchanged. Independent
+receiver custody, authorized offsite recovery, external integration
+and actual merchant participation remain external acceptance dependencies.
+
+### Reference receiver receipt custody recovery
+
+The sender checkpoint is not a backup of the independently operated
+receiver's receipts. The optional reference receiver checkpoint tool
+captures only canonical privacy-bounded final receipts under the receiver
+publication lock, rejects unknown/interrupted artifacts and verifies
+the selected receiver binding. Keep the plaintext snapshot in private
+staging outside receipt storage. Record its digest separately and use
+the approved encrypted custody process before moving it off host.
+
+```sh
+python -m scripts.receiver_checkpoint --receiver-url-file SELECTED_URL \
+  --receiver-binding-key-file SELECTED_BINDING_KEY capture RECEIPTS SNAPSHOT \
+  --confirm-private-staging
+python -m scripts.receiver_checkpoint --receiver-url-file SELECTED_URL \
+  --receiver-binding-key-file SELECTED_BINDING_KEY restore SNAPSHOT NEW_RECEIPTS \
+  --expected-sha256 INDEPENDENT_DIGEST --confirm-isolated
+```
+
+The restore verifies every original canonical receipt, creates a fresh
+private directory and checks the complete inventory before publication.
+No receiver process is started or contacted. Reconcile actual custody,
+approved endpoint, receiver credentials, encryption/key availability,
+and independent sender and receiver recovery points before any authorized
+restart. The sender's separate restore hold remains required. Synthetic
+tests simulate loss of both receipt and outbox storage after a committed
+receipt but before its acknowledgment, and verify replay of the exact
+same event rather than another immutable receipt. This is not operational
+RPO/RTO, actual offsite custody or staffed response evidence. The
+checkpoint is intentionally bounded; investigate incomplete/unknown
+storage and capacity before expanding the approved reference profile.

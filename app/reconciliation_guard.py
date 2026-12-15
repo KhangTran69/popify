@@ -8,6 +8,7 @@ from sqlalchemy import String, and_, cast, exists, func, literal, or_, select
 from sqlalchemy.orm import aliased
 
 from app.models import ActionExecution, Approval, Audit, ExecutionReconciliation
+from app.outcome import terminal_execution_conflict
 
 CONFIRMED_STATES = {
     "reconciled_completed": "confirmed_completed",
@@ -77,6 +78,20 @@ def inconsistent_history(execution, approval):
     )
 
 
+def execution_contract_matches(execution, approval):
+    """Keep legacy absent metadata compatible, but reject recorded contradictions."""
+    return and_(
+        or_(
+            execution.proposed_action.is_(None),
+            execution.proposed_action.is_not_distinct_from(approval.proposed_action),
+        ),
+        or_(
+            execution.evidence_hash.is_(None),
+            execution.evidence_hash.is_not_distinct_from(approval.evidence_hash),
+        ),
+    )
+
+
 def confirmed_reconciliation(execution, approval, state):
     latest = aliased(ExecutionReconciliation)
     later = aliased(ExecutionReconciliation)
@@ -107,6 +122,8 @@ def confirmed_reconciliation(execution, approval, state):
         execution.state == "ambiguous",
         approval.status == "approved",
         approval.execution_status == state,
+        execution_contract_matches(execution, approval),
+        ~terminal_execution_conflict(execution, approval),
         conclusion,
         ~inconsistent_history(execution, approval),
     )
@@ -120,18 +137,28 @@ def inconsistent_confirmation(execution, approval):
                 ~confirmed_reconciliation(execution, approval, state),
             )
             for state in CONFIRMED_STATES
-        )
+        ),
+        and_(
+            approval.execution_status.in_(("ambiguous", "disputed")),
+            execution.id.is_not(None),
+            or_(
+                execution.state != "ambiguous",
+                ~execution_contract_matches(execution, approval),
+                terminal_execution_conflict(execution, approval),
+                inconsistent_history(execution, approval),
+            ),
+        ),
     )
 
 
 def valid_confirmation(db, approval):
-    """Non-confirmed approval states make no terminal assertion to validate."""
+    """Verify reconciled claims and the integrity of available uncertain execution records."""
     state = approval.execution_status
-    if state not in CONFIRMED_STATES:
+    if state not in CONFIRMED_STATES and state not in ("ambiguous", "disputed"):
         return True
-    return bool(
+    return not bool(
         db.scalar(
-            select(confirmed_reconciliation(ActionExecution, Approval, state))
+            select(inconsistent_confirmation(ActionExecution, Approval))
             .select_from(Approval)
             .outerjoin(
                 ActionExecution,
@@ -143,13 +170,21 @@ def valid_confirmation(db, approval):
 
 
 def valid_history(db, approval, execution):
-    """Verify existing assertion history under the caller's lifecycle lock."""
-    return not db.scalar(
-        select(inconsistent_history(ActionExecution, Approval))
-        .select_from(Approval)
-        .join(
-            ActionExecution,
-            ActionExecution.idempotency_key == literal("approval:") + cast(Approval.id, String),
+    """Verify the execution contract and assertion history under the lifecycle lock."""
+    return bool(
+        db.scalar(
+            select(
+                and_(
+                    execution_contract_matches(ActionExecution, Approval),
+                    ~terminal_execution_conflict(ActionExecution, Approval),
+                    ~inconsistent_history(ActionExecution, Approval),
+                )
+            )
+            .select_from(Approval)
+            .join(
+                ActionExecution,
+                ActionExecution.idempotency_key == literal("approval:") + cast(Approval.id, String),
+            )
+            .where(Approval.id == approval.id, ActionExecution.id == execution.id)
         )
-        .where(Approval.id == approval.id, ActionExecution.id == execution.id)
     )

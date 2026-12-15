@@ -511,7 +511,7 @@ def replacement_approval_facts(db, approval, actor):
     return action, current
 
 
-def decide_approval(db, approval_id, decision, actor, on_approved=None):
+def decide_approval(db, approval_id, decision, actor, on_approved=None, *, authorize_change=None):
     if decision not in ("approved", "rejected"):
         raise ValueError("invalid decision")
     approval = lock_approval_lifecycle(db, approval_id)
@@ -519,6 +519,8 @@ def decide_approval(db, approval_id, decision, actor, on_approved=None):
         return approval
     lock_approval_sources(db, approval)
     differences = approval_freshness_differences(db, approval)
+    if authorize_change:
+        authorize_change()
     if differences and decision == "approved":
         audit(
             db,

@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 from scripts.benchmark import percentile_ms
-from scripts.collect_webhook_timing import collect, number
+from scripts.collect_webhook_timing import LABELS, collect, number
 
 PROJECT = "popify-cold-start-ci"
 SIGNING_KEY = "synthetic-ci-scheduled-intake-only"
@@ -46,6 +46,23 @@ def send(raw, headers):
         connection.close()
 
 
+def cold_payload(key):
+    """Use a processable synthetic order, including fields that must be discarded."""
+    return {
+        "id": key,
+        "name": "#" + key,
+        "created_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "email": "synthetic@example.test",
+        "currency": "USD",
+        "total_price": "12.00",
+        "financial_status": "paid",
+        "fulfillment_status": "unfulfilled",
+        "shipping_address": {"address1": "Synthetic discarded fixture"},
+        "line_items": [{"title": "Synthetic discarded item"}],
+    }
+
+
 def check_receipt(key, delivery_id):
     # This runs in a separate process after the actual HTTP acknowledgment.
     from sqlalchemy import select
@@ -53,6 +70,7 @@ def check_receipt(key, delivery_id):
     from app.config import settings
     from app.db import SessionLocal
     from app.models import ActionExecution, Approval, Audit, Delivery, Order
+    from app.privacy import minimized_order_payload
 
     if (
         os.environ.get("POPIFY_ENV") != "development"
@@ -71,6 +89,8 @@ def check_receipt(key, delivery_id):
         assert len(deliveries) == 1
         delivery = deliveries[0]
         assert delivery.id == delivery_id and delivery.status == "received"
+        assert delivery.payload == minimized_order_payload(cold_payload(key))
+        assert delivery.event_id == key and delivery.shop_domain == "demo.myshopify.com"
         events = list(
             db.scalars(
                 select(Audit.event).where(
@@ -97,11 +117,23 @@ def summarize(samples):
         )
     )
     p95 = percentile_ms(valid, 0.95) if valid else None
+    phase_maxima = {}
+    for sample in samples:
+        server = sample.get("server", {})
+        if server.get("receipt_count") != 1 or server.get("invalid_count") != 0:
+            continue
+        first = server.get("first") or {}
+        phases = first.get("phases_ms") or {}
+        for label in LABELS:
+            value = phases.get(label)
+            if number(value) and value > phase_maxima.get(label, {}).get("duration_ms", -1):
+                phase_maxima[label] = {"round": sample["round"], "duration_ms": value}
     return {
         "scope": "synthetic isolated fresh API process; scheduled workloads verified separately",
         "required_rounds": ROUNDS,
         "observed_rounds": len(samples),
         "samples": samples,
+        "phase_maxima": phase_maxima,
         "complete": complete,
         "network_ack_p95_ms": p95,
         "limit_ms": LIMIT_MS,
@@ -137,7 +169,7 @@ def run():
                     "api",
                 )
                 key = f"cold-receipt-{run_id}-{index}"
-                raw = json.dumps({"id": key, "name": "#" + key}).encode()
+                raw = json.dumps(cold_payload(key)).encode()
                 headers = {
                     "Content-Type": "application/json",
                     "X-Shopify-Hmac-SHA256": base64.b64encode(

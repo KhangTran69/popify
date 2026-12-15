@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.config import canonical_shop_domain, settings
 from app.db import SessionLocal, configure_monitor_transaction
 from app.models import Approval, Case, Delivery, Order
-from app.store_scope import case_scope_condition
+from app.store_scope import approval_subject_missing, case_scope_condition
 
 
 def inspect_scope(db, selected_shop=None):
@@ -43,11 +43,6 @@ def inspect_scope(db, selected_shop=None):
     )
     order_subject = select(Order.id).where(Order.id == Approval.subject_id).correlate(Approval)
     case_subject = select(Case.id).where(Case.id == Approval.subject_id).correlate(Approval)
-    orphan = or_(
-        (Approval.subject_type == "order") & ~order_subject.exists(),
-        (Approval.subject_type == "case") & ~case_subject.exists(),
-        ~Approval.subject_type.in_(("order", "case")),
-    )
     approval_outside = or_(
         (Approval.subject_type == "order") & order_subject.where(outside(Order)).exists(),
         (Approval.subject_type == "case")
@@ -59,7 +54,7 @@ def inspect_scope(db, selected_shop=None):
         "cases_linked_outside_selected_store": case_outside,
         "cases_with_missing_linked_order": case_dangling,
         "approvals_outside_selected_store": count(Approval, approval_outside),
-        "approvals_with_missing_or_invalid_subject": count(Approval, orphan),
+        "approvals_with_missing_or_invalid_subject": count(Approval, approval_subject_missing()),
     }
     blocked_cases = count(Case, ~case_scope_condition(configured))
     return {
