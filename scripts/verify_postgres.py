@@ -1275,6 +1275,61 @@ def run():
             )
         print("PASS: unmatched durable preparation blocked concurrent original and replacement")
 
+        orphan_id = ambiguous_case("concurrent-missing-latest-reconciliation")
+        with sessions() as db:
+            original = db.get(Approval, orphan_id)
+            reconcile_approval_execution(
+                db,
+                orphan_id,
+                "confirmed_not_executed",
+                "Synthetic initial evidence showed no execution.",
+                "SYNTH-ORPHAN-FIRST",
+                "test-operator",
+                synthetic=True,
+            )
+            latest = reconcile_approval_execution(
+                db,
+                orphan_id,
+                "confirmed_completed",
+                "Synthetic later evidence contradicts the first conclusion.",
+                "SYNTH-ORPHAN-LATEST",
+                "test-operator",
+                synthetic=True,
+            )
+            assert latest.outcome == "conflicting_evidence"
+            db.delete(latest)
+            original.execution_status = "reconciled_not_executed"
+            db.commit()
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            orphan_alternate_id = alternate.id
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [orphan_id, orphan_alternate_id] * 2))
+        assert not denied_invocations, denied_invocations
+        with sessions() as db:
+            alternate = db.get(Approval, orphan_alternate_id)
+            assert alternate.execution_status == "blocked_prior_outcome" and alternate.attempts == 0
+            assert (
+                db.scalar(
+                    select(func.count(Audit.id)).where(
+                        Audit.entity_type == "approval",
+                        Audit.entity_id == orphan_id,
+                        Audit.event == "execution_outcome_reconciled",
+                    )
+                )
+                == 2
+            )
+        print("PASS: missing latest reconciliation blocked concurrent replacement execution")
+
         def reconciliation_request(approval_id, outcome, explanation, reference):
             with sessions() as db:
                 try:

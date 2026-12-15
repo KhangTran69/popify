@@ -1026,3 +1026,73 @@ def test_unmatched_durable_preparation_blocks_recovery(row_state):
         db.rollback()
         with pytest.raises(ValueError, match="terminal or uncertain outcome"):
             queue_approval_retry(db, alternate.id, "operator")
+
+
+def test_missing_latest_assertion_cannot_restore_old_nonexecution_authority():
+    from app.models import Audit
+    from app.operations import operational_snapshot
+    from app.reconciliation_guard import valid_confirmation
+
+    class NeverInvoke:
+        def execute(self, _request):
+            pytest.fail("Missing reconciliation evidence allowed another action")
+
+    original_id = make_ambiguous_approval(2876)
+    with TestingSession() as db:
+        original = db.get(Approval, original_id)
+        first = reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_not_executed",
+            "Synthetic ledger originally showed no execution.",
+            "SYNTH-2876-FIRST",
+            "operator",
+        )
+        assert valid_confirmation(db, original)
+        latest = reconcile_approval_execution(
+            db,
+            original_id,
+            "confirmed_completed",
+            "New synthetic evidence contradicts the first assertion.",
+            "SYNTH-2876-LATEST",
+            "operator",
+        )
+        assert latest.outcome == "conflicting_evidence"
+        db.delete(latest)
+        original.execution_status = "reconciled_not_executed"
+        db.commit()
+        assert db.get(ExecutionReconciliation, first.id) is not None
+        assert not valid_confirmation(db, original)
+        assert operational_snapshot(db)["queues"]["inconsistent_reconciliations"] == 1
+        with pytest.raises(ValueError, match="history is inconsistent"):
+            reconcile_approval_execution(
+                db,
+                original_id,
+                "confirmed_not_executed",
+                "New synthetic assertion must not hide the missing history.",
+                "SYNTH-2876-THIRD",
+                "operator",
+            )
+        with pytest.raises(ValueError, match="assertion is inconsistent"):
+            refresh_approval(db, original_id, "operator")
+        alternate = service_create_approval(
+            db,
+            original.kind,
+            original.subject_type,
+            original.subject_id,
+            original.proposed_action,
+            dict(original.supporting_facts),
+            revision=2,
+        )
+        decide_approval(db, alternate.id, "approved", "operator")
+        execute_approved(db, alternate, adapter=NeverInvoke(), durable=True)
+        db.commit()
+        assert alternate.execution_status == "blocked_prior_outcome"
+        assert alternate.attempts == 0
+        assert db.scalar(
+            select(func.count(Audit.id)).where(
+                Audit.entity_type == "approval",
+                Audit.entity_id == original_id,
+                Audit.event == "execution_outcome_reconciled",
+            )
+        ) == 2
