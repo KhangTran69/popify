@@ -7,7 +7,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.models import Approval, Case, Order, utcnow
+from app.models import Approval, Audit, Case, Order, utcnow
 from app.services.common import as_utc, audit
 from app.store_scope import case_scope_allowed, selected_store
 
@@ -129,6 +129,7 @@ def pending_order_link_candidate(db, approval):
         or approval.execution_status != "not_started"
         or approval.attempts != 0
         or approval.replacement_approval_id
+        or (approval.supporting_facts or {}).get("order_id") is not None
     ):
         return None
     case = db.get(Case, approval.subject_id)
@@ -138,6 +139,16 @@ def pending_order_link_candidate(db, approval):
         or case.status != "needs_review"
         or not case_scope_allowed(db, case.id)
     ):
+        return None
+    if db.scalar(
+        select(Audit.id)
+        .where(
+            Audit.entity_type == "case",
+            Audit.entity_id == case.id,
+            Audit.event.in_(("support_order_link_invalidated", "support_order_link_confirmed")),
+        )
+        .limit(1)
+    ) is not None:
         return None
     order = find_matching_order(db, case.order_ref, case.customer_email, shop=selected_store())
     if order is None:

@@ -746,24 +746,37 @@ def test_late_order_requires_explicit_verified_first_link_and_new_review(monkeyp
             },
         )
         assert response.status_code == 202
-        assert client.post(
-            f"/api/n8n/process-delivery/{response.json()['delivery_id']}", headers=worker
-        ).json()["status"] == "processed"
+        assert (
+            client.post(
+                f"/api/n8n/process-delivery/{response.json()['delivery_id']}", headers=worker
+            ).json()["status"]
+            == "processed"
+        )
 
     now = utcnow()
-    send("late-order-create", {
-        "id": "late-order", "name": "#LATE", "email": "late@example.test",
-        "total_price": "15.00", "updated_at": now.isoformat(),
-    })
+    send(
+        "late-order-create",
+        {
+            "id": "late-order",
+            "name": "#LATE",
+            "email": "late@example.test",
+            "total_price": "15.00",
+            "updated_at": now.isoformat(),
+        },
+    )
     page = client.get(f"/approvals/{approval_id}")
     assert "Confirm order link and create pending review" in page.text
     observed = re.search(r'name="observed_order_link" value="([^"]+)"', page.text).group(1)
     with TestingSession() as db:
         assert db.get(Case, case_id).order_id is None
-    send("late-order-update", {
-        "id": "late-order", "total_price": "16.00",
-        "updated_at": (now + timedelta(seconds=1)).isoformat(),
-    })
+    send(
+        "late-order-update",
+        {
+            "id": "late-order",
+            "total_price": "16.00",
+            "updated_at": (now + timedelta(seconds=1)).isoformat(),
+        },
+    )
     url = f"/approvals/{approval_id}/refresh"
     data = {"csrf_token": token, "observed_order_link": observed}
     assert client.post(url, data=data, follow_redirects=False).status_code == 409
@@ -781,15 +794,21 @@ def test_late_order_requires_explicit_verified_first_link_and_new_review(monkeyp
         assert replacement.supporting_facts["order_total"] == "USD 16.00"
         assert db.get(Case, case_id).order_id == replacement.supporting_facts["order_id"]
         assert db.scalar(select(ActionExecution)) is None
-        assert len(list(db.scalars(select(Audit).where(
-            Audit.event == "support_order_link_confirmed"
-        )))) == 1
+        assert (
+            len(
+                list(db.scalars(select(Audit).where(Audit.event == "support_order_link_confirmed")))
+            )
+            == 1
+        )
         replacement_id = replacement.id
-    assert client.post(
-        f"/approvals/{replacement_id}/decision",
-        data={"csrf_token": token, "decision": "approved"},
-        follow_redirects=False,
-    ).status_code == 303
+    assert (
+        client.post(
+            f"/approvals/{replacement_id}/decision",
+            data={"csrf_token": token, "decision": "approved"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
     assert client.post("/api/n8n/delayed-exceptions", headers=worker).status_code == 200
     with TestingSession() as db:
         execution = db.scalar(select(ActionExecution))

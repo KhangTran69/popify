@@ -114,6 +114,7 @@ def refresh_approval(db, approval_id, actor, *, authorize_change=None, observed_
             "A prior execution is completed, started, or uncertain; inspect its outcome before creating a replacement."
         )
     differences = services_api.approval_freshness_differences(db, approval)
+    candidate = None
     if observed_order_link is not None:
         candidate = pending_order_link_candidate(db, approval)
         if candidate is None or candidate[1] != observed_order_link:
@@ -132,7 +133,7 @@ def refresh_approval(db, approval_id, actor, *, authorize_change=None, observed_
         raise ValueError("The approval evidence is current; refresh is not needed.")
     if authorize_change:
         authorize_change()
-    if observed_order_link is not None:
+    if candidate is not None:
         case = db.get(Case, approval.subject_id)
         case.order_id = candidate[0].id
         audit(

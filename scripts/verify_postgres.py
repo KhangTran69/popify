@@ -289,14 +289,19 @@ def verify_late_order_link(sessions):
     key = "late-order-" + uuid.uuid4().hex
     with sessions() as db:
         case = services.create_support_case(db, "Where is my order?", key, "late@example.test")
-        approval = db.scalar(select(Approval).where(
-            Approval.subject_type == "case", Approval.subject_id == case.id
-        ))
+        approval = db.scalar(
+            select(Approval).where(Approval.subject_type == "case", Approval.subject_id == case.id)
+        )
         approval_id = approval.id
-        db.add(Order(
-            external_id=key, order_number=key, email="late@example.test",
-            shop_domain="demo.myshopify.com", total="16.00",
-        ))
+        db.add(
+            Order(
+                external_id=key,
+                order_number=key,
+                email="late@example.test",
+                shop_domain="demo.myshopify.com",
+                total="16.00",
+            )
+        )
         db.commit()
         candidate = pending_order_link_candidate(db, approval)
         assert candidate is not None
@@ -317,15 +322,26 @@ def verify_late_order_link(sessions):
         assert old.status == "superseded" and old.supporting_facts["order_id"] is None
         assert new.status == "pending" and new.attempts == 0
         assert db.get(Case, old.subject_id).order_id == new.supporting_facts["order_id"]
-        assert db.scalar(select(func.count()).select_from(Audit).where(
-            Audit.entity_type == "case", Audit.entity_id == old.subject_id,
-            Audit.event == "support_order_link_confirmed",
-        )) == 1
-        assert db.scalar(select(ActionExecution).where(
-            ActionExecution.idempotency_key.in_(
-                [f"approval:{approval_id}", f"approval:{new.id}"]
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Audit)
+                .where(
+                    Audit.entity_type == "case",
+                    Audit.entity_id == old.subject_id,
+                    Audit.event == "support_order_link_confirmed",
+                )
             )
-        )) is None
+            == 1
+        )
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key.in_([f"approval:{approval_id}", f"approval:{new.id}"])
+                )
+            )
+            is None
+        )
     print("PASS: concurrent explicit first order link creates one pending replacement")
 
 
