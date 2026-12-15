@@ -893,3 +893,15 @@ The exact latest minimized payload is retained separately, not synthesized
 from accumulated facts. Signed HTTP regression and competing PostgreSQL
 worker exercises cover this behavior, including replay and source ordering.
 This does not authorize provider credentials or a real merchant store.
+
+
+### Historical data lifecycle review
+
+The authorized read-only privacy inventory now optionally checks saved
+delivery and order payload shapes against the current minimization
+contract. It reports bounded aggregate categories, including excluded
+legacy fields and invalid stored shapes, without exposing identifiers or
+rewriting records. Refuses incomplete or oversized scans. Disposable
+regressions verify counts, non-disclosure, preservation and no partial
+result on bound failure. Approved retention/deletion policy, legal
+review, and actual merchant data authorization remain outstanding.

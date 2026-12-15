@@ -723,3 +723,14 @@ conflicts, exact replay, selected-store restrictions and human evidence
 freshness checks remain unchanged. This is the local partial-receipt
 interpretation; confirm the actual development-store payload contract
 before external acceptance.
+
+
+The trusted privacy inventory optionally accepts `--check-payloads` to
+classify historical delivery and order payloads as empty, minimized,
+containing excluded fields, or invalid. It reads one repeatable-read
+snapshot, refuses more than 50,000 rows or eight million serialized
+characters per table, and emits aggregate counts only. An exceeded bound
+or failed read produces no partial report. Use this to identify the need
+for a separately authorized legacy-data review; do not treat a minimized
+payload as anonymous or any cohort as eligible for deletion. No history,
+replay keys or business records are changed.
