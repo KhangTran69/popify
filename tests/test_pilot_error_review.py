@@ -106,3 +106,51 @@ def test_independent_review_refuses_changed_selected_plan(tmp_path):
     private_write(plan, json.dumps(changed).encode())
     with pytest.raises(ValueError):
         assess(root, plan, source_seal, "order_review", "baseline", 1, False)
+
+
+@pytest.mark.parametrize("changed", ["selection", "review"])
+def test_review_seal_refuses_changed_inputs(tmp_path, monkeypatch, changed):
+    from scripts import pilot_error_review
+
+    root, plan, source_seal, review_seal, _ = setup_review(tmp_path)
+    assess(root, plan, source_seal, "order_review", "baseline", 1, False)
+    assess(root, plan, source_seal, "order_review", "observed", 1, False)
+    original = pilot_error_review.read_review
+
+    def replace_after_read(path, expected):
+        raw, value = original(path, expected)
+        if changed == "selection":
+            private_write(source_seal, b'{"version":1,"sha256":"' + b"a" * 64 + b'"}')
+        else:
+            private_write(path, raw + b" ")
+        return raw, value
+
+    monkeypatch.setattr(pilot_error_review, "read_review", replace_after_read)
+    with pytest.raises(ValueError, match="changed during sealing"):
+        seal(root, plan, source_seal, review_seal)
+    assert not review_seal.exists()
+
+
+def test_export_seal_refuses_changed_finalized_export(tmp_path, monkeypatch):
+    from scripts import pilot_capture
+
+    _, plan, source_seal, _, args = setup_review(tmp_path)
+    source = Path(args[0])
+    new_seal = source_seal.with_name("new-source.json")
+    original = pilot_capture.read_bounded
+
+    def replace_after_read(path, *args, **kwargs):
+        result = original(path, *args, **kwargs)
+        if Path(path) == source:
+            private_write(source, source.read_bytes() + b" ")
+        return result
+
+    monkeypatch.setattr(pilot_capture, "read_bounded", replace_after_read)
+    with pytest.raises(ValueError, match="Export changed during sealing"):
+        seal_export(
+            source.parent,
+            plan,
+            new_seal,
+            expected_protocol=source_seal.with_name("protocol.txt"),
+        )
+    assert not new_seal.exists()

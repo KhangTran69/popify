@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 
-from scripts.archive_custody import private_dir
+from scripts.archive_custody import private_dir, require_same_directory
 from scripts.archive_lifecycle import custody_lock
 from scripts.local_evidence import read_private_bytes
 from scripts.pilot_capture import PHASES, publish
@@ -147,11 +147,14 @@ def assess(directory, plan_file, source_seal, category, phase, slot, error):
 
 def seal(directory, plan_file, source_seal, output):
     root, output = Path(directory), Path(output)
-    private_dir(output.parent)
+    parent = private_dir(output.parent)
+    source_directory = private_dir(root)
     if root.resolve() == output.parent.resolve():
         raise ValueError("Keep the selected review seal in a separate private directory")
     with custody_lock(root):
-        raw, value = read_review(root / "review.json", load_selected(plan_file, source_seal))
+        expected = load_selected(plan_file, source_seal)
+        path = root / "review.json"
+        raw, value = read_review(path, expected)
         if any(
             label is None
             for pair in value["assessments"].values()
@@ -159,7 +162,14 @@ def seal(directory, plan_file, source_seal, output):
             for label in labels
         ):
             raise ValueError("Finalize all preregistered rubric assessments before sealing")
+        require_same_directory(root, source_directory)
+        if load_selected(plan_file, source_seal) != expected:
+            raise ValueError("Selected review inputs changed during sealing")
+        if read_private_bytes(path, MAX_INPUT_BYTES) != raw:
+            raise ValueError("Review changed during sealing")
+        require_same_directory(output.parent, parent)
         publish(output, {"version": 1, "sha256": export_digest(raw)})
+        require_same_directory(output.parent, parent)
 
 
 def compare_review(evidence, source_raw, review_file, review_seal, report):

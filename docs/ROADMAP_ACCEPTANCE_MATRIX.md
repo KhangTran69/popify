@@ -740,3 +740,15 @@ exhausted, duplicate or deferred worker outcomes; legacy seven-phase reports
 retain their historical validation contract. The historical 4531.949 ms
 sample remains unresolved. Require exact-revision CI for these changes;
 no operational acceptance or decision gate is advanced.
+
+
+### Pilot evidence custody continuation
+
+Final export and independent timing-blind rubric seals recheck selected
+inputs, source state and exact reviewed bytes before publication. The
+selected destination directory identity must remain unchanged. Synthetic
+regressions substitute a selected export digest, review bytes or finalized
+export during sealing and require refusal without a published seal.
+This protects measurement preparation for M9/M12; actual merchant
+participation, independent assessment, approved privacy and measured
+business value remain open. Require current-revision regression results.

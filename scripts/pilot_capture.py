@@ -14,9 +14,9 @@ import tempfile
 import time
 from pathlib import Path
 
-from scripts.archive_custody import private_dir, sync_dir
+from scripts.archive_custody import private_dir, require_same_directory, sync_dir
 from scripts.archive_lifecycle import custody_lock
-from scripts.local_evidence import read_bounded
+from scripts.local_evidence import read_bounded, read_private_bytes
 from scripts.pilot_provenance import (
     canonical,
     export_digest,
@@ -332,7 +332,8 @@ def publish_plan(root, *, expected_protocol=None):
 
 def seal_export(root, expected_plan, output, *, expected_protocol=None):
     root, output = Path(root), Path(output)
-    private_dir(output.parent)
+    parent = private_dir(output.parent)
+    source_directory = private_dir(root)
     if root.resolve() == output.parent.resolve():
         raise ValueError("Use a separate private directory for the selected export digest")
     with custody_lock(root):
@@ -349,7 +350,15 @@ def seal_export(root, expected_plan, output, *, expected_protocol=None):
             raise ValueError("Export differs from the finalized capture")
         if any(case["state"] in ("unobserved", "recording") for case in all_cases(state)):
             raise ValueError("Finalize all preregistered observations before sealing")
+        require_same_directory(root, source_directory)
+        if read_state(root) != state:
+            raise ValueError("Capture changed during sealing")
+        require_plan(state, expected_plan, expected_protocol)
+        if read_private_bytes(root / "evidence.json", MAX_INPUT_BYTES) != raw:
+            raise ValueError("Export changed during sealing")
+        require_same_directory(output.parent, parent)
         publish(output, {"version": 1, "sha256": export_digest(raw)})
+        require_same_directory(output.parent, parent)
 
 
 def export_capture(root, *, expected_plan=None, expected_protocol=None):
