@@ -766,3 +766,17 @@ staging or cleanup. Regression exercises cover actual interrupted retry
 cleanup and destination substitution. Require exact-revision recovery
 and regression results; independent offsite custody and operational
 RPO/RTO remain unverified.
+
+
+### Reconciliation history reverse-integrity continuation
+
+The shared history predicate now also requires every reconciliation audit
+event to have a corresponding assertion for the same approval, execution
+and revision. Removing a newer dispute cannot restore an older confirmed
+nonexecution claim or authorize a replacement action. Regression and
+PostgreSQL concurrency exercises retain both audit events, remove the
+newer assertion and require zero adapter invocations. This is synthetic
+fault injection in disposable fixtures only; no historical records are
+modified in an operational environment. Require exact-revision CI and
+independent review. The 13 original entries and seven gates remain open
+where externally required.

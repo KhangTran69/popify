@@ -61,7 +61,7 @@ def inconsistent_history(execution, approval):
         )
         .correlate(row)
     )
-    return exists(
+    invalid_row = exists(
         select(1)
         .select_from(row)
         .where(
@@ -76,6 +76,35 @@ def inconsistent_history(execution, approval):
         )
         .correlate(execution, approval)
     )
+
+    # The reverse direction matters when the latest assertion row disappears
+    # but its append-only audit remains. An older nonexecution conclusion must
+    # never regain authority merely because the newer assertion is absent.
+    event = aliased(Audit)
+    assertion = aliased(ExecutionReconciliation)
+    corresponding_row = exists(
+        select(1)
+        .select_from(assertion)
+        .where(
+            assertion.approval_id == approval.id,
+            assertion.action_execution_id == execution.id,
+            assertion.revision == event.details["revision"].as_integer(),
+            assertion.action_execution_id == event.details["execution_id"].as_integer(),
+        )
+        .correlate(approval, execution, event)
+    )
+    orphaned_audit = exists(
+        select(1)
+        .select_from(event)
+        .where(
+            event.entity_type == "approval",
+            event.entity_id == approval.id,
+            event.event == "execution_outcome_reconciled",
+            ~corresponding_row,
+        )
+        .correlate(approval, execution)
+    )
+    return or_(invalid_row, orphaned_audit)
 
 
 def execution_contract_matches(execution, approval):
