@@ -40,7 +40,9 @@ def test_runtime_lock_matches_every_exact_project_dependency():
 
 
 def test_optional_locks_match_every_exact_project_dependency():
-    groups = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    groups = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
+        "optional-dependencies"
+    ]
     _require_exact_pins(groups["test"], "requirements-test.lock")
     _require_exact_pins(groups["lint"], "requirements-test.lock")
     _require_exact_pins(groups["lint"], "requirements-lint.lock")
