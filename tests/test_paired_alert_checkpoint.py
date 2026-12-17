@@ -105,9 +105,7 @@ def test_pair_restore_preserves_hold_retry_and_concurrent_replay(
     paired_alert_checkpoint.authorize_resume(
         snapshot, digest, binding, target, confirm_custody=True, now=1001
     )
-    recaptured = json.loads(
-        paired_alert_checkpoint.capture(restored, target / "receiver", binding)
-    )
+    recaptured = json.loads(paired_alert_checkpoint.capture(restored, target / "receiver", binding))
     assert recaptured["sender"]["retry"] == json.loads(snapshot.read_bytes())["sender"]["retry"]
     receiver_sink = LocalReceiptSink(target / "receiver")
 
