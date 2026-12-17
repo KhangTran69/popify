@@ -332,12 +332,12 @@ def run():
     migration_0008 = MIGRATIONS / "0008_reconciliation_followups.sql"
     try:
         with engine.begin() as connection:
-            for schema in schemas:
-                connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-        for index, schema in enumerate(schemas[:2]):
+            for schema_name in schemas:
+                connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+        for index, schema_name in enumerate(schemas[:2]):
             isolated = create_engine(
                 settings.database_url,
-                connect_args={"options": f"-csearch_path={schema}"},
+                connect_args={"options": f"-csearch_path={schema_name}"},
             )
             isolated_engines.append(isolated)
             with isolated.begin() as connection:
@@ -521,8 +521,8 @@ def run():
         for isolated in isolated_engines:
             isolated.dispose()
         with engine.begin() as connection:
-            for schema in schemas:
-                connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            for schema_name in schemas:
+                connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
 
 
 if __name__ == "__main__":
