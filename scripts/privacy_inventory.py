@@ -158,9 +158,7 @@ def payload_shape_inventory(db):
             raise ValueError("Payload inventory exceeds the bounded review scope")
         counts = {"empty": 0, "minimized": 0, "excluded_fields": 0, "invalid": 0}
         observed = 0
-        for payload in db.scalars(
-            select(model.payload).execution_options(yield_per=100)
-        ):
+        for payload in db.scalars(select(model.payload).execution_options(yield_per=100)):
             observed += 1
             if observed > count:
                 raise ValueError("Payload inventory changed during review")

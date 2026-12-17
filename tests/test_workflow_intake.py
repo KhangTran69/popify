@@ -898,7 +898,9 @@ def test_newer_signed_partial_update_preserves_omitted_order_facts(monkeypatch):
         }
         response = client.post("/webhooks/shopify/orders", content=raw, headers=headers)
         assert response.status_code == 202
-        assert client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 200
+        assert (
+            client.post("/webhooks/shopify/orders", content=raw, headers=headers).status_code == 200
+        )
         return response.json()["delivery_id"]
 
     initial = {

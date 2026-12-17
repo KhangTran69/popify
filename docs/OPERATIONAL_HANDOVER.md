@@ -465,7 +465,10 @@ python -m scripts.paired_alert_checkpoint --receiver-url-file SELECTED_URL \
 
 The command rechecks the exact restored sender state and complete receiver
 inventory under their respective locks before releasing the hold. Changed
-components require investigation; no service is started. The bundle is private plaintext staging;
+components require investigation; no service is started. Sender-only and paired
+capture refuse an unreleased or inconsistent restore hold. Retain the original
+independently selected checkpoint until custody is approved and the hold is
+released; only then can the restored state be captured again. The bundle is private plaintext staging;
 use approved encrypted independent custody before off-host transfer. This
 local shared-lock procedure cannot coordinate independent remote hosts.
 

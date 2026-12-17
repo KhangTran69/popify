@@ -46,10 +46,7 @@ def compose(*args, combine_logs=False):
 
 def postgres_slow_statements(lines):
     """Reduce disposable database timing logs to fixed categories, never SQL text."""
-    result = {
-        key: {"count": 0, "max_ms": None}
-        for key in ("commit", "audit_insert", "other")
-    }
+    result = {key: {"count": 0, "max_ms": None} for key in ("commit", "audit_insert", "other")}
     for line in lines:
         match = re.search(
             r"duration: ([0-9]+(?:\.[0-9]+)?) ms\s+(?:statement|execute [^:]*):\s*(.*)",
@@ -83,16 +80,28 @@ def postgres_wal_observation():
         "'wal_sync_time', wal_sync_time) FROM pg_stat_wal"
     )
     raw = compose(
-        "exec", "-T", "db", "sh", "-c",
+        "exec",
+        "-T",
+        "db",
+        "sh",
+        "-c",
         'psql -X -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"',
-        "postgres-wal-observation", query,
+        "postgres-wal-observation",
+        query,
     )
     value = json.loads(raw)
     expected = {
-        "wal_records", "wal_bytes", "wal_write", "wal_sync", "wal_write_time", "wal_sync_time"
+        "wal_records",
+        "wal_bytes",
+        "wal_write",
+        "wal_sync",
+        "wal_write_time",
+        "wal_sync_time",
     }
-    if not isinstance(value, dict) or set(value) != expected or not all(
-        number(item) for item in value.values()
+    if (
+        not isinstance(value, dict)
+        or set(value) != expected
+        or not all(number(item) for item in value.values())
     ):
         raise ValueError("Invalid WAL observation")
     return value
@@ -311,10 +320,10 @@ def run():
                 after_logs = compose(
                     "logs", "--no-color", "--no-log-prefix", "db", combine_logs=True
                 ).splitlines()
-                if after_logs[:len(before_logs)] != before_logs:
+                if after_logs[: len(before_logs)] != before_logs:
                     raise ValueError("Database timing log history changed")
                 sample["postgres_slow_statements"] = postgres_slow_statements(
-                    after_logs[len(before_logs):]
+                    after_logs[len(before_logs) :]
                 )
                 assert status == 202 and receipt["received"] is True
                 delivery_id = receipt["delivery_id"]

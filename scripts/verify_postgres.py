@@ -337,7 +337,9 @@ def verify_late_order_link(sessions):
         assert (
             db.scalar(
                 select(ActionExecution).where(
-                    ActionExecution.idempotency_key.in_([f"approval:{approval_id}", f"approval:{new.id}"])
+                    ActionExecution.idempotency_key.in_(
+                        [f"approval:{approval_id}", f"approval:{new.id}"]
+                    )
                 )
             )
             is None
@@ -1374,7 +1376,9 @@ def run():
             decide_approval(db, alternate.id, "approved", "test-operator")
             changed_alternate_id = alternate.id
         with ThreadPoolExecutor(max_workers=4) as pool:
-            list(pool.map(attempt_contradictory, [changed_preparation_id, changed_alternate_id] * 2))
+            list(
+                pool.map(attempt_contradictory, [changed_preparation_id, changed_alternate_id] * 2)
+            )
         assert not denied_invocations
         with sessions() as db:
             alternate = db.get(Approval, changed_alternate_id)

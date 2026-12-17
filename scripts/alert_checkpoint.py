@@ -86,9 +86,13 @@ def locked_checkpoint(outbox):
     parent = private_directory(path.parent)
     with (
         exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0),
+        locked_state(restore_hold_path(path)) as (_, restore_hold),
         locked_state(path) as (_, data),
     ):
         require_same_directory(path.parent, parent)
+        hold = validate_restore_hold(restore_hold) if restore_hold is not None else None
+        if hold is not None and hold["released_at_epoch"] is None:
+            raise ValueError("Checkpoint capture requires release of restored custody hold")
         if data is None:
             raise ValueError("No durable alert state to checkpoint")
         value = {"version": 1, "captured_at_epoch": int(time.time()), "outbox": data}
@@ -98,6 +102,12 @@ def locked_checkpoint(outbox):
                 value[name] = item
         require_same_directory(path.parent, parent)
         validate_checkpoint(value)
+        if hold is not None:
+            selection = (
+                validate_selection(value["receiver"]) if value["receiver"] is not None else None
+            )
+            if hold["receiver_binding"] != selection:
+                raise ValueError("Checkpoint receiver differs from restored custody hold")
         raw = (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode()
         if len(raw) > MAX_CHECKPOINT:
             raise ValueError("Alert checkpoint exceeds size limit")

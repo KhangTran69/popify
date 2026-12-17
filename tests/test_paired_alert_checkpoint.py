@@ -88,6 +88,14 @@ def test_pair_restore_preserves_hold_retry_and_concurrent_replay(
     receipt = target / "receiver" / (event["event_id"] + ".json")
     identity = receipt.stat().st_ino
     assert result["relay_held"] and not result["external_acceptance"]
+    with pytest.raises(ValueError, match="release of restored custody hold"):
+        alert_checkpoint.capture(restored)
+    with pytest.raises(ValueError, match="release of restored custody hold"):
+        paired_alert_checkpoint.capture(restored, target / "receiver", binding)
+    blocked_snapshot = tmp_path / "held-pair.json"
+    with pytest.raises(ValueError, match="release of restored custody hold"):
+        paired_alert_checkpoint.publish(restored, target / "receiver", blocked_snapshot, binding)
+    assert not blocked_snapshot.exists()
     with pytest.raises(ValueError, match="custody authorization"):
         relay_with_retry(restored, sink, now=lambda: 1005, **options)
     with pytest.raises(ValueError, match="coordinated custody authorization"):
@@ -97,6 +105,10 @@ def test_pair_restore_preserves_hold_retry_and_concurrent_replay(
     paired_alert_checkpoint.authorize_resume(
         snapshot, digest, binding, target, confirm_custody=True, now=1001
     )
+    recaptured = json.loads(
+        paired_alert_checkpoint.capture(restored, target / "receiver", binding)
+    )
+    assert recaptured["sender"]["retry"] == json.loads(snapshot.read_bytes())["sender"]["retry"]
     receiver_sink = LocalReceiptSink(target / "receiver")
 
     def accepted(item):

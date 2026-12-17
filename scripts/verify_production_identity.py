@@ -1327,6 +1327,7 @@ def verify_global_session_maintenance(sessions, admin, support):
 
 def verify_identity_maintenance_window(sessions):
     """Competing logins cannot recreate sessions during approved maintenance."""
+
     def login_attempt(_index):
         with sessions() as db:
             account, token, wait = managed_login(

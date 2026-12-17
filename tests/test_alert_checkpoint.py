@@ -13,7 +13,7 @@ from scripts.alert_checkpoint import (
 )
 from scripts.alert_receiver import accept_receipt
 from scripts.check_operations import manual_acknowledge, update_outbox
-from scripts.delivery_evidence import inspect, receiver_binding, record
+from scripts.delivery_evidence import inspect, receiver_binding, record, restore_hold_path
 from scripts.relay_alerts import (
     HTTPSReceiptSink,
     LocalReceiptSink,
@@ -70,7 +70,12 @@ def test_host_loss_preserves_bound_pending_receipt_and_retry(tmp_path, monkeypat
     assert result["receiver_bound"] and result["relay_held"]
     restored = target / "outbox.json"
     assert update_outbox(restored) == [first]
-    assert json.loads(capture(restored))["retry"] == json.loads(original)["retry"]
+    with pytest.raises(ValueError, match="release of restored custody hold"):
+        capture(restored)
+    blocked_snapshot = tmp_path / "held-checkpoint.json"
+    with pytest.raises(ValueError, match="release of restored custody hold"):
+        publish_checkpoint(restored, blocked_snapshot)
+    assert not blocked_snapshot.exists()
     with pytest.raises(ValueError):
         restore(checkpoint, digest, target)
 
@@ -89,6 +94,7 @@ def test_host_loss_preserves_bound_pending_receipt_and_retry(tmp_path, monkeypat
         == "resume_authorized"
     )
     assert inspect(restored, "https", 1001, 60, expected_binding=binding)["status"] == "unobserved"
+    assert json.loads(capture(restored))["retry"] == json.loads(original)["retry"]
 
     # Only the original receiver can receive the restored immutable event.
     wrong = HTTPSReceiptSink("https://other.example.test/alerts", "synthetic-token-123456")
@@ -263,3 +269,26 @@ def test_publish_rejects_replaced_destination_after_capture(tmp_path, monkeypatc
         publish_checkpoint(outbox, destination / "checkpoint.json")
     assert not list(destination.iterdir())
     assert not list((tmp_path / "original-staging").iterdir())
+
+
+@pytest.mark.parametrize("damage", ["malformed", "wrong_receiver"])
+def test_released_restore_capture_refuses_conflicting_hold(tmp_path, damage):
+    source = tmp_path / "outbox.json"
+    update_outbox(source, {"status": "healthy", "alerts": []})
+    checkpoint = tmp_path / "checkpoint.json"
+    digest = publish_checkpoint(source, checkpoint)
+    target = tmp_path / "restored"
+    restore(checkpoint, digest, target)
+    outbox = target / "outbox.json"
+    authorize_resume(outbox, digest, None, confirm_custody=True, now=1000)
+    hold_path = restore_hold_path(outbox)
+    hold = json.loads(hold_path.read_bytes())
+    if damage == "malformed":
+        hold["version"] = 999
+        expected = "Invalid restored alert handoff hold"
+    else:
+        hold["receiver_binding"] = "a" * 64
+        expected = "Checkpoint receiver differs from restored custody hold"
+    hold_path.write_text(json.dumps(hold))
+    with pytest.raises(ValueError, match=expected):
+        capture(outbox)

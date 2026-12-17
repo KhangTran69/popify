@@ -84,11 +84,19 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
     identity = maintenance_status(db)
     for state in ("disabled", "available", "paused", "unavailable"):
         snapshot.append(
-            ("popify_identity_maintenance_state", float(identity["state"] == state), {"state": state})
+            (
+                "popify_identity_maintenance_state",
+                float(identity["state"] == state),
+                {"state": state},
+            )
         )
     if identity["remaining_seconds"] is not None:
         snapshot.append(
-            ("popify_identity_maintenance_remaining_seconds", float(identity["remaining_seconds"]), None)
+            (
+                "popify_identity_maintenance_remaining_seconds",
+                float(identity["remaining_seconds"]),
+                None,
+            )
         )
     queues = queue_summary(db)
     for queue in ("orders", "support", "actions"):

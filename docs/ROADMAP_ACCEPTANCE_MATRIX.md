@@ -1000,3 +1000,47 @@ staging browser focus correction and approved/rejected action checks
 remain unchanged. Managed HTTP negative tests reject support and auditor
 refresh submissions before mutation. These are unvalidated additions
 until exact-head CI completes.
+
+
+### December 17 integration and restored custody checkpoint
+
+Main `1ffb6793` contains the merged #140 tree; its tree is identical to
+#140 `61afd120`, the merge base of the previously combined head. #141–144
+are merged into their intermediate branches and their contributions are
+already retained by the consolidated candidate. Their recorded 85/85
+CommerceOps jobs remain successful; #147 `de21f8c` also passed 17/17.
+#145 and #146 retain the original private-staging and cold-start failures,
+respectively; #148 retained its formatting failure. No historical evidence
+or independent review is replaced.
+
+- Combined `dd3351c`, [49487233970](https://github.com/KhangTran69/popify/actions/runs/49487233970):
+  16/17 jobs; cold p95 35.339 ms and static formatting failure.
+- Combined `60dc9f6`, [49489070685](https://github.com/KhangTran69/popify/actions/runs/49489070685):
+  16/17 CommerceOps jobs plus autofix; 891 tests, 91.24% application coverage.
+  PostgreSQL concurrency, PITR, all scheduled workloads, private staging
+  and browser accessibility passed. The late-order confirmation journey
+  and existing saved/stale-account focus checks passed, with zero detected
+  axe violations in the reported journeys. Ruff reported eight unformatted
+  files; the exact formatting changes preserve the Python syntax trees.
+- Six instrumented cold receipts at `60dc9f6` measured 53.446 ms p95,
+  with maximum audit flush 2.148 ms and commit 0.474 ms. At `dd3351c`
+  maxima were 1.938 ms and 0.432 ms. Neither result establishes the cause
+  of the prior 724.181 or 4531.949 ms excursions. No latency or durability
+  requirement is relaxed.
+
+The sender capture path now checks the durable restore hold under the
+relay, hold and outbox locks. Unreleased, malformed or receiver-inconsistent
+holds refuse capture, including coordinated capture and publication. The
+original independently selected checkpoint must be retained until custody
+release; recapture after approved release preserves the retry state.
+The disposable regression exercises original-state refusal, paired and
+standalone release, malformed and changed holds, and no publication on
+refusal. Full CI is required at the resulting combined revision.
+
+A separately opened dependency update (#150) failed installation because
+its new project pins did not match its existing lockfiles. It remains
+separate from the validated roadmap dependency baseline until its own
+resolution and integration checks pass. All 13 original acceptance entries
+and seven formal decision gates remain open where their required external
+or independent evidence is missing. No merge, deployment, external custody,
+protected environment or real merchant activity is authorized by this change.

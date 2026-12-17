@@ -207,7 +207,10 @@ def authorize_resume(
         require_same_directory(sender, sender_identity)
         require_same_directory(receiver, receiver_identity)
         expected_sender = value["sender"]
-        if {**current, "captured_at_epoch": expected_sender["captured_at_epoch"]} != expected_sender:
+        if {
+            **current,
+            "captured_at_epoch": expected_sender["captured_at_epoch"],
+        } != expected_sender:
             raise ValueError("Restored sender state differs from the selected pair")
         with receiver_checkpoint.locked_capture(receiver, binding) as observed:
             actual = strict_json(observed)

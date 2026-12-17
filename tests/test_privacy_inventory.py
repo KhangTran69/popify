@@ -237,9 +237,7 @@ def test_payload_shape_review_reports_legacy_excess_without_rewriting_or_disclos
                     payload=payload,
                 )
             )
-            db.add(
-                Order(external_id=f"shape-{index}", order_number="#SYNTH", payload=payload)
-            )
+            db.add(Order(external_id=f"shape-{index}", order_number="#SYNTH", payload=payload))
         db.commit()
         report = privacy_inventory.inventory(db, 30, check_payloads=True)
         expected = {"empty": 1, "minimized": 1, "excluded_fields": 1, "invalid": 2}
