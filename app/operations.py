@@ -218,7 +218,7 @@ def operational_snapshot(db, *, preview=False):
     queues = queue_summary(db)
     workers = []
     alerts = []
-    preserve_codes = []
+    preserve_codes: list[str] = []
 
     def alert(code, severity, message, action):
         alerts.append({"code": code, "severity": severity, "message": message, "action": action})
