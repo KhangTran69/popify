@@ -429,3 +429,70 @@ same event rather than another immutable receipt. This is not operational
 RPO/RTO, actual offsite custody or staffed response evidence. The
 checkpoint is intentionally bounded; investigate incomplete/unknown
 storage and capacity before expanding the approved reference profile.
+
+Sender checkpoint capture and isolated publication additionally recheck the
+owner-only source and destination directory identities at their custody
+boundaries. A directory replacement during capture or before publication
+invalidates the operation; investigate the original private state before
+retrying. These local checks do not replace independent custody verification.
+
+### Coordinated local reference receiver recovery
+
+For a dedicated local reference receiver, use the paired checkpoint tool to
+hold the sender relay/outbox locks while reading the receiver's canonical
+receipt inventory under its publication lock. Use separate private sender,
+receiver and staging directories. The paired digest binds both snapshots.
+
+```sh
+python -m scripts.paired_alert_checkpoint --receiver-url-file SELECTED_URL \\
+  --receiver-binding-key-file SELECTED_BINDING_KEY capture OUTBOX RECEIPTS PAIR \\
+  --confirm-private-staging
+python -m scripts.paired_alert_checkpoint --receiver-url-file SELECTED_URL \\
+  --receiver-binding-key-file SELECTED_BINDING_KEY restore PAIR NEW_ROOT \\
+  --expected-sha256 INDEPENDENT_PAIR_DIGEST --confirm-isolated
+```
+
+Restore publishes a new root with sender and receiver subdirectories only
+after both component restores succeed. The paired sender hold cannot be
+released through the standalone sender command. After independent custody
+approval and while both components remain isolated and unchanged, run:
+
+```sh
+python -m scripts.paired_alert_checkpoint --receiver-url-file SELECTED_URL \
+  --receiver-binding-key-file SELECTED_BINDING_KEY authorize-resume PAIR NEW_ROOT \
+  --expected-sha256 INDEPENDENT_PAIR_DIGEST --confirm-approved-paired-custody
+```
+
+The command rechecks the exact restored sender state and complete receiver
+inventory under their respective locks before releasing the hold. Changed
+components require investigation; no service is started. Sender-only and paired
+capture refuse an unreleased or inconsistent restore hold. Retain the original
+independently selected checkpoint until custody is approved and the hold is
+released; only then can the restored state be captured again. The bundle is private plaintext staging;
+use approved encrypted independent custody before off-host transfer. This
+local shared-lock procedure cannot coordinate independent remote hosts.
+
+The independent watchdog now persists the separate critical escalation even
+when selected receiver inputs or history recording fail. History validation
+and publication precede healthy incident resolution. Escalation still rejects
+aliases of the primary and selected inputs; a failed escalation itself returns
+exit 2 for the independent scheduler. No actual staffing or delivery is inferred.
+
+December 15 intermediate validation: #140 `61afd12` passed 845 regression
+tests and #141 `6d6fdb4` passed 847; both reported 91.14% application
+coverage. Six-round cold receipt p95 was 36.221 ms and 38.790 ms,
+respectively. The initial coordinated recovery candidate `3574b9f` passed
+850 regression tests at 91.14% coverage; its formatting failure was corrected
+in `d04fa81` and incorporated into the dependent candidates. These are
+revision-specific results, not complete new-head acceptance. See the
+acceptance matrix for the still-running sustained jobs and decision blockers.
+
+
+For the independent watchdog use one escalation outbox and one scheduler
+ownership boundary. The per-outbox watchdog lock covers observation,
+history recording and incident publication; an overlapping invocation
+returns exit 2 without publishing stale observations or resolving an
+incident. Treat that exit as a scheduler failure and investigate the
+active or interrupted invocation using the existing independent escalation
+procedure. The lock is local to the selected private filesystem and does
+not coordinate different hosts.

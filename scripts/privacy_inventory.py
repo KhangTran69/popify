@@ -22,7 +22,11 @@ from app.models import (
     Order,
     utcnow,
 )
+from app.privacy import minimized_order_payload
 from scripts.single_store_review import inspect_scope
+
+MAX_PAYLOAD_ROWS = 50_000
+MAX_PAYLOAD_CHARACTERS = 8_000_000
 
 
 def _aged_evidence(db, cutoff):
@@ -138,7 +142,45 @@ def aged_active_work(db, cutoff):
     return result
 
 
-def inventory(db, days):
+def payload_shape_inventory(db):
+    """Bounded, identifier-free inventory of historical order payload shapes.
+
+    Run inside the same read-only snapshot as the age and evidence counts.
+    No data is rewritten or interpreted as eligible for deletion.
+    """
+    result = {}
+    for name, model in (("deliveries", Delivery), ("orders", Order)):
+        length = func.length(cast(model.payload, String))
+        count, characters = db.execute(
+            select(func.count(), func.coalesce(func.sum(length), 0)).select_from(model)
+        ).one()
+        if count > MAX_PAYLOAD_ROWS or characters > MAX_PAYLOAD_CHARACTERS:
+            raise ValueError("Payload inventory exceeds the bounded review scope")
+        counts = {"empty": 0, "minimized": 0, "excluded_fields": 0, "invalid": 0}
+        observed = 0
+        for payload in db.scalars(select(model.payload).execution_options(yield_per=100)):
+            observed += 1
+            if observed > count:
+                raise ValueError("Payload inventory changed during review")
+            if not isinstance(payload, dict):
+                counts["invalid"] += 1
+                continue
+            if not payload:
+                counts["empty"] += 1
+                continue
+            try:
+                minimized = minimized_order_payload(payload)
+            except (TypeError, ValueError, UnicodeError):
+                counts["invalid"] += 1
+                continue
+            counts["minimized" if minimized == payload else "excluded_fields"] += 1
+        if observed != count:
+            raise ValueError("Payload inventory changed during review")
+        result[name] = counts
+    return result
+
+
+def inventory(db, days, *, check_payloads=False):
     configure_monitor_transaction(db)
     now = utcnow()
     cutoff = now - timedelta(days=days)
@@ -165,6 +207,8 @@ def inventory(db, days):
     result["aged_evidence"] = _aged_evidence(db, cutoff)
     result["aged_active_work"] = aged_active_work(db, cutoff)
     result["single_store_scope"] = inspect_scope(db)
+    if check_payloads:
+        result["payload_shape"] = payload_shape_inventory(db)
     result["business_deletion_authorized"] = False
     result["authentication_artifacts"] = {
         name: db.scalar(select(func.count()).select_from(model).where(model.expires_at <= now))
@@ -184,13 +228,14 @@ def inventory(db, days):
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--older-than-days", type=int, required=True)
+    parser.add_argument("--check-payloads", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.older_than_days <= 36500:
         parser.error("Threshold must be between 1 and 36500 days.")
     try:
         with SessionLocal() as db:
-            report = inventory(db, args.older_than_days)
-    except SQLAlchemyError:
+            report = inventory(db, args.older_than_days, check_payloads=args.check_payloads)
+    except (SQLAlchemyError, ValueError):
         print(
             "Privacy inventory unavailable. Check database readiness and try again.",
             file=sys.stderr,

@@ -237,7 +237,8 @@ class RequestBodyLimitMiddleware:
         # Replay the exact bytes; signed webhook verification must see the original body.
         buffered = bytes(body)
         del body
-        if scope["method"] == "POST" and scope["path"] == "/webhooks/shopify/orders":
+        signed_receipt = scope["method"] == "POST" and scope["path"] == "/webhooks/shopify/orders"
+        if signed_receipt:
             mark_scope(scope, "body_buffered")
         delivered = False
 
@@ -245,6 +246,8 @@ class RequestBodyLimitMiddleware:
             nonlocal delivered
             if not delivered:
                 delivered = True
+                if signed_receipt:
+                    mark_scope(scope, "body_replayed")
                 return {"type": "http.request", "body": buffered, "more_body": False}
             return await receive()
 

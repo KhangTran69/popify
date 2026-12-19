@@ -720,3 +720,97 @@ def test_external_classifier_accepts_only_generic_review_hint(monkeypatch):
         approval = db.scalar(select(Approval))
         assert approval.status == "pending"
         assert approval.supporting_facts["missing_info"] == case.missing_info
+
+
+def test_late_order_requires_explicit_verified_first_link_and_new_review(monkeypatch):
+    monkeypatch.setattr(settings, "shopify_webhook_secret", "test-secret")
+    monkeypatch.setattr(settings, "shopify_store_domain", "demo.myshopify.com")
+    token = sign_in()
+    worker = {"X-N8N-Secret": settings.n8n_webhook_secret}
+    with TestingSession() as db:
+        case = create_support_case(db, "Where is my order?", "#LATE", "late@example.test")
+        approval = db.scalar(select(Approval).where(Approval.subject_id == case.id))
+        case_id, approval_id = case.id, approval.id
+        assert case.order_id is None and approval.supporting_facts["order_id"] is None
+
+    def send(key, payload):
+        raw = json.dumps(payload).encode()
+        response = client.post(
+            "/webhooks/shopify/orders",
+            content=raw,
+            headers={
+                "X-Shopify-Hmac-SHA256": sig(raw),
+                "X-Shopify-Webhook-Id": key,
+                "X-Shopify-Shop-Domain": "demo.myshopify.com",
+                "X-Shopify-Topic": "orders/updated",
+            },
+        )
+        assert response.status_code == 202
+        assert (
+            client.post(
+                f"/api/n8n/process-delivery/{response.json()['delivery_id']}", headers=worker
+            ).json()["status"]
+            == "processed"
+        )
+
+    now = utcnow()
+    send(
+        "late-order-create",
+        {
+            "id": "late-order",
+            "name": "#LATE",
+            "email": "late@example.test",
+            "total_price": "15.00",
+            "updated_at": now.isoformat(),
+        },
+    )
+    page = client.get(f"/approvals/{approval_id}")
+    assert "Confirm order link and create pending review" in page.text
+    observed = re.search(r'name="observed_order_link" value="([^"]+)"', page.text).group(1)
+    with TestingSession() as db:
+        assert db.get(Case, case_id).order_id is None
+    send(
+        "late-order-update",
+        {
+            "id": "late-order",
+            "total_price": "16.00",
+            "updated_at": (now + timedelta(seconds=1)).isoformat(),
+        },
+    )
+    url = f"/approvals/{approval_id}/refresh"
+    data = {"csrf_token": token, "observed_order_link": observed}
+    assert client.post(url, data=data, follow_redirects=False).status_code == 409
+    page = client.get(f"/approvals/{approval_id}")
+    data["observed_order_link"] = re.search(
+        r'name="observed_order_link" value="([^"]+)"', page.text
+    ).group(1)
+    assert client.post(url, data=data, follow_redirects=False).status_code == 303
+    assert client.post(url, data=data, follow_redirects=False).status_code == 303
+    with TestingSession() as db:
+        old = db.get(Approval, approval_id)
+        replacement = db.get(Approval, old.replacement_approval_id)
+        assert old.status == "superseded" and old.supporting_facts["order_id"] is None
+        assert replacement.status == "pending" and replacement.attempts == 0
+        assert replacement.supporting_facts["order_total"] == "USD 16.00"
+        assert db.get(Case, case_id).order_id == replacement.supporting_facts["order_id"]
+        assert db.scalar(select(ActionExecution)) is None
+        assert (
+            len(
+                list(db.scalars(select(Audit).where(Audit.event == "support_order_link_confirmed")))
+            )
+            == 1
+        )
+        replacement_id = replacement.id
+    assert (
+        client.post(
+            f"/approvals/{replacement_id}/decision",
+            data={"csrf_token": token, "decision": "approved"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert client.post("/api/n8n/delayed-exceptions", headers=worker).status_code == 200
+    with TestingSession() as db:
+        execution = db.scalar(select(ActionExecution))
+        assert execution.idempotency_key == f"approval:{replacement_id}"
+        assert execution.state == "succeeded" and execution.attempts == 1

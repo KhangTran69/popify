@@ -14,8 +14,10 @@ import os
 import re
 import tempfile
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
+from scripts.archive_custody import require_same_directory
 from scripts.check_operations import (
     atomic_write,
     exclusive_file_lock,
@@ -27,6 +29,7 @@ from scripts.check_operations import (
 from scripts.delivery_evidence import (
     expected_receiver_binding,
     restore_hold_path,
+    valid_binding,
     validate_restore_hold,
     validate_selection,
 )
@@ -39,7 +42,7 @@ COMPANIONS = ("retry", "receiver", "delivery")
 
 
 def sync_dir(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(fd)
     finally:
@@ -76,29 +79,52 @@ def validate_checkpoint(value):
     return value
 
 
-def capture(outbox):
+@contextmanager
+def locked_checkpoint(outbox):
+    """Hold sender publication and outbox locks across a coordinated capture."""
     path = Path(outbox)
+    parent = private_directory(path.parent)
     with (
         exclusive_file_lock(path.with_name(path.name + ".relay.lock"), wait_seconds=0),
+        locked_state(restore_hold_path(path)) as (_, restore_hold),
         locked_state(path) as (_, data),
     ):
+        require_same_directory(path.parent, parent)
+        hold = validate_restore_hold(restore_hold) if restore_hold is not None else None
+        if hold is not None and hold["released_at_epoch"] is None:
+            raise ValueError("Checkpoint capture requires release of restored custody hold")
         if data is None:
             raise ValueError("No durable alert state to checkpoint")
         value = {"version": 1, "captured_at_epoch": int(time.time()), "outbox": data}
         for name in COMPANIONS:
+            require_same_directory(path.parent, parent)
             with locked_state(path.with_name(path.name + f".{name}.json")) as (_, item):
                 value[name] = item
+        require_same_directory(path.parent, parent)
         validate_checkpoint(value)
+        if hold is not None:
+            selection = (
+                validate_selection(value["receiver"]) if value["receiver"] is not None else None
+            )
+            if hold["receiver_binding"] != selection:
+                raise ValueError("Checkpoint receiver differs from restored custody hold")
         raw = (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode()
         if len(raw) > MAX_CHECKPOINT:
             raise ValueError("Alert checkpoint exceeds size limit")
+        yield raw
+        require_same_directory(path.parent, parent)
+
+
+def capture(outbox):
+    with locked_checkpoint(outbox) as raw:
         return raw
 
 
 def publish_checkpoint(outbox, destination):
     target = Path(destination)
-    private_directory(target.parent)
+    parent = private_directory(target.parent)
     raw = capture(outbox)
+    require_same_directory(target.parent, parent)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -108,26 +134,32 @@ def publish_checkpoint(outbox, destination):
             output.write(raw)
             output.flush()
             os.fsync(output.fileno())
+        require_same_directory(target.parent, parent)
         os.link(temporary, target, follow_symlinks=False)
         sync_dir(target.parent)
+        require_same_directory(target.parent, parent)
     finally:
         if temporary is not None:
+            require_same_directory(target.parent, parent)
             os.unlink(temporary)
             sync_dir(target.parent)
     return hashlib.sha256(raw).hexdigest()
 
 
-def restore(checkpoint, expected_digest, destination):
+def restore(checkpoint, expected_digest, destination, *, pair_digest=None):
     if not isinstance(expected_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
         raise ValueError("Require an independently recorded checkpoint digest")
     raw = read_private_bytes(checkpoint, MAX_CHECKPOINT)
     if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), expected_digest):
         raise ValueError("Alert checkpoint digest mismatch")
     value = validate_checkpoint(strict_json_loads(raw))
+    if pair_digest is not None and (not valid_binding(pair_digest) or value["receiver"] is None):
+        raise ValueError("Paired restore requires a selected receiver and pair digest")
     target = Path(destination)
-    private_directory(target.parent)
+    parent = private_directory(target.parent)
     # Only cooperating offline restore tools may publish in this private parent.
     with exclusive_file_lock(target.parent / ".alert-restore.lock", wait_seconds=0):
+        require_same_directory(target.parent, parent)
         if target.exists() or target.is_symlink():
             raise ValueError("Restore destination must be absent")
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".alert-restore-") as work:
@@ -149,11 +181,15 @@ def restore(checkpoint, expected_digest, destination):
                 ),
                 "released_at_epoch": None,
             }
+            if pair_digest is not None:
+                hold.update(version=2, pair_sha256=pair_digest)
             atomic_write(restore_hold_path(staged / "outbox.json"), validate_restore_hold(hold))
+            require_same_directory(target.parent, parent)
             if target.exists() or target.is_symlink():
                 raise ValueError("Restore destination collision")
             staged.rename(target)
             sync_dir(target.parent)
+            require_same_directory(target.parent, parent)
     # Do not restore stale scheduler or recovery health observations.
     return {
         "status": "restored_isolated",
@@ -164,7 +200,16 @@ def restore(checkpoint, expected_digest, destination):
     }
 
 
-def authorize_resume(outbox, checkpoint_digest, binding, *, confirm_custody=False, now=None):
+def authorize_resume(
+    outbox,
+    checkpoint_digest,
+    binding,
+    *,
+    confirm_custody=False,
+    now=None,
+    pair_digest=None,
+    verify_pair=None,
+):
     """Release only the selected restore after separately approved custody reconciliation."""
     if not confirm_custody:
         raise ValueError("Receiver custody must be explicitly confirmed")
@@ -181,6 +226,15 @@ def authorize_resume(outbox, checkpoint_digest, binding, *, confirm_custody=Fals
             or hold["receiver_binding"] != binding
         ):
             raise ValueError("Restore checkpoint or receiver selection differs")
+        if hold["version"] == 2:
+            if (
+                not valid_binding(pair_digest)
+                or not hmac.compare_digest(hold["pair_sha256"], pair_digest)
+                or verify_pair is None
+            ):
+                raise ValueError("Paired restore requires coordinated custody authorization")
+        elif pair_digest is not None or verify_pair is not None:
+            raise ValueError("Standalone restore cannot use paired custody authorization")
         with locked_state(path) as (_, outbox_state):
             value = {"version": 1, "captured_at_epoch": epoch, "outbox": outbox_state}
             for name in COMPANIONS:
@@ -200,9 +254,12 @@ def authorize_resume(outbox, checkpoint_digest, binding, *, confirm_custody=Fals
                 )
             ):
                 raise ValueError("Unbound interrupted or HTTPS delivery requires investigation")
-        if hold["released_at_epoch"] is None:
-            hold["released_at_epoch"] = epoch
-            atomic_write(target, validate_restore_hold(hold))
+            if hold["released_at_epoch"] is None:
+                # For a paired restore, hold receiver publication locked while
+                # releasing the sender. Standalone authorization is unchanged.
+                with verify_pair(value) if verify_pair is not None else nullcontext():
+                    hold["released_at_epoch"] = epoch
+                    atomic_write(target, validate_restore_hold(hold))
     return {"status": "resume_authorized", "external_acceptance": False}
 
 

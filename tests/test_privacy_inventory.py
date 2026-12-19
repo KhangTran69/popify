@@ -216,3 +216,54 @@ def test_single_store_scope_does_not_certify_empty_database(monkeypatch):
         assert result["selection"] == "demo_default"
         assert result["status"] == "no_observed_scope_conflicts"
         assert result["tenant_isolation"] == result["gate_decision"] == "not_evaluated"
+
+
+def test_payload_shape_review_reports_legacy_excess_without_rewriting_or_disclosing():
+    marker = "synthetic-secret@example.test"
+    samples = [
+        {},
+        {"id": "synthetic", "email": marker},
+        {"id": "synthetic", "shipping_address": {"address1": marker}},
+        {"email": {"invalid": marker}},
+        [marker],
+    ]
+    with TestingSession() as db:
+        for index, payload in enumerate(samples):
+            db.add(
+                Delivery(
+                    webhook_id=f"shape-{index}",
+                    topic="orders/create",
+                    shop_domain="demo.myshopify.com",
+                    payload=payload,
+                )
+            )
+            db.add(Order(external_id=f"shape-{index}", order_number="#SYNTH", payload=payload))
+        db.commit()
+        report = privacy_inventory.inventory(db, 30, check_payloads=True)
+        expected = {"empty": 1, "minimized": 1, "excluded_fields": 1, "invalid": 2}
+        assert report["payload_shape"] == {"deliveries": expected, "orders": expected}
+        assert marker not in json.dumps(report)
+        assert not report["business_deletion_authorized"]
+        assert [row.payload for row in db.query(Delivery).order_by(Delivery.id)] == samples
+        assert [row.payload for row in db.query(Order).order_by(Order.id)] == samples
+
+
+def test_payload_shape_review_refuses_partial_report_at_scope_limit(monkeypatch, capsys):
+    with TestingSession() as db:
+        db.add(
+            Delivery(
+                webhook_id="shape-bounded",
+                topic="orders/create",
+                shop_domain="demo.myshopify.com",
+                payload={"id": "synthetic"},
+            )
+        )
+        db.commit()
+    monkeypatch.setattr(privacy_inventory, "MAX_PAYLOAD_CHARACTERS", 1)
+    monkeypatch.setattr(privacy_inventory, "SessionLocal", TestingSession)
+    monkeypatch.setattr(
+        sys, "argv", ["privacy_inventory", "--older-than-days", "30", "--check-payloads"]
+    )
+    assert privacy_inventory.run() == 2
+    captured = capsys.readouterr()
+    assert not captured.out and "Privacy inventory unavailable" in captured.err

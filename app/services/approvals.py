@@ -7,9 +7,9 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.config import settings
-from app.models import Approval, Case, Order, utcnow
+from app.models import Approval, Audit, Case, Order, utcnow
 from app.services.common import as_utc, audit
-from app.store_scope import case_scope_allowed
+from app.store_scope import case_scope_allowed, selected_store
 
 
 class ApprovalEvidenceStale(ValueError):
@@ -117,6 +117,58 @@ def find_matching_order(db, order_ref, email, *, shop):
         )
     )
     return matches[0] if len(matches) == 1 else None
+
+
+def pending_order_link_candidate(db, approval):
+    """Offer an explicit first link only for a pending, unlinked reply review."""
+    if (
+        approval.kind != "support"
+        or approval.subject_type != "case"
+        or approval.proposed_action != "send_reply"
+        or approval.status != "pending"
+        or approval.execution_status != "not_started"
+        or approval.attempts != 0
+        or approval.replacement_approval_id
+        or (approval.supporting_facts or {}).get("order_id") is not None
+    ):
+        return None
+    case = db.get(Case, approval.subject_id)
+    if (
+        case is None
+        or case.order_id is not None
+        or case.status != "needs_review"
+        or not case_scope_allowed(db, case.id)
+    ):
+        return None
+    previous_link = db.scalar(
+        select(Audit.id)
+        .where(
+            Audit.entity_type == "case",
+            Audit.entity_id == case.id,
+            Audit.event.in_(("support_order_link_invalidated", "support_order_link_confirmed")),
+        )
+        .limit(1)
+    )
+    if previous_link is not None:
+        return None
+    order = find_matching_order(db, case.order_ref, case.customer_email, shop=selected_store())
+    if order is None:
+        return None
+    facts = {
+        "approval_hash": current_approval_evidence_hash(approval),
+        "order_id": order.id,
+        "shop_domain": order.shop_domain,
+        "order_number": order.order_number,
+        "order_email": order.email,
+        "fulfillment_status": order.fulfillment_status,
+        "financial_status": order.financial_status,
+        "currency": order.currency,
+        "total": order.total,
+        "source_updated_at": as_utc(order.source_updated_at).isoformat(),
+    }
+    return order, approval_evidence_hash(
+        approval.kind, approval.subject_type, approval.subject_id, approval.proposed_action, facts
+    )
 
 
 def verified_linked_order(db, case):

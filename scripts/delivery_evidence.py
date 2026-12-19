@@ -86,18 +86,27 @@ def restore_hold_path(outbox):
 
 
 def validate_restore_hold(data):
+    fields = {
+        "version",
+        "checkpoint_sha256",
+        "receiver_binding",
+        "previous_delivery_epoch",
+        "released_at_epoch",
+    }
+    if isinstance(data, dict) and data.get("version") == 2:
+        fields.add("pair_sha256")
     if (
         not isinstance(data, dict)
-        or set(data)
-        != {
-            "version",
-            "checkpoint_sha256",
-            "receiver_binding",
-            "previous_delivery_epoch",
-            "released_at_epoch",
-        }
+        or set(data) != fields
         or type(data["version"]) is not int
-        or data["version"] != 1
+        or data["version"] not in (1, 2)
+        or (
+            data["version"] == 2
+            and (
+                not valid_binding(data["pair_sha256"])
+                or not valid_binding(data["receiver_binding"])
+            )
+        )
         or not valid_binding(data["checkpoint_sha256"])
         or (data["receiver_binding"] is not None and not valid_binding(data["receiver_binding"]))
         or any(

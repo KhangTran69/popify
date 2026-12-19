@@ -37,6 +37,23 @@ LEGACY_LABELS = (
     "audit_and_commit",
     "response_headers",
 )
+# Prior 13-phase records retain their original meaning and maxima.
+PRE_REPLAY_SPLIT_LABELS = (
+    "middleware_entry",
+    "admission",
+    "body_receive_and_buffer",
+    "body_replay_and_routing",
+    "dependency_and_worker_wait",
+    "signature_and_validation",
+    "db_checkout_and_lock_policy",
+    "delivery_lookup",
+    "event_replay_check",
+    "delivery_insert",
+    "audit_staging",
+    "database_commit",
+    "response_headers",
+)
+PRE_AUDIT_FLUSH_LABELS = tuple(label for label in LABELS if label != "audit_flush")
 FILES = ("scheduled-workload.log", "webhook-timing.json")
 MANIFEST = "workload-evidence.json"
 MAX_BYTES = 1_000_000
@@ -108,6 +125,21 @@ def check_sample(sample, count, *, first=False, labels=LABELS):
     require(all(number(value) for value in phases.values()))
     require(abs(sum(phases.values()) - duration) <= 1)
     return duration
+
+
+def check_worker_outcomes(workload, count, independent):
+    polls = workload["worker_polls"]
+    require(isinstance(polls, dict) and set(polls) == {"orders", "support"})
+    for key, outcome, expected in (
+        ("orders", "processed", count),
+        ("support", "needs_review", count + independent),
+    ):
+        entry = polls[key]
+        require(positive_int(entry["observed_polls"]))
+        outcomes = entry["outcomes"]
+        require(exact_count(outcomes[outcome], expected))
+        for failure in ("failed", "exhausted", "duplicate", "deferred"):
+            require(exact_count(outcomes[failure], 0))
 
 
 def check_reports(profile, raw_files):
@@ -184,14 +216,23 @@ def check_reports(profile, raw_files):
     require(exact_count(timing["invalid_count"], 0))
     first_phases = timing["first"]["phases_ms"]
     require(isinstance(first_phases, dict))
-    labels = LEGACY_LABELS if set(first_phases) == set(LEGACY_LABELS) else LABELS
+    labels = next(
+        (
+            schema
+            for schema in (LEGACY_LABELS, PRE_REPLAY_SPLIT_LABELS, PRE_AUDIT_FLUSH_LABELS, LABELS)
+            if set(first_phases) == set(schema)
+        ),
+        None,
+    )
+    require(labels is not None)
     first = check_sample(timing["first"], count, first=True, labels=labels)
     slowest = check_sample(timing["slowest"], count, labels=labels)
     if labels == LEGACY_LABELS:
         require("phase_maxima" not in timing)
     else:
+        check_worker_outcomes(workload, count, independent)
         maxima = timing.get("phase_maxima")
-        require(isinstance(maxima, dict) and set(maxima) == set(LABELS))
+        require(isinstance(maxima, dict) and set(maxima) == set(labels))
         for label, peak in maxima.items():
             require(isinstance(peak, dict) and set(peak) == {"ordinal", "duration_ms"})
             require(positive_int(peak["ordinal"]) and peak["ordinal"] <= count)

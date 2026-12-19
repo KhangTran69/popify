@@ -83,6 +83,14 @@
         {% elif entity.status == 'superseded' %}
           <div class="notice">This pending revision was superseded before a decision was recorded.</div>
         {% endif %}
+        {% if order_link_candidate %}
+          <section class="notice" aria-labelledby="order-link-review">
+            <h3 id="order-link-review">Newly verified order match</h3>
+            <p>Order {{ order_link_candidate[0].order_number }} · {{ order_link_candidate[0].fulfillment_status }} · {{ order_link_candidate[0].currency }} {{ order_link_candidate[0].total }}. The saved inquiry reference and email match one order in the selected store.</p>
+            <p>Confirm this first link to prepare a new pending review. This does not approve or execute a reply.</p>
+            <form method="post" action="/approvals/{{ entity.id }}/refresh{{ detail_query }}"><input type="hidden" name="csrf_token" value="{{ csrf }}"><input type="hidden" name="observed_order_link" value="{{ order_link_candidate[1] }}"><button>Confirm order link and create pending review</button></form>
+          </section>
+        {% endif %}
         {% if entity.replacement_approval_id %}<div class="notice">A replacement approval is available: <a href="/approvals/{{ entity.replacement_approval_id }}{{ detail_query }}">Open replacement approval ↗</a></div>{% endif %}
         <div class="review-section">
           <h3>Proposed action</h3>

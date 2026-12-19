@@ -132,10 +132,19 @@ def process_delivery(db: Session, delivery_id: int):
         )
         if order:
             if data["source_updated_at"] > as_utc(order.source_updated_at):
-                for k, v in data.items():
-                    if k == "created_at" and not delivery.payload.get("created_at"):
+                # Only explicitly supplied source facts are authoritative.
+                # Normalization defaults are for first insertion, not evidence
+                # that a later partial receipt cleared the saved facts.
+                for field, keys in SOURCE_FACT_FIELDS.items():
+                    if not any(key in delivery.payload for key in keys):
                         continue
-                    setattr(order, k, v)
+                    if field == "created_at" and not delivery.payload.get("created_at"):
+                        continue
+                    setattr(order, field, data[field])
+                order.source_updated_at = data["source_updated_at"]
+                # Keep the exact latest minimized receipt, not a synthesized
+                # payload that could be mistaken for the signed source body.
+                order.payload = data["payload"]
                 audit(
                     db,
                     "order",

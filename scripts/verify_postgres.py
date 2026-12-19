@@ -8,6 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select, text
@@ -49,6 +50,8 @@ from app.services import (
     reconcile_approval_execution,
     refresh_approval,
 )
+from app.services import execution as execution_service
+from app.services.approvals import pending_order_link_candidate
 from app.services.execution import ATTEMPT_CHECKPOINT
 from app.workers import process_next_delivery, scan_delayed_orders
 from scripts.check_operations import check_wal_archiver, configure_monitor_transaction
@@ -222,6 +225,126 @@ def verify_equal_timestamp_conflict(sessions):
     print(
         "PASS: competing equal-timestamp receipts preserve the winning facts and conflict evidence"
     )
+
+
+def verify_partial_order_updates(sessions):
+    """Competing sparse receipts cannot reset previously saved unrelated facts."""
+    identity = "partial-" + uuid.uuid4().hex
+    with sessions() as db:
+        original = Delivery(
+            webhook_id=identity + "-initial",
+            topic="orders/create",
+            shop_domain="demo.myshopify.com",
+            payload={
+                "id": identity,
+                "name": "#PARTIAL",
+                "email": "synthetic@example.test",
+                "currency": "PHP",
+                "total_price": "1200.00",
+                "financial_status": "paid",
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+            },
+        )
+        db.add(original)
+        db.commit()
+        assert process_delivery(db, original.id)["status"] == "processed"
+        ids = []
+        for day in (2, 3, 4):
+            row = Delivery(
+                webhook_id=f"{identity}-{day}",
+                topic="orders/updated",
+                shop_domain="demo.myshopify.com",
+                payload={
+                    "id": identity,
+                    "updated_at": f"2026-01-0{day}T00:00:00Z",
+                    "fulfillment_status": "fulfilled" if day == 4 else "unfulfilled",
+                },
+            )
+            db.add(row)
+            db.flush()
+            ids.append(row.id)
+        db.commit()
+
+    def process(delivery_id):
+        with sessions() as db:
+            return process_delivery(db, delivery_id)["status"]
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        assert list(pool.map(process, ids)) == ["processed"] * 3
+    with sessions() as db:
+        order = db.scalar(select(Order).where(Order.external_id == identity))
+        assert order.source_updated_at.date().isoformat() == "2026-01-04"
+        assert order.fulfillment_status == "fulfilled"
+        assert order.order_number == "#PARTIAL" and order.email == "synthetic@example.test"
+        assert order.currency == "PHP" and order.total == "1200.00"
+        assert order.financial_status == "paid"
+        assert order.created_at.date().isoformat() == "2026-01-01"
+        assert all(db.get(Delivery, key).attempts == 1 for key in ids)
+    print("PASS: competing sparse Shopify receipts preserve unrelated order facts")
+
+
+def verify_late_order_link(sessions):
+    """Concurrent explicit first-link requests produce one pending replacement."""
+    key = "late-order-" + uuid.uuid4().hex
+    with sessions() as db:
+        case = services.create_support_case(db, "Where is my order?", key, "late@example.test")
+        approval = db.scalar(
+            select(Approval).where(Approval.subject_type == "case", Approval.subject_id == case.id)
+        )
+        approval_id = approval.id
+        db.add(
+            Order(
+                external_id=key,
+                order_number=key,
+                email="late@example.test",
+                shop_domain="demo.myshopify.com",
+                total="16.00",
+            )
+        )
+        db.commit()
+        candidate = pending_order_link_candidate(db, approval)
+        assert candidate is not None
+        observed = candidate[1]
+
+    def refresh(_index):
+        with sessions() as db:
+            return refresh_approval(
+                db, approval_id, "test-reviewer", observed_order_link=observed
+            ).id
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        replacements = list(pool.map(refresh, range(4)))
+    assert len(set(replacements)) == 1
+    with sessions() as db:
+        old = db.get(Approval, approval_id)
+        new = db.get(Approval, replacements[0])
+        assert old.status == "superseded" and old.supporting_facts["order_id"] is None
+        assert new.status == "pending" and new.attempts == 0
+        assert db.get(Case, old.subject_id).order_id == new.supporting_facts["order_id"]
+        assert (
+            db.scalar(
+                select(func.count())
+                .select_from(Audit)
+                .where(
+                    Audit.entity_type == "case",
+                    Audit.entity_id == old.subject_id,
+                    Audit.event == "support_order_link_confirmed",
+                )
+            )
+            == 1
+        )
+        assert (
+            db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key.in_(
+                        [f"approval:{approval_id}", f"approval:{new.id}"]
+                    )
+                )
+            )
+            is None
+        )
+    print("PASS: concurrent explicit first order link creates one pending replacement")
 
 
 def verify_selected_store_scope(sessions):
@@ -1210,6 +1333,216 @@ def run():
                     raise AssertionError("Contradictory execution allowed recovery")
         print("PASS: concurrent workers preserved contradictory terminal evidence without replay")
 
+        changed_preparation_id = ambiguous_case(
+            "concurrent-changed-preparation", execute_attempt=False
+        )
+        lock_wait = execution_service.bound_worker_lock_wait
+        calls = 0
+
+        def replace_preparation_after_commit(session):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                with sessions() as writer:
+                    prepared = writer.scalar(
+                        select(Audit).where(
+                            Audit.entity_type == "approval",
+                            Audit.entity_id == changed_preparation_id,
+                            Audit.event == "action_attempt_prepared",
+                        )
+                    )
+                    assert prepared is not None
+                    prepared.details = {**prepared.details, "action": "contradictory"}
+                    writer.commit()
+            lock_wait(session)
+
+        with patch.object(
+            execution_service, "bound_worker_lock_wait", replace_preparation_after_commit
+        ):
+            attempt_contradictory(changed_preparation_id)
+        assert calls == 2 and not denied_invocations
+        with sessions() as db:
+            original = db.get(Approval, changed_preparation_id)
+            assert original.execution_status == "ambiguous" and original.attempts == 1
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            changed_alternate_id = alternate.id
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(
+                pool.map(attempt_contradictory, [changed_preparation_id, changed_alternate_id] * 2)
+            )
+        assert not denied_invocations
+        with sessions() as db:
+            alternate = db.get(Approval, changed_alternate_id)
+            assert alternate.execution_status == "blocked_prior_outcome" and alternate.attempts == 0
+        print("PASS: changed committed preparation denied invocation and concurrent replacement")
+
+        interrupted_id = ambiguous_case("concurrent-unfinished-preparation", execute_attempt=False)
+
+        class Interrupted(BaseException):
+            pass
+
+        class InterruptedAdapter:
+            def execute(self, _request):
+                raise Interrupted()
+
+        with sessions() as db:
+            try:
+                execute_approved(
+                    db, db.get(Approval, interrupted_id), adapter=InterruptedAdapter(), durable=True
+                )
+            except Interrupted:
+                db.rollback()
+            else:
+                raise AssertionError("Synthetic interruption did not occur")
+        with sessions() as db:
+            original = db.get(Approval, interrupted_id)
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{interrupted_id}"
+                )
+            )
+            assert action.state == "started" and action.attempts == 1
+            action.state = "retryable"
+            original.execution_status = "queued"
+            original.next_attempt_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            interrupted_alternate_id = alternate.id
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [interrupted_id, interrupted_alternate_id] * 2))
+        assert not denied_invocations, denied_invocations
+        with sessions() as db:
+            assert db.get(Approval, interrupted_id).execution_status == "evidence_changed"
+            alternate = db.get(Approval, interrupted_alternate_id)
+            assert alternate.execution_status == "blocked_prior_outcome" and alternate.attempts == 0
+            action = db.scalar(
+                select(ActionExecution).where(
+                    ActionExecution.idempotency_key == f"approval:{interrupted_id}"
+                )
+            )
+            assert action.state == "retryable" and action.attempts == 1
+            assert (
+                db.scalar(
+                    select(ActionExecution).where(
+                        ActionExecution.idempotency_key == f"approval:{interrupted_alternate_id}"
+                    )
+                )
+                is None
+            )
+        print("PASS: unmatched durable preparation blocked concurrent original and replacement")
+
+        mismatch_id = ambiguous_case("concurrent-mismatched-retry-contract", execute_attempt=False)
+        with sessions() as db:
+            original = db.get(Approval, mismatch_id)
+            execute_approved(db, original, mock_outcome="retryable", durable=True)
+            db.commit()
+            assert original.execution_status == "retryable"
+            outcome = db.scalar(
+                select(Audit).where(
+                    Audit.entity_type == "approval",
+                    Audit.entity_id == mismatch_id,
+                    Audit.event == "action_execution_retryable",
+                )
+            )
+            outcome.details = {**outcome.details, "evidence_hash": "contradictory"}
+            original.next_attempt_at = utcnow() - timedelta(seconds=1)
+            db.commit()
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            mismatch_alternate_id = alternate.id
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [mismatch_id, mismatch_alternate_id] * 2))
+        assert not denied_invocations, denied_invocations
+        with sessions() as db:
+            original = db.get(Approval, mismatch_id)
+            alternate = db.get(Approval, mismatch_alternate_id)
+            assert original.execution_status == "evidence_changed" and original.attempts == 1
+            assert alternate.execution_status == "blocked_prior_outcome" and alternate.attempts == 0
+        print("PASS: mismatched retry contract blocked concurrent original and replacement")
+
+        orphan_id = ambiguous_case("concurrent-missing-latest-reconciliation")
+        with sessions() as db:
+            original = db.get(Approval, orphan_id)
+            reconcile_approval_execution(
+                db,
+                orphan_id,
+                "confirmed_not_executed",
+                "Synthetic initial evidence showed no execution.",
+                "SYNTH-ORPHAN-FIRST",
+                "test-operator",
+                synthetic=True,
+            )
+            latest = reconcile_approval_execution(
+                db,
+                orphan_id,
+                "confirmed_completed",
+                "Synthetic later evidence contradicts the first conclusion.",
+                "SYNTH-ORPHAN-LATEST",
+                "test-operator",
+                synthetic=True,
+            )
+            assert latest.outcome == "conflicting_evidence"
+            db.delete(latest)
+            original.execution_status = "reconciled_not_executed"
+            db.commit()
+            alternate = create_approval(
+                db,
+                original.kind,
+                original.subject_type,
+                original.subject_id,
+                original.proposed_action,
+                dict(original.supporting_facts),
+                revision=2,
+            )
+            decide_approval(db, alternate.id, "approved", "test-operator")
+            orphan_alternate_id = alternate.id
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(attempt_contradictory, [orphan_id, orphan_alternate_id] * 2))
+        assert not denied_invocations, denied_invocations
+        with sessions() as db:
+            alternate = db.get(Approval, orphan_alternate_id)
+            assert alternate.execution_status == "blocked_prior_outcome" and alternate.attempts == 0
+            assert (
+                db.scalar(
+                    select(func.count(Audit.id)).where(
+                        Audit.entity_type == "approval",
+                        Audit.entity_id == orphan_id,
+                        Audit.event == "execution_outcome_reconciled",
+                    )
+                )
+                == 2
+            )
+        print("PASS: missing latest reconciliation blocked concurrent replacement execution")
+
         def reconciliation_request(approval_id, outcome, explanation, reference):
             with sessions() as db:
                 try:
@@ -1501,6 +1834,8 @@ def run():
 
         verify_intake_contention(sessions, raw, headers)
         verify_equal_timestamp_conflict(sessions)
+        verify_partial_order_updates(sessions)
+        verify_late_order_link(sessions)
         verify_observation_contention(isolated, sessions)
         verify_selected_store_scope(sessions)
         verify_cached_receipt_state(sessions)

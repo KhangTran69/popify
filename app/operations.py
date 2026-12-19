@@ -7,6 +7,7 @@ from sqlalchemy import String, case, func, literal, or_, select
 from sqlalchemy import cast as sql_cast
 
 from app.config import settings
+from app.identity import maintenance_status
 from app.models import ActionExecution, Approval, Audit, Case, Delivery, Order, utcnow
 from app.outcome import missing_execution_claim, terminal_execution_conflict
 from app.reconciliation_guard import inconsistent_confirmation
@@ -217,10 +218,29 @@ def operational_snapshot(db, *, preview=False):
     queues = queue_summary(db)
     workers = []
     alerts = []
-    preserve_codes = []
+    preserve_codes: list[str] = []
 
     def alert(code, severity, message, action):
         alerts.append({"code": code, "severity": severity, "message": message, "action": action})
+
+    identity = maintenance_status(db, preview=preview)
+    if identity["state"] == "disabled":
+        preserve_codes.extend(("identity_maintenance_paused", "identity_maintenance_invalid"))
+    elif identity["state"] == "unavailable":
+        preserve_codes.append("identity_maintenance_paused")
+        alert(
+            "identity_maintenance_invalid",
+            "critical",
+            "Managed sign-in maintenance state cannot be verified.",
+            "Use the trusted deployment terminal to investigate the saved decision and clock.",
+        )
+    elif identity["state"] == "paused":
+        alert(
+            "identity_maintenance_paused",
+            "warning",
+            "Managed operator sign-in is temporarily paused.",
+            "Confirm the approved maintenance window and designated recovery owner.",
+        )
 
     support_scope_conflict = (
         db.scalar(select(Case.id).where(~case_scope_condition()).limit(1)) is not None
@@ -375,6 +395,7 @@ def operational_snapshot(db, *, preview=False):
         "observed_at": utcnow().isoformat(),
         "mode": "isolated_preview" if preview else "mock_actions",
         "queues": queues,
+        "identity_maintenance": identity,
         "workers": workers,
         "alerts": alerts,
         "preserve_codes": preserve_codes,

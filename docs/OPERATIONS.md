@@ -711,3 +711,34 @@ uncertain-outcome reconciliation and removes unavailable retry controls.
 Inspect saved history and independently verify the store and intake evidence;
 never rebind legacy records simply to release a queue. Synthetic restricted
 runtime verification also explicitly denies business-table deletion and truncation.
+
+
+Newer partial signed order receipts now update only the supplied business
+facts. Omitted fields are not cleared or replaced with normalization defaults;
+explicit supplied values retain the existing normalization rules. The latest
+minimized signed payload stays separate from the accumulated order facts.
+The existing strictly increasing source timestamp still governs updates;
+older receipts are retained and ignored, not merged retroactively. Equal-time
+conflicts, exact replay, selected-store restrictions and human evidence
+freshness checks remain unchanged. This is the local partial-receipt
+interpretation; confirm the actual development-store payload contract
+before external acceptance.
+
+
+The trusted privacy inventory optionally accepts `--check-payloads` to
+classify historical delivery and order payloads as empty, minimized,
+containing excluded fields, or invalid. It reads one repeatable-read
+snapshot, refuses more than 50,000 rows or eight million serialized
+characters per table, and emits aggregate counts only. An exceeded bound
+or failed read produces no partial report. Use this to identify the need
+for a separately authorized legacy-data review; do not treat a minimized
+payload as anonymous or any cohort as eligible for deletion. No history,
+replay keys or business records are changed.
+
+A pending reply for an unlinked inquiry can now offer a newly verified
+first order link to an authorized reviewer. The reviewer must explicitly
+confirm the displayed candidate; the transaction rechecks the same
+candidate under the lifecycle and order locks and creates a new pending
+approval, not a decision or execution. Existing linked inquiries are not
+silently reassigned. A changed match or observed candidate is refused;
+original evidence and the separate human approval requirement remain.

@@ -10,6 +10,7 @@ from scripts.workload_evidence import (
     FILES,
     LEGACY_LABELS,
     MANIFEST,
+    PRE_REPLAY_SPLIT_LABELS,
     PROFILES,
     SCOPE,
     make_manifest,
@@ -65,6 +66,22 @@ def raw_files(profile):
         "dispatch_attempts": {key: {"succeeded": 2, "failed": 0} for key in ("orders", "support")}
         if dispatch
         else {},
+        "worker_polls": {
+            key: {
+                "observed_polls": 3,
+                "outcomes": {
+                    outcome: expected_count,
+                    "failed": 0,
+                    "exhausted": 0,
+                    "duplicate": 0,
+                    "deferred": 0,
+                },
+            }
+            for key, outcome, expected_count in (
+                ("orders", "processed", count),
+                ("support", "needs_review", count + independent),
+            )
+        },
         "network_ack_ms": {"p50": 10, "p95": 20},
         "support_ack_ms": {"p50": 10, "p95": 20},
         "order_queue": queue(count),
@@ -194,6 +211,33 @@ def test_manifest_rejects_invalid_refined_phase_maxima(damage):
     else:
         timing["slowest"]["phases_ms"] = dict.fromkeys(LEGACY_LABELS, 1)
         timing["slowest"]["duration_ms"] = len(LEGACY_LABELS)
+    raw[FILES[1]] = json.dumps(timing).encode()
+    with pytest.raises(ValueError):
+        make_manifest(REVISION, RUN, 1, "steady", raw)
+
+
+@pytest.mark.parametrize("outcome", ["processed", "failed", "exhausted", "duplicate", "deferred"])
+def test_current_manifest_rejects_inconsistent_worker_outcomes(outcome):
+    raw = raw_files("steady")
+    value = json.loads(raw[FILES[0]].decode().removeprefix("SCHEDULED WORKLOAD "))
+    value["worker_polls"]["orders"]["outcomes"][outcome] = 1
+    raw[FILES[0]] = ("SCHEDULED WORKLOAD " + json.dumps(value)).encode()
+    with pytest.raises(ValueError):
+        make_manifest(REVISION, RUN, 1, "steady", raw)
+
+
+def test_prior_refined_phase_schema_preserves_independent_verification():
+    raw = raw_files("steady")
+    timing = json.loads(raw[FILES[1]])
+    for key in ("first", "slowest"):
+        timing[key]["phases_ms"] = dict.fromkeys(PRE_REPLAY_SPLIT_LABELS, 1)
+        timing[key]["duration_ms"] = len(PRE_REPLAY_SPLIT_LABELS)
+    timing["phase_maxima"] = {
+        label: {"ordinal": 1, "duration_ms": 1} for label in PRE_REPLAY_SPLIT_LABELS
+    }
+    raw[FILES[1]] = json.dumps(timing).encode()
+    assert make_manifest(REVISION, RUN, 1, "steady", raw)["version"] == 1
+    timing["phase_maxima"].pop("body_replay_and_routing")
     raw[FILES[1]] = json.dumps(timing).encode()
     with pytest.raises(ValueError):
         make_manifest(REVISION, RUN, 1, "steady", raw)

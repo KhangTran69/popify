@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select
 
 from app.config import settings
+from app.identity import maintenance_status
 from app.models import ActionExecution, Approval, Case, Delivery
 from app.operations import queue_summary, workflow_activity
 from app.recovery import RECOVERY_CATEGORIES, recovery_counts
@@ -80,6 +81,23 @@ def metrics_snapshot(db) -> list[tuple[str, float, dict[str, str] | None]]:
         ("popify_queued_cases", float(queued_cases), None),
         ("popify_actions_completed_total", float(completed_actions), None),
     ]
+    identity = maintenance_status(db)
+    for state in ("disabled", "available", "paused", "unavailable"):
+        snapshot.append(
+            (
+                "popify_identity_maintenance_state",
+                float(identity["state"] == state),
+                {"state": state},
+            )
+        )
+    if identity["remaining_seconds"] is not None:
+        snapshot.append(
+            (
+                "popify_identity_maintenance_remaining_seconds",
+                float(identity["remaining_seconds"]),
+                None,
+            )
+        )
     queues = queue_summary(db)
     for queue in ("orders", "support", "actions"):
         summary = queues[queue]

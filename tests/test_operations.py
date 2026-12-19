@@ -437,3 +437,55 @@ def test_missing_approval_sources_raise_durable_identifier_free_integrity_alert(
             for event in update_outbox(outbox, restored)
         )
     engine.dispose()
+
+
+def test_identity_maintenance_observation_and_durable_incident(tmp_path, monkeypatch):
+    from app.config import settings
+    from app.identity import operator_maintenance
+    from app.observability import render_metrics
+    from scripts.check_operations import update_outbox
+
+    monkeypatch.setattr(settings, "managed_identity", True)
+    monkeypatch.setattr(settings, "preview_mode", False)
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    outbox = tmp_path / "outbox.json"
+    with Session(engine) as db:
+        operator_maintenance(db, action="pause", reason="policy_change", minutes=5, apply=True)
+        paused = operational_snapshot(db)
+        assert paused["identity_maintenance"]["state"] == "paused"
+        assert 0 < paused["identity_maintenance"]["remaining_seconds"] <= 300
+        assert 'popify_identity_maintenance_state{state="paused"} 1.0' in render_metrics(db)
+        update_outbox(outbox, paused)
+        assert any(
+            item["code"] == "identity_maintenance_paused" and item["transition"] == "opened"
+            for item in update_outbox(outbox)
+        )
+        # Invalid maintenance history cannot resolve an existing pause incident.
+        row = db.query(Audit).filter_by(event="identity_maintenance_paused").one()
+        row.details = {"reason": "private synthetic content", "minutes": 5}
+        db.commit()
+        invalid = operational_snapshot(db)
+        assert invalid["identity_maintenance"]["state"] == "unavailable"
+        assert "private synthetic content" not in json.dumps(invalid)
+        assert 'popify_identity_maintenance_state{state="unavailable"} 1.0' in render_metrics(db)
+        assert "popify_identity_maintenance_remaining_seconds" not in render_metrics(db)
+        update_outbox(outbox, invalid)
+        pending = update_outbox(outbox)
+        assert any(item["code"] == "identity_maintenance_invalid" for item in pending)
+        assert not any(
+            item["code"] == "identity_maintenance_paused" and item["transition"] == "resolved"
+            for item in pending
+        )
+        # Repair only this disposable fixture, then exercise the authorized release.
+        row.details = {"reason": "policy_change", "minutes": 5}
+        db.commit()
+        operator_maintenance(db, action="resume", reason="policy_change", apply=True)
+        resumed = operational_snapshot(db)
+        assert resumed["identity_maintenance"] == {"state": "available", "remaining_seconds": 0}
+        update_outbox(outbox, resumed)
+        assert any(
+            item["code"] == "identity_maintenance_paused" and item["transition"] == "resolved"
+            for item in update_outbox(outbox)
+        )
+    engine.dispose()

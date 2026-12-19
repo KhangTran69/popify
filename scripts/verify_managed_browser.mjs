@@ -108,9 +108,16 @@ try {
   const staleAccount = await admin.context.newPage();
   await staleAccount.goto(base+"/operators");
   const row = admin.page.getByRole("row").filter({hasText:"ci-staging-auditor"});
-  await Promise.all([admin.page.waitForURL(base+"/operators"),row.getByRole("button",{name:"Revoke sessions for ci-staging-auditor",exact:true}).click()]);
+  // The POST redirects to the same URL. Waiting for that URL alone can
+  // resolve against the old document before the deferred focus script runs.
+  await Promise.all([
+    admin.page.waitForNavigation({waitUntil:"load"}),
+    row.getByRole("button",{name:"Revoke sessions for ci-staging-auditor",exact:true}).click()
+  ]);
+  assert.equal(admin.page.url(),base+"/operators");
   const saved = admin.page.getByRole("heading",{name:"Account change saved"});
-  assert(await saved.evaluate(el=>document.activeElement===el));
+  assert(await saved.evaluate(el=>document.activeElement===el),
+    "Committed account change must focus its confirmation heading");
   await scan(admin.page,"managed-admin-account-saved");
   await admin.page.reload();
   assert.equal(await saved.count(),0,"Saved notice must not replay after refresh");
@@ -193,6 +200,11 @@ try {
   assert.equal(await support.page.getByRole("link",{name:/Open current order/}).count(),0);
   assert(!(await support.page.locator("main").innerText()).includes("98.76"));
   await scan(support.page,"managed-stale-order-approval");
+  await support.page.goto(base+"/queues/cases?q=LATE-MATCH-CI");
+  await support.page.getByRole("link",{name:/Case #/}).click();
+  const lateApproval = await findApproval(support.page,support.page.url());
+  await support.page.goto(lateApproval);
+  assert.equal(await support.page.getByRole("button",{name:"Confirm order link and create pending review"}).count(),0);
   const rejected = await queueInquiry(support.page,"Synthetic staging inquiry rejected");
   // Exercise the actual app refresh script with its strict CSP intact.
   await Promise.all([support.page.waitForNavigation(),support.page.getByRole("button",{name:"Refresh status"}).click()]);
@@ -207,6 +219,18 @@ try {
   await scan(support.page,"managed-support-readonly-approval");
   const reviewer = await signIn("reviewer");
   assert.equal((await reviewer.page.goto(base+"/support")).status(),403);
+  await reviewer.page.goto(lateApproval);
+  const linkOrder = reviewer.page.getByRole("button",{name:"Confirm order link and create pending review"});
+  await linkOrder.waitFor({state:"visible"});
+  await scan(reviewer.page,"managed-reviewer-late-order-link");
+  await checkReflow(reviewer.page,"managed-reviewer-late-order-link",report,scan);
+  await linkOrder.focus();
+  await checkFocusNotObscured(reviewer.page,"managed-reviewer-late-order-link-focus",report);
+  await Promise.all([reviewer.page.waitForNavigation({waitUntil:"load"}),reviewer.page.keyboard.press("Enter")]);
+  assert.notEqual(new URL(reviewer.page.url()).pathname,new URL(lateApproval).pathname);
+  assert(await reviewer.page.getByRole("button",{name:"Approve mock action"}).isVisible());
+  assert.equal(await reviewer.page.getByRole("button",{name:"Confirm order link and create pending review"}).count(),0);
+  await scan(reviewer.page,"managed-reviewer-late-order-pending-replacement");
   await reviewer.page.goto(rejectUrl);
   await scan(reviewer.page,"managed-reviewer-pending");
   await reviewer.page.setViewportSize({width:390,height:844});

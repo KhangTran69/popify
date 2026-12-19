@@ -43,3 +43,24 @@ The November 2026–May 2028 program keeps the FastAPI/PostgreSQL/n8n modular mo
 | M18 — May 2028 | Sustainable operation, ownership and maintenance |
 
 The current repository gates include an 85% coverage floor (stricter than the earlier 84% floor), 500 ms p95 acknowledgment, and 120-second normal queue p95; the pre-existing synthetic overload and mixed regression criteria also remain unchanged. Synthetic CI evidence does not replace independently reviewed security, manual accessibility, real offsite custody, deployed recovery objectives, authorized sandbox credentials or merchant-pilot evidence. Keep mock-only execution and durable polling while completing independently actionable technical prerequisites.
+
+
+The consolidated identity continuation adds a bounded, explicitly approved
+maintenance pause with atomic global session revocation and serialized
+new-login denial. The trusted terminal procedure is documented in
+OPERATOR_IDENTITY.md. This closes the reauthentication gap during an
+approved policy-change window without disabling accounts or cancelling
+independently authorized work. Exact-revision tests and independent
+security review remain required; no formal gate is closed.
+
+
+Shopify readiness now includes preserving previously observed business
+facts across newer partial receipts, while retaining the latest minimized
+source payload and strictly increasing timestamp rule. Actual provider
+payload semantics require independently authorized development-store
+verification; local regression is not external acceptance.
+
+For pending unlinked reply reviews, an explicit reviewer-confirmed first
+order link now supports late order arrival without approving a changed
+draft or replacing an existing link. The original snapshot remains in the
+revision history. External integration and independent review remain open.

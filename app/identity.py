@@ -6,6 +6,7 @@ import re
 import secrets
 from collections import Counter
 from datetime import UTC, timedelta
+from math import ceil
 
 from sqlalchemy import delete, func, select, text
 
@@ -107,6 +108,24 @@ def purge_expired_identity(db, *, apply=False, now=None):
     return results
 
 
+def _delete_sessions(db, reason):
+    counts: dict[int, int] = Counter(
+        db.scalars(delete(OperatorSession).returning(OperatorSession.account_id))
+    )
+    for account_id, count in counts.items():
+        db.add(
+            Audit(
+                entity_type="operator",
+                entity_id=account_id,
+                event="operator_account_revoke",
+                actor="deployment_admin",
+                correlation_id=secrets.token_hex(16),
+                details={"reason": reason, "revoked_sessions": count},
+            )
+        )
+    return {"affected_accounts": len(counts), "sessions": sum(counts.values())}
+
+
 def revoke_all_operator_sessions(db, *, reason, apply=False):
     """Trusted maintenance only: preserve accounts, audit, and rate-limit budgets."""
     if reason not in ("policy_change", "security_incident"):
@@ -115,31 +134,107 @@ def revoke_all_operator_sessions(db, *, reason, apply=False):
     if apply:
         if db.get_bind().dialect.name == "postgresql":
             db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
-        # Count actual deletions rather than a pre-delete snapshot.
-        counts: dict[int, int] = Counter(
-            db.scalars(delete(OperatorSession).returning(OperatorSession.account_id))
-        )
-        for account_id, count in counts.items():
-            db.add(
-                Audit(
-                    entity_type="operator",
-                    entity_id=account_id,
-                    event="operator_account_revoke",
-                    actor="deployment_admin",
-                    correlation_id=secrets.token_hex(16),
-                    details={"reason": reason, "revoked_sessions": count},
-                )
-            )
+        summary = _delete_sessions(db, reason)
         db.commit()
-    else:
-        counts = dict(
-            db.execute(
-                select(OperatorSession.account_id, func.count()).group_by(
-                    OperatorSession.account_id
-                )
-            ).all()
-        )
+        return summary
+    counts = dict(
+        db.execute(
+            select(OperatorSession.account_id, func.count()).group_by(OperatorSession.account_id)
+        ).all()
+    )
     return {"affected_accounts": len(counts), "sessions": sum(counts.values())}
+
+
+MAINTENANCE_EVENTS = ("identity_maintenance_paused", "identity_maintenance_resumed")
+MAX_MAINTENANCE_MINUTES = 480
+
+
+def maintenance_wait(db, now=None):
+    """Read the last append-only maintenance decision; invalid state fails closed."""
+    row = db.scalar(
+        select(Audit)
+        .where(
+            Audit.entity_type == "identity",
+            Audit.entity_id == 0,
+            Audit.event.in_(MAINTENANCE_EVENTS),
+        )
+        .order_by(Audit.id.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    )
+    if row is None:
+        return 0
+    now = utcnow() if now is None else now
+    if (
+        row.actor != "deployment_admin"
+        or not isinstance(row.details, dict)
+        or row.details.get("reason") not in ("policy_change", "security_incident")
+        or _aware(row.created_at) > now
+    ):
+        raise ValueError("Invalid identity maintenance decision")
+    if row.event == "identity_maintenance_resumed":
+        if set(row.details) != {"reason"}:
+            raise ValueError("Invalid identity maintenance release")
+        return 0
+    minutes = row.details.get("minutes")
+    if set(row.details) != {"reason", "minutes"} or (
+        type(minutes) is not int or not 1 <= minutes <= MAX_MAINTENANCE_MINUTES
+    ):
+        raise ValueError("Invalid identity maintenance duration")
+    deadline = _aware(row.created_at) + timedelta(minutes=minutes)
+    return max(0, ceil((deadline - now).total_seconds()))
+
+
+def maintenance_status(db, *, preview=False):
+    """Expose aggregate availability without returning identities or audit contents."""
+    if preview or settings.preview_mode or not settings.managed_identity:
+        return {"state": "disabled", "remaining_seconds": None}
+    try:
+        wait = maintenance_wait(db)
+    except ValueError:
+        return {"state": "unavailable", "remaining_seconds": None}
+    return {"state": "paused" if wait else "available", "remaining_seconds": wait}
+
+
+def operator_maintenance(db, *, action, reason, minutes=None, apply=False):
+    """Trusted bounded maintenance; pause and revoke are one serialized transaction."""
+    if action not in ("pause", "resume") or reason not in ("policy_change", "security_incident"):
+        raise ValueError("Invalid identity maintenance operation")
+    if action == "pause":
+        if type(minutes) is not int or not 1 <= minutes <= MAX_MAINTENANCE_MINUTES:
+            raise ValueError("Maintenance duration must be 1–480 minutes")
+    elif minutes is not None:
+        raise ValueError("Resume does not accept a duration")
+    bound_transaction_lock_wait(db)
+    if apply and db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
+    now = utcnow()
+    remaining = maintenance_wait(db, now)
+    if not apply:
+        return {
+            "remaining_seconds": remaining,
+            **revoke_all_operator_sessions(db, reason=reason),
+        }
+    if action == "resume" and not remaining:
+        return {"remaining_seconds": 0, "affected_accounts": 0, "sessions": 0}
+    summary = (
+        _delete_sessions(db, reason)
+        if action == "pause"
+        else {"affected_accounts": 0, "sessions": 0}
+    )
+    db.add(
+        Audit(
+            entity_type="identity",
+            entity_id=0,
+            event=MAINTENANCE_EVENTS[0 if action == "pause" else 1],
+            actor="deployment_admin",
+            correlation_id=secrets.token_hex(16),
+            created_at=utcnow(),
+            details={"reason": reason, **({"minutes": minutes} if action == "pause" else {})},
+        )
+    )
+    db.commit()
+    return {"remaining_seconds": minutes * 60 if action == "pause" else 0, **summary}
 
 
 def managed_login(db, username, password, client_address, *, previous_token=None):
@@ -152,6 +247,15 @@ def managed_login(db, username, password, client_address, *, previous_token=None
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(607291041)"))
     now = utcnow()
+    try:
+        wait = maintenance_wait(db, now)
+    except ValueError:
+        # Do not issue a session if the persisted maintenance state is invalid.
+        db.rollback()
+        return None, None, WINDOW_SECONDS
+    if wait:
+        db.commit()
+        return None, None, wait
     db.execute(delete(LoginBucket).where(LoginBucket.expires_at <= now))
     normalized = canonical_username(username)
     bucket_account = normalized if USERNAME.fullmatch(normalized) else "invalid-username"

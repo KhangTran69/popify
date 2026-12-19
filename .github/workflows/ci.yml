@@ -490,6 +490,10 @@ jobs:
               order.total = "98.76"
               order.source_updated_at = now + timedelta(seconds=1)
               db.commit()
+              late = create_support_case(db, "Synthetic late link LATE-MATCH-CI", "#LATE-MATCH-CI", "late@example.test")
+              assert late.order_id is None
+              db.add(Order(**normalize_order({"id": "late-match-ci", "name": "#LATE-MATCH-CI", "email": "late@example.test", "total_price": "16.00", "created_at": now.isoformat(), "updated_at": now.isoformat()})))
+              db.commit()
           PY
       - name: Verify managed role browser journeys
         run: POPIFY_BROWSER_MODULES="$RUNNER_TEMP/popify-browser" node scripts/verify_managed_browser.mjs
@@ -511,7 +515,16 @@ jobs:
                       assert rows[0].state == "succeeded" and rows[0].attempts == 1
                   event = db.scalar(select(Audit).where(Audit.entity_type == "case", Audit.entity_id == case.id, Audit.event == "inquiry_queued"))
                   assert event and event.actor == "ci-staging-support"
-          print("PASS: real staging browser actions persisted correct roles, one approved execution and no rejected execution")
+              late = db.scalar(select(Case).where(Case.message == "Synthetic late link LATE-MATCH-CI"))
+              assert late and late.order_id is not None
+              revisions = list(db.scalars(select(Approval).where(Approval.subject_type == "case", Approval.subject_id == late.id).order_by(Approval.revision)))
+              assert len(revisions) == 2 and revisions[0].status == "superseded" and revisions[0].supporting_facts["order_id"] is None
+              assert revisions[1].status == "pending" and revisions[1].supporting_facts["order_id"] == late.order_id
+              assert revisions[0].replacement_approval_id == revisions[1].id
+              assert db.scalar(select(ActionExecution).where(ActionExecution.idempotency_key.in_([f"approval:{row.id}" for row in revisions]))) is None
+              events = list(db.scalars(select(Audit).where(Audit.entity_type == "case", Audit.entity_id == late.id, Audit.event == "support_order_link_confirmed")))
+              assert len(events) == 1 and events[0].actor == "ci-staging-reviewer"
+          print("PASS: real staging browser actions persisted correct roles, one approved execution and no rejected execution; explicit first order link created only a pending review")
           PY
       - name: Verify runtime-only credentials and restricted private staging replacement
         env:

@@ -1,0 +1,11 @@
+# Disposable cold-receipt drill only. Never use to alter operational logging.
+services:
+  db:
+    command:
+      - postgres
+      - -c
+      - log_min_duration_statement=100
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - track_wal_io_timing=on

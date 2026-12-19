@@ -7,7 +7,8 @@ STAGES = (
     ("admission_entered", "middleware_entry"),
     ("admission_granted", "admission"),
     ("body_buffered", "body_receive_and_buffer"),
-    ("body_ready", "body_replay_and_routing"),
+    ("body_replayed", "buffer_to_body_replay"),
+    ("body_ready", "body_replay_to_ready"),
     ("handler_started", "dependency_and_worker_wait"),
     ("validated", "signature_and_validation"),
     ("lock_policy_ready", "db_checkout_and_lock_policy"),
@@ -15,6 +16,7 @@ STAGES = (
     ("database_checked", "event_replay_check"),
     ("flushed", "delivery_insert"),
     ("audit_staged", "audit_staging"),
+    ("audit_flushed", "audit_flush"),
     ("committed", "database_commit"),
 )
 
